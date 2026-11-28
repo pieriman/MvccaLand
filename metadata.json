@@ -1,0 +1,6 @@
+{
+  "name": "MVCCA Land",
+  "description": "Mondo 3D interattivo in stile Stampa Risograph e China Minimal per l'indirizzo di Grafica e Comunicazione dell'IIS della Valdichiana (Chiusi, Siena).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

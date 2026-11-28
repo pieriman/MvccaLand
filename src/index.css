@@ -1,0 +1,129 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --riso-paper: #FAF7F0;
+    --riso-ink: #181818;
+    --riso-pink: #FF48B0;
+    --riso-blue: #0078BF;
+    --riso-yellow: #FFB511;
+    --riso-terracotta: #E85D4A;
+    --riso-green: #4DB870;
+    --riso-sand: #EFE0BE;
+    --riso-sea: #5BA7C7;
+  }
+
+  * {
+    border-radius: 0 !important;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: 'Manrope', system-ui, -apple-system, sans-serif;
+    background-color: #FAF7F0;
+    color: #181818;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  html.dark body,
+  html.dark #root {
+    background-color: #12141E;
+    color: #FAF7F0;
+  }
+}
+
+.riso-box {
+  background-color: #FAF7F0;
+  color: #181818;
+  border: 2px solid #181818;
+  box-shadow: 4px 4px 0 #FF48B0;
+}
+
+html.dark .riso-box {
+  background-color: #1A1D2B;
+  color: #FAF7F0;
+  border: 2px solid #FAF7F0;
+  box-shadow: 4px 4px 0 #FF48B0;
+}
+
+.riso-box-blue {
+  background-color: #FAF7F0;
+  color: #181818;
+  border: 2px solid #181818;
+  box-shadow: 4px 4px 0 #0078BF;
+}
+
+html.dark .riso-box-blue {
+  background-color: #1A1D2B;
+  color: #FAF7F0;
+  border: 2px solid #FAF7F0;
+  box-shadow: 4px 4px 0 #0078BF;
+}
+
+.riso-btn {
+  background-color: #FAF7F0;
+  color: #181818;
+  border: 2px solid #181818;
+  box-shadow: 3px 3px 0 #181818;
+  transition: transform 0.12s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+  cursor: pointer;
+}
+
+.riso-btn:hover {
+  transform: translate(-1px, -1px);
+  box-shadow: 4px 4px 0 #FF48B0;
+}
+
+.riso-btn:active {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 #181818;
+}
+
+html.dark .riso-btn {
+  background-color: #1A1D2B;
+  color: #FAF7F0;
+  border: 2px solid #FAF7F0;
+  box-shadow: 3px 3px 0 #0078BF;
+}
+
+html.dark .riso-btn:hover {
+  box-shadow: 4px 4px 0 #FF48B0;
+}
+
+.riso-btn-pink {
+  background-color: #FF48B0;
+  color: #FAF7F0;
+  border: 2px solid #181818;
+  box-shadow: 4px 4px 0 #181818;
+  transition: transform 0.12s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+  cursor: pointer;
+}
+
+.riso-btn-pink:hover {
+  transform: translate(-1px, -1px);
+  box-shadow: 5px 5px 0 #0078BF;
+}
+
+.riso-btn-pink:active {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 #181818;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.riso-squiggle {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: #FF48B0;
+  text-underline-offset: 4px;
+}

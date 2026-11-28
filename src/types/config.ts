@@ -1,0 +1,63 @@
+export type TimeMode = 'day' | 'sunset' | 'night';
+
+export type VehicleId = 'rally80' | 'apecar' | 'wacom' | 'muukart';
+export type HatId = 'none' | 'clown' | 'beret' | 'crown' | 'antenna';
+
+export interface GarageConfig {
+  vehicle: VehicleId;
+  color: string;
+  hat: HatId;
+}
+
+export type GameId =
+  | 'bowling'
+  | 'cans'
+  | 'ghigliottina'
+  | 'ruota'
+  | 'chianine'
+  | 'slot'
+  | 'enigma';
+
+export interface GhigliottinaRound {
+  id: string;
+  pairs: [string, string][];
+  solution: string;
+  hint: string;
+}
+
+export interface RuotaPhrase {
+  category: string;
+  phrase: string;
+}
+
+export interface MvccaConfig {
+  gamesEnabled: Record<GameId, boolean>;
+  driveSpeed: number;
+  trailsEnabled: boolean;
+  timeMode: TimeMode | 'auto';
+  ghigliottinaRounds: GhigliottinaRound[];
+  ruotaPhrases: RuotaPhrase[];
+  enigmaClues: string[];
+  signs: string[];
+  logoUrl: string;
+}
+
+export interface CrystalState {
+  collectedIds: number[];
+  secretUnlocked: boolean;
+}
+
+export interface WorldHudSnapshot {
+  speedKmh: number;
+  playerX: number;
+  playerZ: number;
+  playerYaw: number;
+  nearSchoolParking: boolean;
+  nearbyGameId: GameId | null;
+  nearbySignText: string | null;
+  nearbyCrystalId: number | null;
+  isInWater: boolean;
+  helicopterActive: boolean;
+  bowlingKnocked: number;
+  cansKnocked: number;
+}
