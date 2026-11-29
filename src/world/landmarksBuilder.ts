@@ -2,8 +2,10 @@ import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { GameId, MvccaConfig, ThemeStyle } from '../types/config';
 import {
+  CRYSTAL_COORDS,
   LUNA_PARK_POS,
   PARKING_POS,
+  PIANO_ZONE_POS,
   RISO_ZONE_POS,
   ROAD_PATHS,
   SCHOOL_HEIGHT,
@@ -16,6 +18,7 @@ import {
   addInkEdges,
   createBannerTexture,
   createRisoColorDensityBarTexture,
+  createRisoColorWheelTexture,
   createSignTexture,
   createStripedAwningTexture,
 } from './materials';
@@ -50,19 +53,54 @@ export interface PhysicsPropPair {
   initialQuat: CANNON.Quaternion;
 }
 
+export interface PianoKeyData {
+  mesh: THREE.Mesh;
+  baseY: number;
+  freq: number;
+  noteName: string;
+  pressedTimer: number;
+  x: number;
+  z: number;
+}
+
+export interface PoleRig {
+  kind: 'lamp' | 'pole';
+  pivot: THREE.Group;
+  x: number;
+  y: number;
+  z: number;
+  collider: CANNON.Body;
+  vibTime: number;
+  vibAmp: number;
+  vibDirX: number;
+  vibDirZ: number;
+  cooldown: number;
+  bulbMat?: THREE.MeshStandardMaterial;
+  pointLight?: THREE.PointLight;
+  lit: boolean;
+  colorHex: number;
+}
+
 export interface LandmarksBuildResult {
   group: THREE.Group;
   staticColliders: CANNON.Body[];
+  poleRigs: PoleRig[];
   stations: GameStationMarker[];
   crystals: CrystalMarker[];
   signs: SignMarker[];
   bowlingPins: PhysicsPropPair[];
   cans: PhysicsPropPair[];
   rallyPhysicsProps: PhysicsPropPair[];
+  pianoKeys: PianoKeyData[];
   giantBall: PhysicsPropPair;
   streetLampLights: THREE.PointLight[];
   streetLampBulbs: THREE.MeshStandardMaterial[];
   ferrisWheel: THREE.Group;
+  ferrisPods: THREE.Group[];
+  ferrisBasePos: THREE.Vector3;
+  ferrisWheelCenterY: number;
+  ferrisWheelRadius: number;
+  loversHeart: THREE.Mesh;
   risoDrum: THREE.Mesh;
   wireframes: THREE.Object3D[];
   resetBowling: () => void;
@@ -85,11 +123,15 @@ function buildBicolorIsoWireframe(size: number): THREE.Group {
   const pinkGrid = makeIsoGrid(RISO_HEX.pink, 0);
   const blueGrid = makeIsoGrid(RISO_HEX.blue, 0.08);
   blueGrid.position.set(0.35, 0.25, -0.35);
-  g.add(pinkGrid, blueGrid);
+  const yellowGrid = makeIsoGrid(RISO_HEX.yellow, -0.06);
+  yellowGrid.position.set(-0.3, -0.2, 0.3);
+  g.add(pinkGrid, blueGrid, yellowGrid);
   return g;
 }
 
-function buildLetterMesh(letter: 'M' | 'V' | 'C' | 'A', colorHex: number): THREE.Group {
+type BlockLetter = 'M' | 'V' | 'C' | 'A' | 'S' | 'I' | 'L' | 'E' | 'G' | 'U';
+
+function buildLetterMesh(letter: BlockLetter, colorHex: number): THREE.Group {
   const g = new THREE.Group();
   const mat = new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.42, metalness: 0.08 });
   const trimMat = new THREE.MeshStandardMaterial({ color: 0xf4efe3, roughness: 0.55 });
@@ -103,27 +145,108 @@ function buildLetterMesh(letter: 'M' | 'V' | 'C' | 'A', colorHex: number): THREE
     g.add(m);
   };
 
-  if (letter === 'M') {
-    addBar(0.65, 3.4, 0.9, -1.05, 0);
-    addBar(0.65, 3.4, 0.9, 1.05, 0);
-    addBar(0.55, 1.8, 0.88, -0.5, 0.55, 0.52);
-    addBar(0.55, 1.8, 0.88, 0.5, 0.55, -0.52);
-  } else if (letter === 'V') {
-    addBar(0.68, 3.5, 0.9, -0.58, 0, 0.28);
-    addBar(0.68, 3.5, 0.9, 0.58, 0, -0.28);
-    addBar(0.85, 0.55, 0.92, 0, -1.42, 0);
-  } else if (letter === 'C') {
-    addBar(0.68, 3.4, 0.9, -0.82, 0);
-    addBar(2.1, 0.65, 0.9, 0.05, 1.38);
-    addBar(2.1, 0.65, 0.9, 0.05, -1.38);
-  } else if (letter === 'A') {
-    addBar(0.66, 3.5, 0.9, -0.58, 0, -0.26);
-    addBar(0.66, 3.5, 0.9, 0.58, 0, 0.26);
-    addBar(1.65, 0.55, 0.92, 0, -0.25, 0);
-    const topCap = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.5, 0.94), trimMat);
-    topCap.position.set(0, 1.5, 0);
-    g.add(topCap);
+  switch (letter) {
+    case 'M':
+      addBar(0.65, 3.4, 0.9, -1.05, 0);
+      addBar(0.65, 3.4, 0.9, 1.05, 0);
+      addBar(0.55, 1.8, 0.88, -0.5, 0.55, 0.52);
+      addBar(0.55, 1.8, 0.88, 0.5, 0.55, -0.52);
+      break;
+    case 'V':
+      addBar(0.68, 3.5, 0.9, -0.58, 0, 0.28);
+      addBar(0.68, 3.5, 0.9, 0.58, 0, -0.28);
+      addBar(0.85, 0.55, 0.92, 0, -1.42, 0);
+      break;
+    case 'C':
+      addBar(0.68, 3.4, 0.9, -0.82, 0);
+      addBar(2.1, 0.65, 0.9, 0.05, 1.38);
+      addBar(2.1, 0.65, 0.9, 0.05, -1.38);
+      break;
+    case 'A': {
+      addBar(0.66, 3.5, 0.9, -0.58, 0, -0.26);
+      addBar(0.66, 3.5, 0.9, 0.58, 0, 0.26);
+      addBar(1.65, 0.55, 0.92, 0, -0.25, 0);
+      const topCap = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.5, 0.94), trimMat);
+      topCap.position.set(0, 1.5, 0);
+      g.add(topCap);
+      break;
+    }
+    case 'S':
+      addBar(2.0, 0.62, 0.9, 0, 1.38);
+      addBar(2.0, 0.62, 0.9, 0, 0);
+      addBar(2.0, 0.62, 0.9, 0, -1.38);
+      addBar(0.62, 1.4, 0.9, -0.68, 0.68);
+      addBar(0.62, 1.4, 0.9, 0.68, -0.68);
+      break;
+    case 'I':
+      addBar(0.75, 3.4, 0.9, 0, 0);
+      addBar(1.8, 0.55, 0.9, 0, 1.42);
+      addBar(1.8, 0.55, 0.9, 0, -1.42);
+      break;
+    case 'L':
+      addBar(0.68, 3.4, 0.9, -0.72, 0);
+      addBar(2.0, 0.65, 0.9, 0.08, -1.38);
+      break;
+    case 'E':
+      addBar(0.66, 3.4, 0.9, -0.75, 0);
+      addBar(2.0, 0.62, 0.9, 0.05, 1.38);
+      addBar(1.65, 0.56, 0.9, -0.05, 0);
+      addBar(2.0, 0.62, 0.9, 0.05, -1.38);
+      break;
+    case 'G':
+      addBar(0.66, 3.4, 0.9, -0.82, 0);
+      addBar(2.05, 0.62, 0.9, 0.05, 1.38);
+      addBar(2.05, 0.62, 0.9, 0.05, -1.38);
+      addBar(0.62, 1.35, 0.9, 0.78, -0.7);
+      addBar(1.1, 0.56, 0.9, 0.45, -0.05);
+      break;
+    case 'U':
+      addBar(0.66, 3.1, 0.9, -0.75, 0.15);
+      addBar(0.66, 3.1, 0.9, 0.75, 0.15);
+      addBar(2.1, 0.65, 0.9, 0, -1.38);
+      break;
   }
+  return g;
+}
+
+function buildTuscanFarmhouse(rotY: number, isSoftwareGl: boolean): THREE.Group {
+  const g = new THREE.Group();
+  g.rotation.y = rotY;
+  const stoneMat = new THREE.MeshStandardMaterial({ color: 0xe6d4b5, roughness: 0.9 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0xc85b42, roughness: 0.78 });
+  const shutterMat = new THREE.MeshStandardMaterial({ color: 0x4b7454, roughness: 0.72 });
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x6f4e37, roughness: 0.85 });
+
+  const body = new THREE.Mesh(new THREE.BoxGeometry(10.5, 5.4, 8.2), stoneMat);
+  body.position.y = 2.7;
+  body.castShadow = !isSoftwareGl;
+  body.receiveShadow = !isSoftwareGl;
+  g.add(body);
+
+  // Pitched terracotta roof prism using ConeGeometry(4-sided) or sloped slabs
+  const roofL = new THREE.Mesh(new THREE.BoxGeometry(11.4, 0.42, 5.2), roofMat);
+  roofL.position.set(0, 6.2, -2.15);
+  roofL.rotation.x = 0.44;
+  roofL.castShadow = !isSoftwareGl;
+  g.add(roofL);
+
+  const roofR = new THREE.Mesh(new THREE.BoxGeometry(11.4, 0.42, 5.2), roofMat);
+  roofR.position.set(0, 6.2, 2.15);
+  roofR.rotation.x = -0.44;
+  roofR.castShadow = !isSoftwareGl;
+  g.add(roofR);
+
+  // Wooden barn door + green shutters
+  const door = new THREE.Mesh(new THREE.BoxGeometry(2.1, 3.0, 0.25), woodMat);
+  door.position.set(0, 1.5, 4.15);
+  g.add(door);
+
+  for (const wx of [-3.2, 3.2]) {
+    const win = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.4, 0.22), shutterMat);
+    win.position.set(wx, 3.4, 4.15);
+    g.add(win);
+  }
+
   return g;
 }
 
@@ -134,24 +257,27 @@ export function buildLandmarksAndProps(
 ): LandmarksBuildResult {
   const group = new THREE.Group();
   const staticColliders: CANNON.Body[] = [];
+  const poleRigs: PoleRig[] = [];
   const stations: GameStationMarker[] = [];
   const crystals: CrystalMarker[] = [];
   const signs: SignMarker[] = [];
   const bowlingPins: PhysicsPropPair[] = [];
   const cans: PhysicsPropPair[] = [];
   const rallyPhysicsProps: PhysicsPropPair[] = [];
+  const pianoKeys: PianoKeyData[] = [];
   const streetLampLights: THREE.PointLight[] = [];
   const streetLampBulbs: THREE.MeshStandardMaterial[] = [];
   const wireframes: THREE.Object3D[] = [];
 
   const maxAniso = renderer.capabilities.getMaxAnisotropy();
   const densityBarTex = createRisoColorDensityBarTexture(maxAniso);
+  const wheelSpecTex = createRisoColorWheelTexture(maxAniso);
 
   const risoExtrasGroup = new THREE.Group();
   const rallyExtrasGroup = new THREE.Group();
 
   // ============================================================================
-  // 1. ZONA RISOGRAPH ("Alice nel Paese delle Meraviglie", West)
+  // 1. ZONA RISOGRAPH / STUDIO GRAFICO (West, at RISO_ZONE_POS)
   // ============================================================================
   const rx = RISO_ZONE_POS.x;
   const rz = RISO_ZONE_POS.z;
@@ -176,7 +302,6 @@ export function buildLandmarksAndProps(
   });
   const yellowMat = new THREE.MeshStandardMaterial({ color: RISO_HEX.yellow, roughness: 0.45 });
 
-  // Main printer cabinet
   const cabinet = new THREE.Mesh(new THREE.BoxGeometry(10, 11.5, 14), paperMat);
   cabinet.position.y = 5.75;
   cabinet.castShadow = !isSoftwareGl;
@@ -206,15 +331,22 @@ export function buildLandmarksAndProps(
   addInkEdges(outTray);
   risoGroup.add(outTray);
 
-  // Riso color density strip on the side of the Giant Risograph
+  // RISO Specimen Color Chart & Color Wheel on the Giant Risograph (hidden in Rally!)
   const risoSideBar = new THREE.Mesh(
     new THREE.PlaneGeometry(8.5, 3.2),
     new THREE.MeshStandardMaterial({ map: densityBarTex, roughness: 0.72 })
   );
   risoSideBar.rotation.y = Math.PI / 2;
-  risoSideBar.position.set(5.06, 9.6, 0);
+  risoSideBar.position.set(rx - 6 + 5.08, ry + 9.6, rz);
   risoExtrasGroup.add(risoSideBar);
-  risoSideBar.position.set(rx - 6 + 5.06, ry + 9.6, rz);
+
+  const risoSideWheel = new THREE.Mesh(
+    new THREE.PlaneGeometry(6.8, 3.4),
+    new THREE.MeshStandardMaterial({ map: wheelSpecTex, roughness: 0.65 })
+  );
+  risoSideWheel.rotation.y = -Math.PI / 2;
+  risoSideWheel.position.set(rx - 6 - 5.08, ry + 7.2, rz);
+  risoExtrasGroup.add(risoSideWheel);
 
   group.add(risoGroup);
 
@@ -223,8 +355,8 @@ export function buildLandmarksAndProps(
   risoBody.position.set(rx - 6, ry + 6, rz);
   staticColliders.push(risoBody);
 
-  // Secret Terminal behind the Giant Risograph
-  const termX = rx - 14.5;
+  // Secret Terminal behind the Giant Press
+  const termX = rx - 15.5;
   const termZ = rz;
   const termY = groundHeightAt(termX, termZ);
   const terminal = new THREE.Mesh(new THREE.BoxGeometry(2.2, 3.2, 2.2), inkMat);
@@ -244,35 +376,42 @@ export function buildLandmarksAndProps(
     x: termX - 3.5,
     y: termY,
     z: termZ,
-    radius: 7.5,
+    radius: 8.5,
     title: 'Terminale Segreto Enigma A',
   });
 
-  // Yellow Physical Jump Ramp near Risograph Plaza
-  const rampX = rx + 12;
-  const rampZ = rz + 12;
-  const rampY = groundHeightAt(rampX, rampZ);
-  const rampLen = 9.0;
-  const rampW = 6.0;
-  const rampH = 2.8;
-  const rampAngle = Math.atan2(rampH, rampLen);
-  const rampHyp = Math.hypot(rampLen, rampH);
+  // Physical Jump Ramp #1 near Studio/Risograph Plaza
+  const addStuntRamp = (rampX: number, rampZ: number, rotY: number, colorHex: number) => {
+    const rampY = groundHeightAt(rampX, rampZ);
+    const rampLen = 9.5;
+    const rampW = 6.4;
+    const rampH = 2.9;
+    const rampAngle = Math.atan2(rampH, rampLen);
+    const rampHyp = Math.hypot(rampLen, rampH);
 
-  const rampMesh = new THREE.Mesh(new THREE.BoxGeometry(rampW, 0.4, rampHyp), yellowMat);
-  rampMesh.position.set(rampX, rampY + rampH * 0.42, rampZ);
-  rampMesh.rotation.x = -rampAngle;
-  addInkEdges(rampMesh);
-  group.add(rampMesh);
+    const mat = new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.48 });
+    const rampMesh = new THREE.Mesh(new THREE.BoxGeometry(rampW, 0.4, rampHyp), mat);
+    rampMesh.position.set(rampX, rampY + rampH * 0.42, rampZ);
+    rampMesh.rotation.order = 'YXZ';
+    rampMesh.rotation.y = rotY;
+    rampMesh.rotation.x = -rampAngle;
+    rampMesh.castShadow = !isSoftwareGl;
+    addInkEdges(rampMesh);
+    group.add(rampMesh);
 
-  const rampBody = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
-  rampBody.addShape(new CANNON.Box(new CANNON.Vec3(rampW / 2, 0.25, rampHyp / 2)));
-  rampBody.position.set(rampX, rampY + rampH * 0.42, rampZ);
-  rampBody.quaternion.setFromEuler(-rampAngle, 0, 0);
-  staticColliders.push(rampBody);
+    const rampBody = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+    rampBody.addShape(new CANNON.Box(new CANNON.Vec3(rampW / 2, 0.25, rampHyp / 2)));
+    rampBody.position.set(rampX, rampY + rampH * 0.42, rampZ);
+    rampBody.quaternion.setFromEuler(-rampAngle, rotY, 0, 'YXZ');
+    staticColliders.push(rampBody);
+  };
+
+  addStuntRamp(rx + 14, rz + 14, 0, RISO_HEX.yellow);
+  addStuntRamp(26, 108, 0.25, 0xe85d4a); // Stunt ramp #2 on South Meadow!
 
   // Giant Pushable Ball
-  const ballX = rx + 10;
-  const ballZ = rz - 10;
+  const ballX = rx + 11;
+  const ballZ = rz - 12;
   const ballY = groundHeightAt(ballX, ballZ) + 2.3;
   const giantBallMat = new THREE.MeshStandardMaterial({ color: RISO_HEX.pink, roughness: 0.4 });
   const ballMesh = new THREE.Mesh(new THREE.SphereGeometry(2.2, 20, 16), giantBallMat);
@@ -295,19 +434,107 @@ export function buildLandmarksAndProps(
   };
 
   // ============================================================================
-  // 2. LUNA PARK VINTAGE (South-East)
+  // 2. GIANT 3D PIANO & SUZUKI OMNICHORD PLAZA (South-West, at PIANO_ZONE_POS)
+  // ============================================================================
+  const px = PIANO_ZONE_POS.x;
+  const pz = PIANO_ZONE_POS.z;
+  const py = groundHeightAt(px, pz);
+
+  const pianoBase = new THREE.Mesh(
+    new THREE.BoxGeometry(28.5, 0.25, 9.2),
+    new THREE.MeshStandardMaterial({ color: 0x262934, roughness: 0.72 })
+  );
+  pianoBase.position.set(px, py + 0.08, pz);
+  pianoBase.receiveShadow = !isSoftwareGl;
+  addInkEdges(pianoBase);
+  group.add(pianoBase);
+
+  const notes: { note: string; freq: number; color: number }[] = [
+    { note: 'C4', freq: 261.63, color: 0xfaf7f0 },
+    { note: 'D4', freq: 293.66, color: 0xffe49e },
+    { note: 'E4', freq: 329.63, color: 0xfaf7f0 },
+    { note: 'F4', freq: 349.23, color: 0xffb3d9 },
+    { note: 'G4', freq: 392.0, color: 0xfaf7f0 },
+    { note: 'A4', freq: 440.0, color: 0x9ed6ff },
+    { note: 'B4', freq: 493.88, color: 0xfaf7f0 },
+    { note: 'C5', freq: 523.25, color: 0xa6e5b8 },
+    { note: 'D5', freq: 587.33, color: 0xfaf7f0 },
+    { note: 'E5', freq: 659.25, color: 0xffd27a },
+    { note: 'F5', freq: 698.46, color: 0xfaf7f0 },
+    { note: 'G5', freq: 783.99, color: 0xff9ec7 },
+  ];
+
+  notes.forEach((n, idx) => {
+    const kx = px - 12.1 + idx * 2.2;
+    const kz = pz;
+    const keyBaseY = py + 0.27;
+    const keyMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1.92, 0.24, 7.6),
+      new THREE.MeshStandardMaterial({ color: n.color, roughness: 0.42 })
+    );
+    keyMesh.position.set(kx, keyBaseY, kz);
+    keyMesh.castShadow = !isSoftwareGl;
+    addInkEdges(keyMesh);
+    group.add(keyMesh);
+
+    pianoKeys.push({
+      mesh: keyMesh,
+      baseY: keyBaseY,
+      freq: n.freq,
+      noteName: n.note,
+      pressedTimer: 0,
+      x: kx,
+      z: kz,
+    });
+  });
+
+  // Black ornamental sharp keys at back edge of the giant keyboard
+  const blackMat = new THREE.MeshStandardMaterial({ color: 0x181818, roughness: 0.55 });
+  for (const offset of [-11.0, -8.8, -4.4, -2.2, 0.0, 4.4, 6.6, 11.0]) {
+    const bk = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.45, 3.8), blackMat);
+    bk.position.set(px + offset, py + 0.48, pz - 1.85);
+    group.add(bk);
+  }
+
+  // Suzuki Omnichord Retro Totem Console beside the Giant Piano
+  const omniTotem = new THREE.Group();
+  omniTotem.position.set(px + 16.5, py, pz - 2.5);
+  const omniBody = new THREE.Mesh(
+    new THREE.BoxGeometry(2.6, 2.9, 1.5),
+    new THREE.MeshStandardMaterial({ color: 0xf0eadb, roughness: 0.58 })
+  );
+  omniBody.position.y = 1.45;
+  addInkEdges(omniBody);
+  const omniPlate = new THREE.Mesh(
+    new THREE.BoxGeometry(1.7, 1.4, 0.16),
+    new THREE.MeshStandardMaterial({ color: 0xffb511, roughness: 0.35 })
+  );
+  omniPlate.position.set(0, 1.8, 0.8);
+  omniTotem.add(omniBody, omniPlate);
+  group.add(omniTotem);
+
+  stations.push({
+    gameId: 'omnichord',
+    x: px + 14.5,
+    y: py,
+    z: pz + 2.5,
+    radius: 10.5,
+    title: 'Piano 3D & Omnichord',
+  });
+
+  // ============================================================================
+  // 3. LUNA PARK VINTAGE (South-East, at LUNA_PARK_POS)
   // ============================================================================
   const lx = LUNA_PARK_POS.x;
   const lz = LUNA_PARK_POS.z;
   const ly = groundHeightAt(lx, lz);
 
   const plazaMat = new THREE.MeshStandardMaterial({ color: RISO_HEX.sand, roughness: 0.88 });
-  const plaza = new THREE.Mesh(new THREE.CylinderGeometry(28, 28.5, 0.3, 32), plazaMat);
+  const plaza = new THREE.Mesh(new THREE.CylinderGeometry(30, 30.5, 0.3, 36), plazaMat);
   plaza.position.set(lx, ly + 0.08, lz);
   plaza.receiveShadow = !isSoftwareGl;
   group.add(plaza);
 
-  // Animated Ferris Wheel (Ruota Panoramica)
   const ferrisRimMat = new THREE.MeshStandardMaterial({
     color: RISO_HEX.pink,
     roughness: 0.38,
@@ -319,8 +546,11 @@ export function buildLandmarksAndProps(
     metalness: 0.25,
   });
 
+  const ferrisBasePos = new THREE.Vector3(lx + 16, ly, lz - 13);
+  const ferrisWheelCenterY = 14.0;
+  const ferrisWheelRadius = 9.5;
   const ferrisBase = new THREE.Group();
-  ferrisBase.position.set(lx + 15, ly, lz - 12);
+  ferrisBase.position.copy(ferrisBasePos);
   for (const sx of [-2.4, 2.4]) {
     const leg1 = new THREE.Mesh(new THREE.BoxGeometry(0.55, 15, 0.55), ferrisLegMat);
     leg1.position.set(sx, 7.2, 2.6);
@@ -335,14 +565,16 @@ export function buildLandmarksAndProps(
     ferrisBase.add(leg2);
   }
   const ferrisWheel = new THREE.Group();
-  ferrisWheel.position.set(0, 14.0, 0);
-  const rim = new THREE.Mesh(new THREE.TorusGeometry(9.5, 0.32, 8, 24), ferrisRimMat);
+  ferrisWheel.position.set(0, ferrisWheelCenterY, 0);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(ferrisWheelRadius, 0.32, 8, 28), ferrisRimMat);
   rim.rotation.y = Math.PI / 2;
   ferrisWheel.add(rim);
 
   const gondolaColorsRiso = [RISO_HEX.pink, RISO_HEX.blue, RISO_HEX.yellow, RISO_HEX.terracotta];
   const gondolaColorsRally = [0xd94e3b, 0x3f7cac, 0xe8b239, 0x5c904d];
   const podMats: { mat: THREE.MeshStandardMaterial; risoHex: number; rallyHex: number }[] = [];
+  const ferrisPods: THREE.Group[] = [];
+  let loversHeart!: THREE.Mesh;
 
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2;
@@ -355,15 +587,92 @@ export function buildLandmarksAndProps(
     const podMat = new THREE.MeshStandardMaterial({ color: risoHex, roughness: 0.45 });
     podMats.push({ mat: podMat, risoHex, rallyHex });
 
-    const pod = new THREE.Mesh(new THREE.BoxGeometry(1.7, 1.5, 1.5), podMat);
-    pod.position.set(0, Math.sin(a) * 9.5, Math.cos(a) * 9.5);
-    addInkEdges(pod);
+    // Open-view upright gondola cabin suspended from pivot
+    const pod = new THREE.Group();
+    pod.position.set(0, Math.sin(a) * ferrisWheelRadius, Math.cos(a) * ferrisWheelRadius);
+
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.2, 1.55), podMat);
+    floor.position.y = -0.95;
+    addInkEdges(floor);
+    pod.add(floor);
+
+    const lowerWall = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.55, 1.55), podMat);
+    lowerWall.position.y = -0.62;
+    addInkEdges(lowerWall);
+    pod.add(lowerWall);
+
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.18, 1.65), podMat);
+    roof.position.y = 0.88;
+    addInkEdges(roof);
+    pod.add(roof);
+
+    for (const [cx, cz] of [
+      [-0.78, -0.68],
+      [0.78, -0.68],
+      [-0.78, 0.68],
+      [0.78, 0.68],
+    ]) {
+      const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.75, 6), ferrisLegMat);
+      strut.position.set(cx, -0.02, cz);
+      pod.add(strut);
+    }
+
+    // Cabin #4: Two stylized lovers gazing into each other's eyes with a pulsing pink heart!
+    if (i === 4) {
+      const loverMatA = new THREE.MeshStandardMaterial({ color: 0x0078bf, roughness: 0.5 });
+      const loverMatB = new THREE.MeshStandardMaterial({ color: 0xff48b0, roughness: 0.5 });
+      const skinMat = new THREE.MeshStandardMaterial({ color: 0xf7d7c4, roughness: 0.6 });
+
+      const buildLover = (shirtMat: THREE.Material, posX: number, facing: number) => {
+        const person = new THREE.Group();
+        person.position.set(posX, -0.35, 0);
+        person.rotation.y = facing;
+        const torso = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.45, 0.24), shirtMat);
+        torso.position.y = 0.22;
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 10), skinMat);
+        head.position.y = 0.56;
+        person.add(torso, head);
+        return person;
+      };
+      pod.add(buildLover(loverMatA, -0.32, Math.PI / 2));
+      pod.add(buildLover(loverMatB, 0.32, -Math.PI / 2));
+
+      // Pulsing Pink Heart floating between the lovers
+      const heartShape = new THREE.Shape();
+      heartShape.moveTo(0, 0.1);
+      heartShape.bezierCurveTo(0, 0.22, -0.18, 0.22, -0.18, 0.06);
+      heartShape.bezierCurveTo(-0.18, -0.08, 0, -0.16, 0, -0.24);
+      heartShape.bezierCurveTo(0, -0.16, 0.18, -0.08, 0.18, 0.06);
+      heartShape.bezierCurveTo(0.18, 0.22, 0, 0.22, 0, 0.1);
+      const heartGeo = new THREE.ExtrudeGeometry(heartShape, { depth: 0.08, bevelEnabled: false });
+      heartGeo.center();
+      loversHeart = new THREE.Mesh(
+        heartGeo,
+        new THREE.MeshStandardMaterial({
+          color: 0xff48b0,
+          emissive: 0xff48b0,
+          emissiveIntensity: 0.9,
+          roughness: 0.3,
+        })
+      );
+      loversHeart.position.set(0, 0.48, 0);
+      pod.add(loversHeart);
+    }
+
+    ferrisPods.push(pod);
     ferrisWheel.add(pod);
   }
   ferrisBase.add(ferrisWheel);
   group.add(ferrisBase);
 
-  // Striped Kiosks for Modal Minigames
+  // Solid colliders on Ferris wheel support legs
+  for (const sx of [-2.4, 2.4]) {
+    const fLegBody = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+    fLegBody.addShape(new CANNON.Box(new CANNON.Vec3(0.5, 4.5, 2.4)));
+    fLegBody.position.set(ferrisBasePos.x + sx, ferrisBasePos.y + 3.0, ferrisBasePos.z);
+    staticColliders.push(fLegBody);
+  }
+
   const kioskSpecs: {
     gameId: GameId;
     title: string;
@@ -378,8 +687,8 @@ export function buildLandmarksAndProps(
       gameId: 'ghigliottina',
       title: 'GHIGLIOTTINA',
       subtitle: 'QUIZ MVCCA',
-      dx: -18,
-      dz: -10,
+      dx: -19,
+      dz: -11,
       colorA: '#FF48B0',
       colorB: '#FAF7F0',
       rotY: 0.4,
@@ -388,8 +697,8 @@ export function buildLandmarksAndProps(
       gameId: 'ruota',
       title: 'RUOTA BRIEF',
       subtitle: 'GIRA & INDOVINA',
-      dx: -19,
-      dz: 8,
+      dx: -20,
+      dz: 9,
       colorA: '#0078BF',
       colorB: '#FAF7F0',
       rotY: 1.1,
@@ -399,7 +708,7 @@ export function buildLandmarksAndProps(
       title: 'CHIANINE',
       subtitle: 'CORSA LUNA PARK',
       dx: -4,
-      dz: 20,
+      dz: 22,
       colorA: '#FFB511',
       colorB: '#181818',
       rotY: Math.PI,
@@ -408,8 +717,8 @@ export function buildLandmarksAndProps(
       gameId: 'slot',
       title: 'SLOT CREATIVA',
       subtitle: 'PREMI IRONICI',
-      dx: 13,
-      dz: 17,
+      dx: 14,
+      dz: 18,
       colorA: '#E85D4A',
       colorB: '#FAF7F0',
       rotY: -2.4,
@@ -428,8 +737,7 @@ export function buildLandmarksAndProps(
       ks.colorA,
       ks.colorB,
       maxAniso,
-      kioskDensityMat,
-      risoExtrasGroup
+      kioskDensityMat
     );
     kiosk.position.set(kx, ky, kz);
     kiosk.rotation.y = ks.rotY;
@@ -445,16 +753,16 @@ export function buildLandmarksAndProps(
       x: kx,
       y: ky,
       z: kz,
-      radius: 7.5,
+      radius: 8.0,
       title: ks.title,
     });
   }
 
   // ============================================================================
-  // 3. PHYSICAL GAME 1: BOWLING TIPOGRAFICO (10 real cannon-es pins)
+  // 4. PHYSICAL GAME 1: BOWLING TIPOGRAFICO (10 real cannon-es pins)
   // ============================================================================
   const bowlX = lx - 4;
-  const bowlZ = lz - 18;
+  const bowlZ = lz - 19;
   const bowlY = groundHeightAt(bowlX, bowlZ);
   const laneMesh = new THREE.Mesh(
     new THREE.BoxGeometry(5.2, 0.25, 16),
@@ -491,28 +799,28 @@ export function buildLandmarksAndProps(
   };
 
   pinRowOffsets.forEach(([ox, oz]) => {
-    const px = bowlX + ox;
-    const pz = bowlZ - 3.0 + oz;
-    const py = bowlY + 0.25 + 0.68;
+    const pxPin = bowlX + ox;
+    const pzPin = bowlZ - 3.0 + oz;
+    const pyPin = bowlY + 0.25 + 0.68;
     const mesh = new THREE.Mesh(pinGeo, pinMat);
     const band = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.22, 0.18, 10), pinStripeMat);
     band.position.y = 0.25;
     mesh.add(band);
     addInkEdges(mesh, 25);
-    mesh.position.set(px, py, pz);
+    mesh.position.set(pxPin, pyPin, pzPin);
     group.add(mesh);
 
     const body = new CANNON.Body({
       mass: 1.5,
       shape: new CANNON.Cylinder(0.22, 0.28, 1.35, 8),
-      position: new CANNON.Vec3(px, py, pz),
+      position: new CANNON.Vec3(pxPin, pyPin, pzPin),
       linearDamping: 0.2,
       angularDamping: 0.25,
     });
     bowlingPins.push({
       mesh,
       body,
-      initialPos: new CANNON.Vec3(px, py, pz),
+      initialPos: new CANNON.Vec3(pxPin, pyPin, pzPin),
       initialQuat: new CANNON.Quaternion(),
     });
   });
@@ -527,10 +835,10 @@ export function buildLandmarksAndProps(
   });
 
   // ============================================================================
-  // 4. PHYSICAL GAME 2: TIRO AI BARATTOLI RISOGRAPH (6 cans pyramid)
+  // 5. PHYSICAL GAME 2: TIRO AI BARATTOLI (6 cans pyramid)
   // ============================================================================
-  const canBoothX = lx + 16;
-  const canBoothZ = lz + 4;
+  const canBoothX = lx + 17;
+  const canBoothZ = lz + 5;
   const canBoothY = groundHeightAt(canBoothX, canBoothZ);
 
   const tableMesh = new THREE.Mesh(
@@ -600,25 +908,19 @@ export function buildLandmarksAndProps(
     y: canBoothY,
     z: canBoothZ,
     radius: 9.5,
-    title: 'Tiro ai Barattoli Risograph',
+    title: 'Tiro ai Barattoli',
   });
 
   // ============================================================================
-  // 5. 3 BLUE CRYSTALS (Enigma della Lettera A)
+  // 6. 3 BLUE CRYSTALS (Enigma della Lettera A)
   // ============================================================================
-  const crystalPositions: [number, number][] = [
-    [54, -18],
-    [-76, 78],
-    [24, -66],
-  ];
-
-  crystalPositions.forEach(([cx, cz], idx) => {
+  CRYSTAL_COORDS.forEach(([id, cx, cz]) => {
     const cy = groundHeightAt(cx, cz) + 1.5;
     const cg = new THREE.Group();
     cg.position.set(cx, cy, cz);
 
     const crystalMesh = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.95, 0),
+      new THREE.OctahedronGeometry(1.0, 0),
       new THREE.MeshStandardMaterial({
         color: RISO_HEX.blue,
         emissive: RISO_HEX.blue,
@@ -631,25 +933,27 @@ export function buildLandmarksAndProps(
     cg.add(crystalMesh);
     group.add(cg);
 
-    crystals.push({ id: idx + 1, x: cx, y: cy, z: cz, mesh: cg });
+    crystals.push({ id, x: cx, y: cy, z: cz, mesh: cg });
   });
 
   // ============================================================================
-  // 6. IRONIC ROAD SIGNS & STREET LAMPS
+  // 7. SOLID IRONIC ROAD SIGNS & INTERACTIVE STREET LAMPS
   // ============================================================================
   const signSpots: [number, number, number][] = [
-    [12, 86, -0.3],
-    [45, -34, 0.8],
-    [-64, 18, 1.4],
-    [66, 52, -0.6],
-    [-26, -34, 0.2],
+    [16, 134, -0.3],
+    [66, -34, 0.8],
+    [-92, 22, 1.4],
+    [110, 74, -0.6],
+    [-46, 86, 0.25],
   ];
 
   signSpots.forEach(([sx, sz, rot], idx) => {
     const text = config.signs[idx % config.signs.length];
     const sy = groundHeightAt(sx, sz);
+    const pivot = new THREE.Group();
+    pivot.position.set(sx, sy, sz);
+
     const signGroup = new THREE.Group();
-    signGroup.position.set(sx, sy, sz);
     signGroup.rotation.y = rot;
 
     const post = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 2.32, 8), inkMat);
@@ -664,24 +968,47 @@ export function buildLandmarksAndProps(
     board.position.y = 2.95;
     addInkEdges(board);
     signGroup.add(board);
-    group.add(signGroup);
+    pivot.add(signGroup);
+    group.add(pivot);
     signs.push({ x: sx, z: sz, text });
+
+    const signBody = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+    signBody.addShape(new CANNON.Cylinder(0.24, 0.28, 3.2, 8));
+    signBody.position.set(sx, sy + 1.6, sz);
+    poleRigs.push({
+      kind: 'pole',
+      pivot,
+      x: sx,
+      y: sy,
+      z: sz,
+      collider: signBody,
+      vibTime: 0,
+      vibAmp: 0,
+      vibDirX: 1,
+      vibDirZ: 0,
+      cooldown: 0,
+      lit: false,
+      colorHex: 0xffffff,
+    });
   });
 
   const lampCoords: [number, number][] = [
-    [12, 88],
-    [82, 58],
-    [86, 14],
-    [48, -32],
-    [-22, -58],
-    [-86, 8],
+    [16, 136],
+    [126, 78],
+    [128, 16],
+    [64, -38],
+    [-34, -74],
+    [-124, 10],
   ];
 
-  lampCoords.forEach(([lxPos, lzPos], idx) => {
+  lampCoords.forEach(([lxPos, lzPos]) => {
     const lyPos = groundHeightAt(lxPos, lzPos);
+    const pivot = new THREE.Group();
+    pivot.position.set(lxPos, lyPos, lzPos);
+
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.14, 5.2, 8), inkMat);
-    pole.position.set(lxPos, lyPos + 2.6, lzPos);
-    group.add(pole);
+    pole.position.set(0, 2.6, 0);
+    pivot.add(pole);
 
     const bulbMat = new THREE.MeshStandardMaterial({
       color: 0xffe49c,
@@ -691,25 +1018,67 @@ export function buildLandmarksAndProps(
     streetLampBulbs.push(bulbMat);
 
     const lantern = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.55, 0.65), bulbMat);
-    lantern.position.set(lxPos, lyPos + 5.2, lzPos);
+    lantern.position.set(0, 5.2, 0);
     addInkEdges(lantern);
-    group.add(lantern);
+    pivot.add(lantern);
 
-    if (idx < 4) {
-      const pt = new THREE.PointLight(0xffd07a, 0, 28, 1.5);
-      pt.position.set(lxPos, lyPos + 4.9, lzPos);
-      group.add(pt);
-      streetLampLights.push(pt);
-    }
+    const pt = new THREE.PointLight(0xffd07a, 0, 30, 1.5);
+    pt.position.set(0, 4.9, 0);
+    pivot.add(pt);
+    streetLampLights.push(pt);
+
+    group.add(pivot);
+
+    const lampBody = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+    lampBody.addShape(new CANNON.Cylinder(0.24, 0.28, 4.8, 8));
+    lampBody.position.set(lxPos, lyPos + 2.4, lzPos);
+    poleRigs.push({
+      kind: 'lamp',
+      pivot,
+      x: lxPos,
+      y: lyPos,
+      z: lzPos,
+      collider: lampBody,
+      vibTime: 0,
+      vibAmp: 0,
+      vibDirX: 1,
+      vibDirZ: 0,
+      cooldown: 0,
+      bulbMat,
+      pointLight: pt,
+      lit: false,
+      colorHex: 0xffd066,
+    });
   });
 
   // ============================================================================
-  // 7. RISOGRAPH SUSPENDED BICOLOR ISOMETRIC WIREFRAMES (RISO ONLY)
+  // 8. 2 LOW-POLY TUSCAN FARMHOUSES / BARNS ("CASCINE")
+  // ============================================================================
+  const farmhouses: [number, number, number][] = [
+    [-94, 72, 0.4],
+    [82, -82, -0.55],
+  ];
+  for (const [fx, fz, rotY] of farmhouses) {
+    const fy = groundHeightAt(fx, fz);
+    const farm = buildTuscanFarmhouse(rotY, isSoftwareGl);
+    farm.position.set(fx, fy, fz);
+    group.add(farm);
+
+    const fBody = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+    fBody.addShape(new CANNON.Box(new CANNON.Vec3(5.3, 3.0, 4.2)));
+    fBody.position.set(fx, fy + 2.7, fz);
+    fBody.quaternion.setFromEuler(0, rotY, 0);
+    staticColliders.push(fBody);
+  }
+
+  // ============================================================================
+  // 9. RISOGRAPH SUSPENDED TRICOLOR ISOMETRIC WIREFRAMES (RISO ONLY)
   // ============================================================================
   const wireAnchors: [number, number, number, number][] = [
-    [SCHOOL_POS.x + 8, SCHOOL_HEIGHT + 21, SCHOOL_POS.z, 8.5],
-    [rx - 6, ry + 20, rz, 7.2],
-    [lx + 4, ly + 24, lz, 7.6],
+    [SCHOOL_POS.x + 8, SCHOOL_HEIGHT + 22, SCHOOL_POS.z, 9.2],
+    [rx - 6, ry + 21, rz, 7.8],
+    [lx + 4, ly + 25, lz, 8.2],
+    [px, py + 19, pz, 7.2],
   ];
   for (const [wx, wy, wz, sz] of wireAnchors) {
     const wf = buildBicolorIsoWireframe(sz);
@@ -720,22 +1089,17 @@ export function buildLandmarksAndProps(
   group.add(risoExtrasGroup);
 
   // ============================================================================
-  // 8. BRUNO SIMON PLAYFUL PHYSICS PROPS & BUNTING (RALLY MODE)
+  // 10. BRUNO SIMON PLAYFUL PHYSICS PROPS & BUNTING (RALLY MODE)
   // ============================================================================
-  // 8a. Giant 3D Physics Letters "M V C C A" along the South Meadow (easy to see & knock down!)
-  const letters: ('M' | 'V' | 'C' | 'A')[] = ['M', 'V', 'C', 'C', 'A'];
-  const letterPalette = [0xe85d4a, 0x3b8bc4, 0xf2b531, 0x4db870, 0xeb568a];
-  letters.forEach((ch, idx) => {
-    const mx = -14 + idx * 4.4;
-    const mz = 76;
+  const addLetterBlock = (ch: BlockLetter, mx: number, mz: number, colorHex: number) => {
     const my = groundHeightAt(mx, mz) + 1.85;
-    const lMesh = buildLetterMesh(ch, letterPalette[idx]);
+    const lMesh = buildLetterMesh(ch, colorHex);
     lMesh.position.set(mx, my, mz);
     rallyExtrasGroup.add(lMesh);
 
     const lBody = new CANNON.Body({
-      mass: 6.5,
-      shape: new CANNON.Box(new CANNON.Vec3(1.15, 1.75, 0.45)),
+      mass: 6.0,
+      shape: new CANNON.Box(new CANNON.Vec3(1.1, 1.75, 0.45)),
       position: new CANNON.Vec3(mx, my, mz),
       linearDamping: 0.15,
       angularDamping: 0.25,
@@ -746,26 +1110,39 @@ export function buildLandmarksAndProps(
       initialPos: new CANNON.Vec3(mx, my, mz),
       initialQuat: new CANNON.Quaternion(),
     });
+  };
+
+  // Giant 3D "M V C C A" along South Meadow (z = 114)
+  const mvccaLetters: BlockLetter[] = ['M', 'V', 'C', 'C', 'A'];
+  const letterPalette = [0xe85d4a, 0x3b8bc4, 0xf2b531, 0x4db870, 0xeb568a];
+  mvccaLetters.forEach((ch, idx) => {
+    addLetterBlock(ch, -24 + idx * 4.2, 114, letterPalette[idx % letterPalette.length]);
   });
 
-  // 8b. 12 Orange Traffic Cones along road edges & parking entrance
+  // Giant 3D "S I L E G G E M U U" along Central-South Lawn (z = 56)
+  const sileggLetters: BlockLetter[] = ['S', 'I', 'L', 'E', 'G', 'G', 'E', 'M', 'U', 'U'];
+  sileggLetters.forEach((ch, idx) => {
+    addLetterBlock(ch, 16 + idx * 3.6, 56, letterPalette[(idx + 2) % letterPalette.length]);
+  });
+
+  // 12 Orange Traffic Cones along road edges & parking entrance
   const coneGeo = new THREE.ConeGeometry(0.42, 1.15, 12);
   const coneBaseGeo = new THREE.BoxGeometry(0.95, 0.14, 0.95);
   const coneMat = new THREE.MeshStandardMaterial({ color: 0xf46024, roughness: 0.48 });
   const coneStripeMat = new THREE.MeshStandardMaterial({ color: 0xf7f5ef, roughness: 0.4 });
   const coneSpots: [number, number][] = [
-    [-12, 91.5],
-    [-6, 91.5],
-    [16, 91.5],
-    [22, 91.5],
-    [-14, 72],
-    [-14, 67],
+    [-16, 134],
+    [-10, 134],
+    [16, 134],
+    [22, 134],
+    [-14, 108],
+    [-14, 102],
     [PARKING_POS.x + 10, PARKING_POS.z + 9],
     [PARKING_POS.x + 10, PARKING_POS.z + 4],
     [PARKING_POS.x + 10, PARKING_POS.z - 2],
-    [35, 84],
-    [40, 82],
-    [54, 72],
+    [52, 114],
+    [58, 110],
+    [76, 98],
   ];
   for (const [cx, cz] of coneSpots) {
     const cy = groundHeightAt(cx, cz) + 0.62;
@@ -795,7 +1172,7 @@ export function buildLandmarksAndProps(
     });
   }
 
-  // 8c. Stack of 6 Physical Rally Crates near the South Roundabout (x = 24, z = 78)
+  // Stack of 6 Physical Rally Crates near the South Meadow
   const crateGeo = new THREE.BoxGeometry(1.15, 1.15, 1.15);
   const crateMat = new THREE.MeshStandardMaterial({ color: 0xd69e5c, roughness: 0.78 });
   const crateStripeMat = new THREE.MeshStandardMaterial({ color: 0x3b8bc4, roughness: 0.55 });
@@ -808,8 +1185,8 @@ export function buildLandmarksAndProps(
     [0, 2.36],
   ];
   crateLayout.forEach(([ox, oy], idx) => {
-    const bx = 25 + ox;
-    const bz = 78;
+    const bx = 36 + ox;
+    const bz = 112;
     const by = groundHeightAt(bx, bz) + 0.6 + oy;
     const mesh = new THREE.Mesh(crateGeo, idx % 2 === 0 ? crateMat : crateStripeMat);
     mesh.castShadow = !isSoftwareGl;
@@ -831,7 +1208,7 @@ export function buildLandmarksAndProps(
     });
   });
 
-  // 8d. 2 Low Brick Walls that crumble cleanly when rammed!
+  // 2 Low Brick Walls that crumble cleanly when rammed!
   const brickGeo = new THREE.BoxGeometry(1.15, 0.62, 0.68);
   const brickMats = [
     new THREE.MeshStandardMaterial({ color: 0xc95f44, roughness: 0.85 }),
@@ -839,8 +1216,8 @@ export function buildLandmarksAndProps(
     new THREE.MeshStandardMaterial({ color: 0xda7455, roughness: 0.82 }),
   ];
   const wallLocations: [number, number][] = [
-    [-36, 78],
-    [12, 68],
+    [-36, 122],
+    [14, 96],
   ];
   wallLocations.forEach(([wx, wz]) => {
     for (let row = 0; row < 3; row++) {
@@ -871,12 +1248,12 @@ export function buildLandmarksAndProps(
     }
   });
 
-  // 8e. Colorful Rally Bunting / Flags around Luna Park & up Via delle Fontanelle
+  // Colorful Rally Bunting / Flags around Luna Park & Via delle Fontanelle
   const buntingRuns: [[number, number], [number, number]][] = [
-    [[lx - 20, lz - 18], [lx + 20, lz - 18]],
-    [[lx - 22, lz + 16], [lx + 18, lz + 16]],
-    [[-16, 44], [6, 22]],
-    [[-26, 2], [-4, -18]],
+    [[lx - 22, lz - 20], [lx + 22, lz - 20]],
+    [[lx - 22, lz + 18], [lx + 20, lz + 18]],
+    [[44, -42], [68, -56]],
+    [[-34, -56], [-18, -74]],
   ];
   const flagPalette = [0xe85d4a, 0xf2b531, 0x3b8bc4, 0x56a868, 0xff5a9d];
   const poleMat = new THREE.MeshStandardMaterial({ color: 0x735238, roughness: 0.85 });
@@ -884,13 +1261,35 @@ export function buildLandmarksAndProps(
   buntingRuns.forEach(([a, b]) => {
     const ay = groundHeightAt(a[0], a[1]);
     const by = groundHeightAt(b[0], b[1]);
-    for (const [px, py, pz] of [
+    for (const [pxPole, pyPole, pzPole] of [
       [a[0], ay, a[1]],
       [b[0], by, b[1]],
     ]) {
+      const pivot = new THREE.Group();
+      pivot.position.set(pxPole, pyPole, pzPole);
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 5.2, 8), poleMat);
-      pole.position.set(px, py + 2.6, pz);
-      rallyExtrasGroup.add(pole);
+      pole.position.y = 2.6;
+      pivot.add(pole);
+      rallyExtrasGroup.add(pivot);
+
+      const pBody = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+      pBody.addShape(new CANNON.Cylinder(0.24, 0.28, 4.8, 8));
+      pBody.position.set(pxPole, pyPole + 2.4, pzPole);
+      poleRigs.push({
+        kind: 'pole',
+        pivot,
+        x: pxPole,
+        y: pyPole,
+        z: pzPole,
+        collider: pBody,
+        vibTime: 0,
+        vibAmp: 0,
+        vibDirX: 1,
+        vibDirZ: 0,
+        cooldown: 0,
+        lit: false,
+        colorHex: 0xffffff,
+      });
     }
 
     const flags = 9;
@@ -917,7 +1316,6 @@ export function buildLandmarksAndProps(
     risoExtrasGroup.visible = isRiso;
     rallyExtrasGroup.visible = !isRiso;
 
-    // Restyle Ferris Wheel, Giant Ball, and Plaza cleanly between RISO & RALLY
     pinkMat.emissiveIntensity = isRiso ? 0.12 : 0.0;
     blueMat.emissiveIntensity = isRiso ? 0.12 : 0.0;
 
@@ -948,16 +1346,23 @@ export function buildLandmarksAndProps(
   return {
     group,
     staticColliders,
+    poleRigs,
     stations,
     crystals,
     signs,
     bowlingPins,
     cans,
     rallyPhysicsProps,
+    pianoKeys,
     giantBall,
     streetLampLights,
     streetLampBulbs,
     ferrisWheel,
+    ferrisPods,
+    ferrisBasePos,
+    ferrisWheelCenterY,
+    ferrisWheelRadius,
+    loversHeart,
     risoDrum,
     wireframes,
     resetBowling,
@@ -972,8 +1377,7 @@ function buildStripedKiosk(
   colorA: string,
   colorB: string,
   maxAnisotropy: number,
-  densityMat: THREE.MeshStandardMaterial,
-  risoExtrasGroup: THREE.Group
+  densityMat: THREE.MeshStandardMaterial
 ): THREE.Group {
   const g = new THREE.Group();
   const awningTex = createStripedAwningTexture(colorA, colorB, maxAnisotropy);
@@ -987,14 +1391,11 @@ function buildStripedKiosk(
   addInkEdges(base);
   g.add(base);
 
-  // Riso color density scale chart panel mounted on side of kiosk (hidden in Rally!)
   const sideChart = new THREE.Mesh(new THREE.PlaneGeometry(3.0, 1.3), densityMat);
   sideChart.rotation.y = Math.PI / 2;
   sideChart.position.set(2.24, 1.15, 0);
-  base.add(sideChart);
-  // Tag it cleanly via parent ref or toggle manually: instead let's attach a tiny marker or hook
   sideChart.userData.isRisoOnly = true;
-  void risoExtrasGroup;
+  base.add(sideChart);
 
   const counter = new THREE.Mesh(
     new THREE.BoxGeometry(4.7, 0.25, 3.9),

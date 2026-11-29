@@ -15,23 +15,29 @@ import {
   WorldHudSnapshot,
 } from '../types/config';
 import {
+  getSurfaceType,
   groundHeightAt,
   getNearestSafeShore,
   isNearSchoolParking,
+  isPointInTunnel,
   isPointInWater,
   PARKING_POS,
   SCHOOL_POS,
   SCHOOL_HEIGHT,
+  TUNNEL_CEILING_Y,
+  TUNNEL_FLOOR_Y,
+  tunnelFloorHeightAt,
   WATER_LEVEL,
 } from './terrainMath';
 import { RALLY_HEX, RISO_HEX, setInkEdgesVisible } from './materials';
-import { buildTerrainAndNature, TerrainBuildResult } from './terrainBuilder';
+import { buildTerrainAndNature, TerrainBuildResult, TreeRig } from './terrainBuilder';
 import { buildSchoolComplex, SchoolBuildResult } from './schoolBuilder';
-import { buildLandmarksAndProps, LandmarksBuildResult } from './landmarksBuilder';
+import { buildLandmarksAndProps, LandmarksBuildResult, PoleRig } from './landmarksBuilder';
 import { buildWildlifeSystem, WildlifeSystem } from './wildlifeBuilder';
 import { buildVehicleVisual, VehicleVisualRig } from './vehicleBuilder';
 import { buildMvccaHelicopter, HelicopterRig } from './helicopterBuilder';
 import { audioSynth } from './audioSynth';
+import { ChiusiWeather, classifySeaState } from '../services/weatherService';
 
 export interface EngineCallbacks {
   onHudUpdate: (snap: WorldHudSnapshot) => void;
@@ -55,6 +61,12 @@ export class MvccaWorldEngine {
   private hemiLight: THREE.HemisphereLight;
   private sunLight: THREE.DirectionalLight;
   private starField: THREE.Points;
+  private celestialDisc!: THREE.Mesh;
+  private celestialMat!: THREE.MeshBasicMaterial;
+
+  private rainMesh!: THREE.InstancedMesh;
+  private rainDrops: { x: number; y: number; z: number; speed: number }[] = [];
+  private weather: ChiusiWeather | null = null;
 
   private terrain!: TerrainBuildResult;
   private school!: SchoolBuildResult;
@@ -101,6 +113,87 @@ export class MvccaWorldEngine {
   private currentCamPos = new THREE.Vector3(0, 20, 120);
   private currentCamLook = new THREE.Vector3(0, 4, 80);
 
+  private groundPhysMat!: CANNON.Material;
+  private chassisPhysMat!: CANNON.Material;
+  private visualChassisY = 0;
+
+  private bodyToTree = new Map<CANNON.Body, TreeRig>();
+  private bodyToPole = new Map<CANNON.Body, PoleRig>();
+  private bodyToMaterial = new Map<CANNON.Body, 'wood' | 'metal' | 'plastic' | 'rubber'>();
+
+  // Tree Surprise Effects (bouncy balls, flapping birds, floating balloons)
+  private treeEffects: (
+    | {
+        kind: 'ball';
+        group: THREE.Group;
+        x: number;
+        y: number;
+        z: number;
+        vx: number;
+        vy: number;
+        vz: number;
+        bounces: number;
+        life: number;
+      }
+    | {
+        kind: 'bird';
+        group: THREE.Group;
+        leftWing: THREE.Mesh;
+        rightWing: THREE.Mesh;
+        x: number;
+        y: number;
+        z: number;
+        vx: number;
+        vy: number;
+        vz: number;
+        phase: number;
+        life: number;
+      }
+    | {
+        kind: 'balloon';
+        group: THREE.Group;
+        x: number;
+        y: number;
+        z: number;
+        vx: number;
+        vy: number;
+        vz: number;
+        phase: number;
+        life: number;
+      }
+  )[] = [];
+
+  // Shared geometries for tree surprises (no per-hit geometry leaks)
+  private sharedBallGeo = new THREE.SphereGeometry(0.34, 10, 8);
+  private sharedBirdBodyGeo = new THREE.ConeGeometry(0.14, 0.48, 6);
+  private sharedWingGeo = new THREE.PlaneGeometry(0.55, 0.22);
+  private sharedBalloonSphereGeo = new THREE.SphereGeometry(0.42, 12, 10);
+  private sharedBalloonDiamondGeo = new THREE.OctahedronGeometry(0.44, 0);
+  private sharedBalloonStringGeo = new THREE.CylinderGeometry(0.012, 0.012, 0.95, 5);
+  private sharedBalloonHeartGeo: THREE.ExtrudeGeometry;
+
+  // Night Fireworks Instanced Pool
+  private fireworkMesh!: THREE.InstancedMesh;
+  private fireworkParticles: {
+    x: number;
+    y: number;
+    z: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    life: number;
+    maxLife: number;
+    color: THREE.Color;
+    isRocket: boolean;
+    targetY: number;
+  }[] = [];
+  private fireworkTimer = 0.8;
+
+  // Ferris Wheel Ride Camera State
+  private ridingFerris = false;
+  private ferrisLookYaw = Math.PI * 0.72;
+  private ferrisLookPitch = -0.04;
+
   // State Flags
   private mode: 'title' | 'playing' | 'modal' = 'title';
   private timeMode: TimeMode = 'day';
@@ -114,6 +207,10 @@ export class MvccaWorldEngine {
   private heliStartPos = new THREE.Vector3();
   private heliTargetPos = new THREE.Vector3();
   private waterCooldown = 0;
+  private boingCooldown = 0;
+  private cowCooldown = 0;
+  private duckCooldown = 0;
+  private activePianoKeyIdx = -1;
 
   // Loop & Scratch Math
   private frameId = 0;
@@ -202,34 +299,96 @@ export class MvccaWorldEngine {
     }
     this.scene.add(this.sunLight);
 
-    // Night Starfield
+    // Night Starfield & Celestial Sun/Moon Disc
     this.starField = this.buildStarField();
     this.scene.add(this.starField);
 
-    // Physics World
+    this.celestialMat = new THREE.MeshBasicMaterial({ color: 0xffdf78, fog: false });
+    this.celestialDisc = new THREE.Mesh(new THREE.SphereGeometry(11, 20, 16), this.celestialMat);
+    this.celestialDisc.position.set(160, 210, 130);
+    this.scene.add(this.celestialDisc);
+
+    const heartShape = new THREE.Shape();
+    heartShape.moveTo(0, 0.14);
+    heartShape.bezierCurveTo(0, 0.32, -0.26, 0.32, -0.26, 0.08);
+    heartShape.bezierCurveTo(-0.26, -0.12, 0, -0.24, 0, -0.34);
+    heartShape.bezierCurveTo(0, -0.24, 0.26, -0.12, 0.26, 0.08);
+    heartShape.bezierCurveTo(0.26, 0.32, 0, 0.32, 0, 0.14);
+    this.sharedBalloonHeartGeo = new THREE.ExtrudeGeometry(heartShape, { depth: 0.18, bevelEnabled: false });
+    this.sharedBalloonHeartGeo.center();
+
+    // Physics World (zero bounce on ground so vehicle chassis glides cleanly without micro-hopping)
     this.world = new CANNON.World({
       gravity: new CANNON.Vec3(0, -18, 0),
     });
     this.world.broadphase = new CANNON.SAPBroadphase(this.world);
     this.world.defaultContactMaterial.friction = 0.35;
-    this.world.defaultContactMaterial.restitution = 0.15;
+    this.world.defaultContactMaterial.restitution = 0.0;
+
+    this.groundPhysMat = new CANNON.Material('ground');
+    this.chassisPhysMat = new CANNON.Material('chassis');
+    this.world.addContactMaterial(
+      new CANNON.ContactMaterial(this.groundPhysMat, this.chassisPhysMat, {
+        friction: 0.35,
+        restitution: 0.0,
+        contactEquationStiffness: 1e7,
+        contactEquationRelaxation: 4,
+      })
+    );
 
     // Build World Layers
     this.terrain = buildTerrainAndNature(this.renderer, this.isSoftwareGl);
     this.scene.add(this.terrain.group);
+    this.terrain.heightfieldBody.material = this.groundPhysMat;
     this.world.addBody(this.terrain.heightfieldBody);
+    this.terrain.tunnelColliders.forEach((b) => {
+      b.material = this.groundPhysMat;
+      this.world.addBody(b);
+    });
+    this.terrain.treeRigs.forEach((tr) => {
+      tr.collider.material = this.groundPhysMat;
+      this.world.addBody(tr.collider);
+      this.bodyToTree.set(tr.collider, tr);
+    });
 
     this.school = buildSchoolComplex(this.renderer, this.isSoftwareGl);
     this.scene.add(this.school.group);
-    this.school.colliders.forEach((b) => this.world.addBody(b));
+    this.school.colliders.forEach((b) => {
+      b.material = this.groundPhysMat;
+      this.world.addBody(b);
+    });
 
     this.landmarks = buildLandmarksAndProps(this.renderer, this.config, this.isSoftwareGl);
     this.scene.add(this.landmarks.group);
-    this.landmarks.staticColliders.forEach((b) => this.world.addBody(b));
-    this.landmarks.bowlingPins.forEach((p) => this.world.addBody(p.body));
-    this.landmarks.cans.forEach((c) => this.world.addBody(c.body));
-    this.landmarks.rallyPhysicsProps.forEach((rp) => this.world.addBody(rp.body));
+    this.landmarks.staticColliders.forEach((b) => {
+      b.material = this.groundPhysMat;
+      this.world.addBody(b);
+    });
+    this.landmarks.poleRigs.forEach((pr) => {
+      pr.collider.material = this.groundPhysMat;
+      this.world.addBody(pr.collider);
+      this.bodyToPole.set(pr.collider, pr);
+    });
+    this.landmarks.bowlingPins.forEach((p) => {
+      this.world.addBody(p.body);
+      this.bodyToMaterial.set(p.body, 'plastic');
+    });
+    this.landmarks.cans.forEach((c) => {
+      this.world.addBody(c.body);
+      this.bodyToMaterial.set(c.body, 'metal');
+    });
+    this.landmarks.rallyPhysicsProps.forEach((rp) => {
+      this.world.addBody(rp.body);
+      if (rp.body.shapes[0] instanceof CANNON.Cylinder) {
+        this.bodyToMaterial.set(rp.body, 'plastic');
+      } else if (rp.body.mass >= 5) {
+        this.bodyToMaterial.set(rp.body, 'rubber');
+      } else {
+        this.bodyToMaterial.set(rp.body, 'wood');
+      }
+    });
     this.world.addBody(this.landmarks.giantBall.body);
+    this.bodyToMaterial.set(this.landmarks.giantBall.body, 'rubber');
 
     // Hide already-collected crystals
     this.landmarks.crystals.forEach((c) => {
@@ -247,6 +406,8 @@ export class MvccaWorldEngine {
     this.initInkTrails();
     this.initDustPool();
     this.initSplashPool();
+    this.initRainPool();
+    this.initFireworkPool();
 
     if (!this.isSoftwareGl) {
       const w = container.clientWidth || window.innerWidth;
@@ -295,19 +456,87 @@ export class MvccaWorldEngine {
   }
 
   private initVehiclePhysics(): void {
-    const startX = -24;
-    const startZ = 95.5;
+    const startX = -26;
+    const startZ = 142;
     const startY = groundHeightAt(startX, startZ) + 1.2;
 
     this.chassisBody = new CANNON.Body({
       mass: 240,
+      material: this.chassisPhysMat,
       shape: new CANNON.Box(new CANNON.Vec3(0.95, 0.45, 1.85)),
       position: new CANNON.Vec3(startX, startY, startZ),
       angularDamping: 0.45,
       linearDamping: 0.05,
     });
-    // Face East (+X) cleanly along the South Perimeter Road toward the roundabout
+    this.visualChassisY = startY;
+    // Face East (+X) cleanly along the South Coastal Road toward the gateway roundabout
     this.chassisBody.quaternion.setFromEuler(0, Math.PI / 2, 0);
+
+    this.chassisBody.addEventListener('collide', (ev: { body?: CANNON.Body; contact?: CANNON.ContactEquation }) => {
+      const other = ev.body;
+      if (!other) return;
+      const impactVel = Math.abs(ev.contact?.getImpactVelocityAlongNormal() ?? 0);
+
+      // 1. Solid Tree Trunk Collision -> Shake + Wood Sound + 3 Random Surprises
+      const tree = this.bodyToTree.get(other);
+      if (tree) {
+        if (impactVel > 1.7 && tree.cooldown <= 0) {
+          tree.cooldown = 1.25;
+          tree.shakeTime = 0.001;
+          tree.shakeAmp = Math.min(0.22, 0.08 + impactVel * 0.013);
+          const dx = tree.x - this.chassisBody.position.x;
+          const dz = tree.z - this.chassisBody.position.z;
+          const len = Math.hypot(dx, dz) || 1;
+          tree.shakeDirX = dx / len;
+          tree.shakeDirZ = dz / len;
+          audioSynth.playWoodImpact(true);
+          this.spawnTreeSurprise(tree);
+        }
+        return;
+      }
+
+      // 2. Solid Poles & Street Lamps -> Vibration + Metal Ring + Light Toggle/Cycle
+      const pole = this.bodyToPole.get(other);
+      if (pole) {
+        if (impactVel > 1.2 && pole.cooldown <= 0) {
+          pole.cooldown = 0.45;
+          pole.vibTime = 0.001;
+          pole.vibAmp = Math.min(0.14, 0.05 + impactVel * 0.009);
+          const dx = pole.x - this.chassisBody.position.x;
+          const dz = pole.z - this.chassisBody.position.z;
+          const len = Math.hypot(dx, dz) || 1;
+          pole.vibDirX = dx / len;
+          pole.vibDirZ = dz / len;
+          audioSynth.playMetalImpact(false);
+          if (pole.kind === 'lamp' && pole.bulbMat && pole.pointLight) {
+            this.triggerStreetLampHit(pole);
+          }
+        }
+        return;
+      }
+
+      // 3. Differentiated Prop Material Sounds (wood / metal / plastic / rubber)
+      const matKind = this.bodyToMaterial.get(other);
+      if (matKind && impactVel > 1.4) {
+        if (matKind === 'plastic') {
+          audioSynth.playPlasticClack();
+        } else if (matKind === 'metal') {
+          audioSynth.playMetalImpact(true);
+        } else if (matKind === 'wood') {
+          audioSynth.playWoodImpact(false);
+        } else if (matKind === 'rubber' && this.boingCooldown <= 0) {
+          this.boingCooldown = 0.22;
+          audioSynth.playBoing(0.88 + Math.random() * 0.35);
+        }
+        return;
+      }
+
+      // 4. Generic light dynamic object bounce fallback
+      if (this.boingCooldown <= 0 && other.mass > 0 && other.mass < 100 && impactVel > 2.4) {
+        this.boingCooldown = 0.22;
+        audioSynth.playBoing(0.9 + Math.random() * 0.3);
+      }
+    });
 
     this.vehicle = new CANNON.RaycastVehicle({
       chassisBody: this.chassisBody,
@@ -440,12 +669,96 @@ export class MvccaWorldEngine {
     p.life = p.maxLife;
   }
 
+  private initRainPool(): void {
+    const geo = new THREE.BoxGeometry(0.036, 1.05, 0.036);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xd8ecf8,
+      transparent: true,
+      opacity: 0.58,
+      depthWrite: false,
+    });
+    const CAP = 260;
+    this.rainMesh = new THREE.InstancedMesh(geo, mat, CAP);
+    this.rainMesh.frustumCulled = false;
+    this.rainMesh.visible = false;
+    for (let i = 0; i < CAP; i++) {
+      const drop = {
+        x: (Math.random() - 0.5) * 68,
+        y: 2 + Math.random() * 26,
+        z: (Math.random() - 0.5) * 68,
+        speed: 22 + Math.random() * 9,
+      };
+      this.rainDrops.push(drop);
+      this._dummy.position.set(drop.x, drop.y, drop.z);
+      this._dummy.updateMatrix();
+      this.rainMesh.setMatrixAt(i, this._dummy.matrix);
+    }
+    this.rainMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.rainMesh);
+  }
+
+  private initFireworkPool(): void {
+    const geo = new THREE.SphereGeometry(0.26, 6, 5);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false });
+    const CAP = 110;
+    this.fireworkMesh = new THREE.InstancedMesh(geo, mat, CAP);
+    this.fireworkMesh.frustumCulled = false;
+    this.fireworkMesh.visible = false;
+    const white = new THREE.Color(0xffffff);
+    for (let i = 0; i < CAP; i++) {
+      this.fireworkParticles.push({
+        x: 0,
+        y: -80,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        life: 0,
+        maxLife: 1,
+        color: white.clone(),
+        isRocket: false,
+        targetY: 40,
+      });
+      this._dummy.position.set(0, -80, 0);
+      this._dummy.scale.setScalar(0.001);
+      this._dummy.updateMatrix();
+      this.fireworkMesh.setMatrixAt(i, this._dummy.matrix);
+      this.fireworkMesh.setColorAt(i, white);
+    }
+    this.fireworkMesh.instanceMatrix.needsUpdate = true;
+    if (this.fireworkMesh.instanceColor) this.fireworkMesh.instanceColor.needsUpdate = true;
+    this.scene.add(this.fireworkMesh);
+  }
+
+  public applyWeather(weather: ChiusiWeather | null): void {
+    this.weather = weather;
+    this.syncOceanWaveUniforms();
+    this.applyTimeMode(this.timeMode);
+  }
+
+  private syncOceanWaveUniforms(): void {
+    if (!this.terrain) return;
+    const windSpeed = this.weather?.windSpeedKmh ?? 10;
+    const windDir = this.weather?.windDirectionDeg ?? 45;
+    const sea = classifySeaState(windSpeed);
+    const rad = THREE.MathUtils.degToRad(windDir);
+    this.terrain.oceanUniforms.uWaveAmp.value = sea.waveAmp;
+    this.terrain.oceanUniforms.uFoamThreshold.value = sea.foamThreshold;
+    this.terrain.oceanUniforms.uWindDirX.value = -Math.sin(rad);
+    this.terrain.oceanUniforms.uWindDirZ.value = -Math.cos(rad);
+  }
+
   public rebuildVehicleVisual(): void {
     if (this.vehicleVisual) {
       this.scene.remove(this.vehicleVisual.root);
       this.vehicleVisual.wheelMeshes.forEach((w) => this.scene.remove(w));
     }
-    this.vehicleVisual = buildVehicleVisual(this.garage.vehicle, this.garage.color, this.garage.hat);
+    this.vehicleVisual = buildVehicleVisual(
+      this.garage.vehicle,
+      this.garage.color,
+      this.garage.hat,
+      this.themeStyle
+    );
     setInkEdgesVisible(this.vehicleVisual.root, this.themeStyle === 'riso');
     this.vehicleVisual.wheelMeshes.forEach((w) =>
       setInkEdgesVisible(w, this.themeStyle === 'riso')
@@ -516,11 +829,12 @@ export class MvccaWorldEngine {
     this.themeStyle = theme;
     const isRiso = theme === 'riso';
 
-    setInkEdgesVisible(this.scene, isRiso);
     this.terrain.applyTheme(theme);
     this.school.applyTheme(theme);
     this.landmarks.applyTheme(theme);
     this.helicopter.applyTheme(theme);
+    this.rebuildVehicleVisual();
+    setInkEdgesVisible(this.scene, isRiso);
 
     for (const rp of this.landmarks.rallyPhysicsProps) {
       rp.body.collisionResponse = !isRiso;
@@ -529,6 +843,19 @@ export class MvccaWorldEngine {
       } else {
         rp.body.wakeUp();
       }
+    }
+
+    for (const pr of this.landmarks.poleRigs) {
+      let visible = true;
+      let cur: THREE.Object3D | null = pr.pivot;
+      while (cur) {
+        if (!cur.visible) {
+          visible = false;
+          break;
+        }
+        cur = cur.parent;
+      }
+      pr.collider.collisionResponse = visible;
     }
 
     if (this.trailMesh) this.trailMesh.visible = isRiso;
@@ -545,52 +872,121 @@ export class MvccaWorldEngine {
   public applyTimeMode(mode: TimeMode): void {
     this.timeMode = mode;
     const isRiso = this.themeStyle === 'riso';
+    const cond = this.weather?.condition ?? 'clear';
+    const isRainOrStorm = cond === 'rain' || cond === 'storm';
+    const isFog = cond === 'fog';
+    const isCloudy = cond === 'cloudy';
 
-    if (mode === 'day') {
-      const skyHex = isRiso ? RISO_HEX.paper : RALLY_HEX.skyDay;
-      this.scene.background = new THREE.Color(skyHex);
-      (this.scene.fog as THREE.FogExp2).color.setHex(skyHex);
-      (this.scene.fog as THREE.FogExp2).density = isRiso ? 0.0014 : 0.0022;
+    if (mode === 'dawn') {
+      const baseSky = isRiso ? 0xfaf0e6 : 0xebd0c2;
+      const skyColor = new THREE.Color(baseSky);
+      if (isRainOrStorm) skyColor.lerp(new THREE.Color(0x9ca5b3), 0.62);
+      else if (isFog) skyColor.lerp(new THREE.Color(0xe5dfd9), 0.7);
+      this.scene.background = skyColor;
+      (this.scene.fog as THREE.FogExp2).color.copy(skyColor);
+      (this.scene.fog as THREE.FogExp2).density = isFog ? 0.011 : isRainOrStorm ? 0.0052 : isRiso ? 0.0017 : 0.0025;
+      const sunMult = isRainOrStorm ? 0.65 : isFog ? 0.78 : 1.0;
+      this.hemiLight.color.setHex(isRiso ? 0xfff5ea : 0xfce0d4);
+      this.hemiLight.groundColor.setHex(isRiso ? RISO_HEX.paper : 0xcfb8a4);
+      this.hemiLight.intensity = isRiso ? 0.98 : 0.76;
+      this.sunLight.color.setHex(0xffc68c);
+      this.sunLight.intensity = 1.18 * sunMult;
+      this.sunLight.position.set(135, 38, -68);
+      this.terrain.oceanMaterial.color.setHex(isRiso ? RISO_HEX.paper : 0x569eb8);
+      this.starField.visible = false;
+      this.celestialDisc.visible = !isRainOrStorm && !isFog;
+      this.celestialMat.color.setHex(0xffb470);
+      this.celestialDisc.position.set(215, 62, -98);
+    } else if (mode === 'day') {
+      const baseSky = isRiso ? RISO_HEX.paper : RALLY_HEX.skyDay;
+      const skyColor = new THREE.Color(baseSky);
+      if (isRainOrStorm) {
+        skyColor.lerp(new THREE.Color(isRiso ? 0xd9d7cf : 0x8ea4b8), 0.72);
+      } else if (isFog) {
+        skyColor.lerp(new THREE.Color(isRiso ? 0xe9e6dd : 0xd6e2e8), 0.78);
+      } else if (isCloudy) {
+        skyColor.lerp(new THREE.Color(isRiso ? 0xebe8df : 0xbdd1e0), 0.45);
+      }
+      this.scene.background = skyColor;
+      (this.scene.fog as THREE.FogExp2).color.copy(skyColor);
+      (this.scene.fog as THREE.FogExp2).density = isFog
+        ? 0.011
+        : isRainOrStorm
+          ? 0.0054
+          : isCloudy
+            ? 0.0032
+            : isRiso
+              ? 0.0014
+              : 0.0022;
+
+      const sunMult = isRainOrStorm ? 0.62 : isFog ? 0.72 : isCloudy ? 0.85 : 1.0;
       this.hemiLight.color.setHex(isRiso ? 0xffffff : 0xdaf0ff);
       this.hemiLight.groundColor.setHex(isRiso ? RISO_HEX.paper : 0xd9c79b);
-      this.hemiLight.intensity = isRiso ? 1.12 : 0.78;
+      this.hemiLight.intensity = (isRiso ? 1.12 : 0.78) * (isRainOrStorm ? 0.85 : 1.0);
       this.sunLight.color.setHex(isRiso ? 0xffffff : 0xfff3d8);
-      this.sunLight.intensity = isRiso ? 0.98 : 1.32;
+      this.sunLight.intensity = (isRiso ? 0.98 : 1.32) * sunMult;
       this.sunLight.position.set(80, 110, 65);
       this.terrain.oceanMaterial.color.setHex(isRiso ? RISO_HEX.paper : RALLY_HEX.water);
       this.starField.visible = false;
+      this.celestialDisc.visible = !isRainOrStorm && !isFog;
+      this.celestialMat.color.setHex(isRiso ? RISO_HEX.yellow : 0xffe484);
+      this.celestialDisc.position.set(160, 210, 130);
     } else if (mode === 'sunset') {
-      const skyHex = isRiso ? 0xfbe5d6 : RALLY_HEX.skySunset;
-      this.scene.background = new THREE.Color(skyHex);
-      (this.scene.fog as THREE.FogExp2).color.setHex(skyHex);
-      (this.scene.fog as THREE.FogExp2).density = isRiso ? 0.0019 : 0.0029;
+      const baseSky = isRiso ? 0xfbe5d6 : RALLY_HEX.skySunset;
+      const skyColor = new THREE.Color(baseSky);
+      if (isRainOrStorm) {
+        skyColor.lerp(new THREE.Color(0x7c7b88), 0.55);
+      } else if (isFog) {
+        skyColor.lerp(new THREE.Color(0xdcc9be), 0.6);
+      }
+      this.scene.background = skyColor;
+      (this.scene.fog as THREE.FogExp2).color.copy(skyColor);
+      (this.scene.fog as THREE.FogExp2).density = isFog ? 0.0115 : isRainOrStorm ? 0.0058 : isRiso ? 0.0019 : 0.0029;
+      const sunMult = isRainOrStorm ? 0.6 : isFog ? 0.75 : 1.0;
       this.hemiLight.color.setHex(0xffcca4);
       this.hemiLight.groundColor.setHex(isRiso ? 0xe5b89e : 0x8a5b46);
       this.hemiLight.intensity = isRiso ? 0.9 : 0.7;
       this.sunLight.color.setHex(0xff8e42);
-      this.sunLight.intensity = 1.4;
+      this.sunLight.intensity = 1.4 * sunMult;
       this.sunLight.position.set(-120, 40, -55);
       this.terrain.oceanMaterial.color.setHex(isRiso ? 0xf7e8dc : 0x3b8ea1);
       this.starField.visible = false;
+      this.celestialDisc.visible = !isRainOrStorm && !isFog;
+      this.celestialMat.color.setHex(0xff8244);
+      this.celestialDisc.position.set(-220, 76, -100);
     } else {
       // Night Mode
       this.scene.background = new THREE.Color(0x0d101c);
       (this.scene.fog as THREE.FogExp2).color.setHex(0x0d101c);
-      (this.scene.fog as THREE.FogExp2).density = 0.004;
+      (this.scene.fog as THREE.FogExp2).density = isFog ? 0.012 : isRainOrStorm ? 0.0065 : 0.004;
       this.hemiLight.color.setHex(0x2d3c66);
       this.hemiLight.groundColor.setHex(0x141824);
       this.hemiLight.intensity = 0.28;
       this.sunLight.color.setHex(0x88a8ff);
-      this.sunLight.intensity = 0.24;
+      this.sunLight.intensity = isRainOrStorm ? 0.16 : 0.24;
       this.sunLight.position.set(-60, 95, 70);
       this.terrain.oceanMaterial.color.setHex(0x11253c);
-      this.starField.visible = true;
+      this.starField.visible = !isRainOrStorm && !isFog;
+      this.celestialDisc.visible = !isRainOrStorm && !isFog;
+      this.celestialMat.color.setHex(0xeaf1ff);
+      this.celestialDisc.position.set(-130, 195, 140);
+    }
+
+    if (this.rainMesh) {
+      this.rainMesh.visible = isRainOrStorm || cond === 'snow';
+      const rainMat = this.rainMesh.material as THREE.MeshBasicMaterial;
+      rainMat.color.setHex(cond === 'snow' ? 0xffffff : isRiso ? 0x0078bf : 0xcde6f8);
+      rainMat.opacity = isRiso ? 0.45 : 0.58;
+    }
+
+    if (this.fireworkMesh) {
+      this.fireworkMesh.visible = mode === 'night' && !isRainOrStorm && cond !== 'snow';
     }
 
     if (this.bloomPass) {
-      this.bloomPass.enabled = mode !== 'day';
-      this.bloomPass.threshold = 0.98;
-      this.bloomPass.strength = mode === 'night' ? 0.22 : mode === 'sunset' ? 0.16 : 0;
+      this.bloomPass.enabled = mode === 'night' && !isRiso;
+      this.bloomPass.threshold = 0.99;
+      this.bloomPass.strength = mode === 'night' ? 0.16 : 0;
     }
 
     this.scene.environmentIntensity = isRiso
@@ -599,25 +995,29 @@ export class MvccaWorldEngine {
         : 0.38
       : mode === 'night'
         ? 0.18
-        : mode === 'sunset'
+        : mode === 'sunset' || mode === 'dawn'
           ? 0.52
           : 0.58;
 
     const isNight = mode === 'night';
-    const isSunsetOrNight = mode !== 'day';
-    this.landmarks.streetLampLights.forEach((l) => {
-      l.intensity = isNight ? 34 : isSunsetOrNight ? 12 : 0;
-    });
-    this.landmarks.streetLampBulbs.forEach((m) => {
-      m.emissiveIntensity = isNight ? 2.6 : isSunsetOrNight ? 1.2 : 0.05;
-    });
+    const isSunsetOrNight = mode === 'night' || mode === 'sunset';
+    for (const pr of this.landmarks.poleRigs) {
+      if (pr.kind === 'lamp' && pr.pointLight && pr.bulbMat) {
+        pr.lit = isSunsetOrNight;
+        pr.pointLight.intensity = isNight ? 34 : isSunsetOrNight ? 12 : 0;
+        pr.bulbMat.emissiveIntensity = isNight ? 2.6 : isSunsetOrNight ? 1.2 : 0.05;
+        pr.pointLight.color.setHex(pr.colorHex);
+        pr.bulbMat.color.setHex(pr.colorHex);
+        pr.bulbMat.emissive.setHex(pr.colorHex);
+      }
+    }
     this.updateHeadlightsForTime();
   }
 
   private updateHeadlightsForTime(): void {
     if (!this.vehicleVisual) return;
     const isNight = this.timeMode === 'night';
-    const isLowLight = this.timeMode !== 'day';
+    const isLowLight = this.timeMode === 'night' || this.timeMode === 'sunset';
     this.vehicleVisual.headlightSpotLeft.intensity = isNight ? 75 : isLowLight ? 20 : 0;
     this.vehicleVisual.headlightSpotRight.intensity = isNight ? 75 : isLowLight ? 20 : 0;
     this.vehicleVisual.headlightMats.forEach((m) => {
@@ -626,16 +1026,35 @@ export class MvccaWorldEngine {
   }
 
   public focusRoadSpawn(): void {
-    this.teleportTo(-24, 95.5, Math.PI / 2);
+    this.ridingFerris = false;
+    this.teleportTo(-26, 142, Math.PI / 2);
   }
 
   public teleportTo(x: number, z: number, yaw = Math.PI): void {
+    this.ridingFerris = false;
     const y = groundHeightAt(x, z) + 1.4;
     this.chassisBody.position.set(x, y, z);
+    this.visualChassisY = y;
     this.chassisBody.velocity.setZero();
     this.chassisBody.angularVelocity.setZero();
     this.chassisBody.quaternion.setFromEuler(0, yaw, 0);
     this.orbitYawOffset = 0;
+  }
+
+  public enterFerrisWheel(): void {
+    if (this.ridingFerris) return;
+    this.ridingFerris = true;
+    this.ferrisLookYaw = Math.PI * 0.72;
+    this.ferrisLookPitch = -0.05;
+    this.keys.clear();
+  }
+
+  public exitFerrisWheel(): void {
+    this.ridingFerris = false;
+  }
+
+  public isRidingFerrisWheel(): boolean {
+    return this.ridingFerris;
   }
 
   public summonHelicopterAirlift(targetX: number, targetZ: number): void {
@@ -735,9 +1154,13 @@ export class MvccaWorldEngine {
     this.keys.add(k);
 
     if (k === 'r') {
-      // Right vehicle upright in place
+      // Right vehicle upright in place (preserve tunnel floor level when inside tunnel!)
       const p = this.chassisBody.position;
-      this.chassisBody.position.set(p.x, groundHeightAt(p.x, p.z) + 1.5, p.z);
+      const resetY = isPointInTunnel(p.x, p.y, p.z)
+        ? TUNNEL_FLOOR_Y + 1.3
+        : groundHeightAt(p.x, p.z) + 1.5;
+      this.chassisBody.position.set(p.x, resetY, p.z);
+      this.visualChassisY = resetY;
       this.chassisBody.velocity.setZero();
       this.chassisBody.angularVelocity.setZero();
       const euler = new THREE.Euler().setFromQuaternion(
@@ -752,10 +1175,21 @@ export class MvccaWorldEngine {
       this.chassisBody.quaternion.setFromEuler(0, euler.y, 0);
     }
 
+    if (k === 'escape' && this.ridingFerris) {
+      this.exitFerrisWheel();
+      return;
+    }
+
     if (k === 'e') {
+      if (this.ridingFerris) {
+        this.exitFerrisWheel();
+        return;
+      }
       const near = this.findNearbyStation();
       if (near && this.config.gamesEnabled[near.gameId]) {
         this.callbacks.onTriggerGame(near.gameId);
+      } else if (this.isNearFerrisWheel()) {
+        this.enterFerrisWheel();
       }
     }
   };
@@ -781,8 +1215,13 @@ export class MvccaWorldEngine {
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
-    this.orbitYawOffset -= dx * 0.0075;
-    this.orbitPitch = THREE.MathUtils.clamp(this.orbitPitch + dy * 0.005, 0.08, 0.95);
+    if (this.ridingFerris) {
+      this.ferrisLookYaw -= dx * 0.0065;
+      this.ferrisLookPitch = THREE.MathUtils.clamp(this.ferrisLookPitch - dy * 0.005, -0.75, 0.65);
+    } else {
+      this.orbitYawOffset -= dx * 0.0075;
+      this.orbitPitch = THREE.MathUtils.clamp(this.orbitPitch + dy * 0.005, 0.08, 0.95);
+    }
   };
 
   private onPointerUp = () => {
@@ -799,16 +1238,26 @@ export class MvccaWorldEngine {
   };
 
   private renderCurrentFrame(): void {
-    if (!this.isSoftwareGl && this.themeStyle === 'rally' && this.timeMode !== 'day' && this.composer) {
+    if (!this.isSoftwareGl && this.themeStyle === 'rally' && this.timeMode === 'night' && this.composer) {
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);
     }
   }
 
+  private isNearFerrisWheel(): boolean {
+    const px = this.chassisBody.position.x;
+    const py = this.chassisBody.position.y;
+    const pz = this.chassisBody.position.z;
+    if (isPointInTunnel(px, py, pz)) return false;
+    return Math.hypot(px - this.landmarks.ferrisBasePos.x, pz - this.landmarks.ferrisBasePos.z) < 15.0;
+  }
+
   private findNearbyStation() {
     const px = this.chassisBody.position.x;
+    const py = this.chassisBody.position.y;
     const pz = this.chassisBody.position.z;
+    if (isPointInTunnel(px, py, pz)) return null;
     for (const st of this.landmarks.stations) {
       if (!this.config.gamesEnabled[st.gameId]) continue;
       if (Math.hypot(px - st.x, pz - st.z) < st.radius) {
@@ -867,9 +1316,21 @@ export class MvccaWorldEngine {
   }
 
   private stepSimulation(dt: number): void {
-    // 1. World animations (sea waves, ferris wheel, riso drum, wireframes, wildlife, crystals)
+    // 1. World animations (sea waves, ferris wheel + upright cabins + pulsing heart, riso drum, wireframes, wildlife, crystals)
+    const sea = classifySeaState(this.weather?.windSpeedKmh ?? 10);
     this.terrain.oceanUniforms.uTime.value = this.elapsed;
-    this.landmarks.ferrisWheel.rotation.x = this.elapsed * 0.28;
+    this.terrain.oceanUniforms.uWavePhase.value += dt * sea.waveSpeed;
+
+    const wheelRot = this.elapsed * 0.26;
+    this.landmarks.ferrisWheel.rotation.x = wheelRot;
+    for (const pod of this.landmarks.ferrisPods) {
+      pod.rotation.x = -wheelRot;
+    }
+    if (this.landmarks.loversHeart) {
+      const heartPulse = 1.0 + Math.sin(this.elapsed * 5.2) * 0.16;
+      this.landmarks.loversHeart.scale.setScalar(heartPulse);
+    }
+
     this.landmarks.risoDrum.rotation.y = this.elapsed * 1.8;
     for (const wf of this.landmarks.wireframes) {
       wf.rotation.y = this.elapsed * 0.22;
@@ -884,18 +1345,24 @@ export class MvccaWorldEngine {
 
     // 2. Vehicle Controls & Physics
     this.waterCooldown = Math.max(0, this.waterCooldown - dt);
+    this.boingCooldown = Math.max(0, this.boingCooldown - dt);
+    this.cowCooldown = Math.max(0, this.cowCooldown - dt);
+    this.duckCooldown = Math.max(0, this.duckCooldown - dt);
     if (this.heliPhase !== 'idle') {
       this.stepHelicopterAirlift(dt);
+      this.visualChassisY = this.chassisBody.position.y;
     } else {
       this.applyVehicleControls();
       this.world.step(1 / 60, dt, 3);
       this.checkWaterHazard();
+      this.visualChassisY +=
+        (this.chassisBody.position.y - this.visualChassisY) * Math.min(1, dt * 18);
     }
 
-    // 3. Sync Vehicle & Wheel Visuals
+    // 3. Sync Vehicle (smoothed vertical body to avoid micro-hop) & Grounded Wheels
     this.vehicleVisual.root.position.set(
       this.chassisBody.position.x,
-      this.chassisBody.position.y,
+      this.visualChassisY,
       this.chassisBody.position.z
     );
     this.vehicleVisual.root.quaternion.set(
@@ -946,7 +1413,9 @@ export class MvccaWorldEngine {
       }
     }
 
-    // 5. Bend Grass/Flowers under vehicle + Ink Trails (Riso) + Drift Dust (Rally) + Splash
+    // 5. Interactive Tree Shakes/Surprises, Pole Vibration, Grass Bending, Trails, Dust, Splash, Wind, Fireworks
+    this.stepTreeAnimationsAndEffects(dt);
+    this.stepPoleAnimations(dt);
     this.updateGrassBending(dt);
     if (this.themeStyle === 'riso') {
       this.updateInkTrails();
@@ -954,13 +1423,16 @@ export class MvccaWorldEngine {
       this.updateDustPuffs(dt);
     }
     this.updateSplashParticles(dt);
+    this.updateWeatherStationAndRain(dt);
+    this.updateFireworks(dt);
 
-    // 6. Crystal pickup check
+    // 6. Crystal pickup, Cow Moo/Bump, Pond Duck Quack & Giant 3D Piano Keys
     const px = this.chassisBody.position.x;
+    const py = this.chassisBody.position.y;
     const pz = this.chassisBody.position.z;
     for (const c of this.landmarks.crystals) {
       if (!c.mesh.visible) continue;
-      if (Math.hypot(px - c.x, pz - c.z) < 3.6) {
+      if (Math.hypot(px - c.x, pz - c.z) < 3.6 && Math.abs(py - c.y) < 3.5) {
         c.mesh.visible = false;
         this.collectedCrystals.add(c.id);
         audioSynth.playCrystal();
@@ -968,20 +1440,71 @@ export class MvccaWorldEngine {
       }
     }
 
-    // 7. Camera Chase / Title Flyover
+    const speedMs = this.chassisBody.velocity.length();
+    if (this.cowCooldown <= 0 && this.heliPhase === 'idle') {
+      for (const cowPos of this.wildlife.getCowPositions()) {
+        const dCow = Math.hypot(px - cowPos.x, pz - cowPos.z);
+        if (dCow < 4.2 && py < 6.0) {
+          this.cowCooldown = 1.1;
+          audioSynth.playCowMoo();
+          if (dCow < 2.25 && speedMs > 1.4) {
+            this.chassisBody.velocity.y += 2.2;
+          }
+          break;
+        }
+      }
+    }
+
+    if (this.duckCooldown <= 0 && this.heliPhase === 'idle' && py < 4.0) {
+      for (const duckPos of this.wildlife.getDuckPositions()) {
+        if (Math.hypot(px - duckPos.x, pz - duckPos.z) < 8.5) {
+          this.duckCooldown = 2.1;
+          audioSynth.playDuckQuack();
+          break;
+        }
+      }
+    }
+
+    // Giant 3D Piano key press & animation
+    let hitKeyIdx = -1;
+    const nearPianoGround = Math.abs(py - groundHeightAt(px, pz)) < 1.9;
+    this.landmarks.pianoKeys.forEach((pk, idx) => {
+      pk.pressedTimer = Math.max(0, pk.pressedTimer - dt);
+      if (nearPianoGround && Math.abs(px - pk.x) < 1.05 && Math.abs(pz - pk.z) < 4.1) {
+        hitKeyIdx = idx;
+      }
+      const targetY = pk.pressedTimer > 0 ? pk.baseY - 0.13 : pk.baseY;
+      pk.mesh.position.y = THREE.MathUtils.lerp(pk.mesh.position.y, targetY, Math.min(1, dt * 18));
+    });
+    if (hitKeyIdx !== -1 && hitKeyIdx !== this.activePianoKeyIdx) {
+      this.activePianoKeyIdx = hitKeyIdx;
+      const hitKey = this.landmarks.pianoKeys[hitKeyIdx];
+      hitKey.pressedTimer = 0.38;
+      audioSynth.playPianoNote(hitKey.freq);
+    } else if (hitKeyIdx === -1) {
+      this.activePianoKeyIdx = -1;
+    }
+
+    // 7. Camera Chase / Ferris Ride / Title Flyover
     this.updateCamera(dt);
 
     // 8. Audio & Throttled React HUD Snapshot (<= 10Hz)
-    const speedMs = this.chassisBody.velocity.length();
     const speedKmh = Math.round(speedMs * 3.6);
-    audioSynth.updateEngine(speedKmh, this.heliPhase !== 'idle');
+    const inTunnel = isPointInTunnel(px, py, pz);
+    const surf = inTunnel ? 'road' : getSurfaceType(px, pz);
+    const onGround = inTunnel
+      ? py < TUNNEL_FLOOR_Y + 2.2
+      : Math.abs(py - tunnelFloorHeightAt(px, pz)) < 2.4 || py > SCHOOL_HEIGHT - 1.2;
+    audioSynth.updateEngine(speedKmh, this.heliPhase !== 'idle', surf, onGround);
 
     this.hudEmitAccum += dt;
     if (this.hudEmitAccum >= 0.1) {
       this.hudEmitAccum = 0;
       const euler = new THREE.Euler().setFromQuaternion(this.vehicleVisual.root.quaternion, 'YXZ');
       const nearStation = this.findNearbyStation();
-      const nearSign = this.landmarks.signs.find((s) => Math.hypot(px - s.x, pz - s.z) < 7.5);
+      const nearSign = !inTunnel
+        ? this.landmarks.signs.find((s) => Math.hypot(px - s.x, pz - s.z) < 7.5)
+        : undefined;
       const nearCrystal = this.landmarks.crystals.find(
         (c) => c.mesh.visible && Math.hypot(px - c.x, pz - c.z) < 12
       );
@@ -1004,11 +1527,14 @@ export class MvccaWorldEngine {
         playerX: px,
         playerZ: pz,
         playerYaw: euler.y,
-        nearSchoolParking: isNearSchoolParking(px, pz),
+        nearSchoolParking: isNearSchoolParking(px, pz, py),
+        nearFerrisWheel: this.isNearFerrisWheel(),
+        ridingFerrisWheel: this.ridingFerris,
         nearbyGameId: nearStation ? nearStation.gameId : null,
         nearbySignText: nearSign ? nearSign.text : null,
         nearbyCrystalId: nearCrystal ? nearCrystal.id : null,
-        isInWater: isPointInWater(px, pz),
+        isInWater: !inTunnel && isPointInWater(px, pz),
+        inTunnel,
         helicopterActive: this.heliPhase !== 'idle',
         bowlingKnocked,
         cansKnocked,
@@ -1017,10 +1543,10 @@ export class MvccaWorldEngine {
   }
 
   private applyVehicleControls(): void {
-    const canDrive = this.mode === 'playing';
+    const canDrive = this.mode === 'playing' && !this.ridingFerris;
     let accelInput = 0;
     let steerInput = 0;
-    let braking = false;
+    let braking = this.ridingFerris;
 
     if (canDrive) {
       const up = this.keys.has('w') || this.keys.has('arrowup');
@@ -1080,7 +1606,8 @@ export class MvccaWorldEngine {
     if (upVec.y < 0.35) {
       this.chassisBody.angularVelocity.scale(0.85, this.chassisBody.angularVelocity);
       const p = this.chassisBody.position;
-      this.chassisBody.position.y = Math.max(p.y, groundHeightAt(p.x, p.z) + 1.2);
+      const floorH = isPointInTunnel(p.x, p.y, p.z) ? TUNNEL_FLOOR_Y : groundHeightAt(p.x, p.z);
+      this.chassisBody.position.y = Math.max(p.y, floorH + 1.2);
       const euler = new THREE.Euler().setFromQuaternion(this._q1, 'YXZ');
       this.chassisBody.quaternion.setFromEuler(0, euler.y, 0);
     }
@@ -1089,7 +1616,7 @@ export class MvccaWorldEngine {
   private checkWaterHazard(): void {
     if (this.waterCooldown > 0) return;
     const p = this.chassisBody.position;
-    if (isPointInWater(p.x, p.z) && p.y < WATER_LEVEL + 0.4) {
+    if (!isPointInTunnel(p.x, p.y, p.z) && isPointInWater(p.x, p.z) && p.y < WATER_LEVEL + 0.4) {
       // Car dips slightly with splash, then MVCCA Helicopter rescues!
       this.spawnSplash(p.x, WATER_LEVEL, p.z);
       audioSynth.playSplash();
@@ -1201,13 +1728,13 @@ export class MvccaWorldEngine {
     if (speed < 2.2) return;
 
     this.lastTrailPos.set(p.x, p.y, p.z);
-    // Only stamp trails near ground
-    const gh = groundHeightAt(p.x, p.z);
-    if (p.y - gh > 1.6) return;
+    const inTun = isPointInTunnel(p.x, p.y, p.z);
+    const gh = inTun ? TUNNEL_FLOOR_Y : groundHeightAt(p.x, p.z);
+    if (p.y - gh > 1.7) return;
 
     for (const rearIdx of [2, 3]) {
       const wt = this.vehicle.wheelInfos[rearIdx].worldTransform;
-      const wy = groundHeightAt(wt.position.x, wt.position.z) + 0.11;
+      const wy = (inTun ? TUNNEL_FLOOR_Y : groundHeightAt(wt.position.x, wt.position.z)) + 0.11;
       this._dummy.position.set(wt.position.x, wy, wt.position.z);
       this._dummy.quaternion.set(
         this.chassisBody.quaternion.x,
@@ -1227,7 +1754,8 @@ export class MvccaWorldEngine {
     this.dustCooldown = Math.max(0, this.dustCooldown - dt);
     const speed = this.chassisBody.velocity.length();
     const p = this.chassisBody.position;
-    const nearGround = p.y - groundHeightAt(p.x, p.z) < 1.6;
+    const refH = isPointInTunnel(p.x, p.y, p.z) ? TUNNEL_FLOOR_Y : groundHeightAt(p.x, p.z);
+    const nearGround = p.y - refH < 1.7;
     const drifting = Math.abs(this.lastSteerInput) > 0.15 || speed > 8.0;
 
     if (this.heliPhase === 'idle' && nearGround && speed > 4.2 && drifting && this.dustCooldown <= 0) {
@@ -1276,6 +1804,397 @@ export class MvccaWorldEngine {
     if (anyActive) this.splashParticles.instanceMatrix.needsUpdate = true;
   }
 
+  private updateWeatherStationAndRain(dt: number): void {
+    const windSpeed = this.weather?.windSpeedKmh ?? 12;
+    const windDir = this.weather?.windDirectionDeg ?? 45;
+    const ws = this.school.weatherStation;
+
+    // Spin 3-cup anemometer proportionally to real wind speed
+    ws.anemometerSpinner.rotation.y += dt * (0.65 + windSpeed * 0.38);
+
+    // Point windsock downwind (meteorological direction = FROM deg -> local +Z blows toward -deg)
+    const targetYaw =
+      -THREE.MathUtils.degToRad(windDir) +
+      Math.sin(this.elapsed * (1.8 + windSpeed * 0.08)) * 0.08;
+    const diff = Math.atan2(
+      Math.sin(targetYaw - ws.windsockPivot.rotation.y),
+      Math.cos(targetYaw - ws.windsockPivot.rotation.y)
+    );
+    ws.windsockPivot.rotation.y += diff * Math.min(1, dt * 3.5);
+
+    // Droop when calm, stretch horizontally & wave faster with higher windSpeedKmh
+    const windNorm = THREE.MathUtils.clamp(windSpeed / 26, 0.12, 1.0);
+    const droopBase = (1 - windNorm) * 0.55;
+    const waveFreq = 3.5 + windSpeed * 0.25;
+    ws.windsockSegments.forEach((seg, idx) => {
+      const wave = Math.sin(this.elapsed * waveFreq - idx * 0.9) * (0.04 + windNorm * 0.08);
+      seg.rotation.x = droopBase * (idx * 0.24) + wave;
+      seg.rotation.y = Math.cos(this.elapsed * (waveFreq * 0.8) - idx * 0.8) * (0.04 + windNorm * 0.07);
+    });
+
+    if (this.rainMesh && this.rainMesh.visible) {
+      const px = this.chassisBody.position.x;
+      const py = this.chassisBody.position.y;
+      const pz = this.chassisBody.position.z;
+      const windRad = THREE.MathUtils.degToRad(windDir);
+      const driftX = -Math.sin(windRad) * (windSpeed * 0.18);
+      const driftZ = -Math.cos(windRad) * (windSpeed * 0.18);
+      const isSnow = this.weather?.condition === 'snow';
+      const fallMult = isSnow ? 0.26 : 1.0;
+
+      for (let i = 0; i < this.rainDrops.length; i++) {
+        const d = this.rainDrops[i];
+        d.y -= d.speed * fallMult * dt;
+        d.x += driftX * dt;
+        d.z += driftZ * dt;
+        if (d.y < Math.max(0, py - 2)) {
+          d.y = py + 16 + Math.random() * 14;
+          d.x = px + (Math.random() - 0.5) * 68;
+          d.z = pz + (Math.random() - 0.5) * 68;
+        }
+        this._dummy.position.set(d.x, d.y, d.z);
+        this._dummy.rotation.set(driftZ * 0.015, 0, -driftX * 0.015);
+        this._dummy.scale.set(isSnow ? 2.4 : 1, isSnow ? 0.16 : 1, isSnow ? 2.4 : 1);
+        this._dummy.updateMatrix();
+        this.rainMesh.setMatrixAt(i, this._dummy.matrix);
+      }
+      this.rainMesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  private triggerStreetLampHit(pole: PoleRig): void {
+    if (!pole.bulbMat || !pole.pointLight) return;
+    const palette = [0xff48b0, 0x0078bf, 0xffd066, 0x4db870, 0xa855f7, 0x14b8a6];
+    if (!pole.lit) {
+      pole.lit = true;
+      pole.pointLight.intensity = 34;
+      pole.bulbMat.emissiveIntensity = 2.6;
+      pole.bulbMat.color.setHex(pole.colorHex);
+      pole.bulbMat.emissive.setHex(pole.colorHex);
+      pole.pointLight.color.setHex(pole.colorHex);
+    } else {
+      const others = palette.filter((hex) => hex !== pole.colorHex);
+      const nextHex = others[Math.floor(Math.random() * others.length)];
+      pole.colorHex = nextHex;
+      pole.bulbMat.color.setHex(nextHex);
+      pole.bulbMat.emissive.setHex(nextHex);
+      pole.pointLight.color.setHex(nextHex);
+      pole.pointLight.intensity = 36;
+      pole.bulbMat.emissiveIntensity = 2.8;
+    }
+  }
+
+  private spawnTreeSurprise(tree: TreeRig): void {
+    const palette = [0xff48b0, 0x0078bf, 0xffb511, 0x4db870, 0xe85d4a, 0xa855f7];
+    const kind = Math.floor(Math.random() * 3);
+    const canopyY = tree.y + 4.1 * tree.scale;
+
+    if (kind === 0) {
+      // 1. 3-5 colorful bouncy soft balls dropping from foliage
+      const count = 3 + Math.floor(Math.random() * 3);
+      for (let i = 0; i < count; i++) {
+        const g = new THREE.Group();
+        const color = palette[(i + Math.floor(Math.random() * palette.length)) % palette.length];
+        const m = new THREE.Mesh(
+          this.sharedBallGeo,
+          new THREE.MeshStandardMaterial({ color, roughness: 0.35 })
+        );
+        g.add(m);
+        const angle = (i / count) * Math.PI * 2 + Math.random() * 0.5;
+        const x = tree.x + Math.cos(angle) * 1.1;
+        const z = tree.z + Math.sin(angle) * 1.1;
+        g.position.set(x, canopyY, z);
+        this.scene.add(g);
+        this.treeEffects.push({
+          kind: 'ball',
+          group: g,
+          x,
+          y: canopyY,
+          z,
+          vx: Math.cos(angle) * (2.6 + Math.random() * 2.2),
+          vy: 1.5 + Math.random() * 2.5,
+          vz: Math.sin(angle) * (2.6 + Math.random() * 2.2),
+          bounces: 0,
+          life: 4.5,
+        });
+      }
+    } else if (kind === 1) {
+      // 2. 2-4 colorful flapping birds launching into the sky
+      const count = 2 + Math.floor(Math.random() * 3);
+      for (let i = 0; i < count; i++) {
+        const g = new THREE.Group();
+        const color = palette[(i * 2 + Math.floor(Math.random() * palette.length)) % palette.length];
+        const birdMat = new THREE.MeshStandardMaterial({
+          color,
+          roughness: 0.45,
+          side: THREE.DoubleSide,
+        });
+        const body = new THREE.Mesh(this.sharedBirdBodyGeo, birdMat);
+        body.rotation.x = Math.PI / 2;
+        const leftWing = new THREE.Mesh(this.sharedWingGeo, birdMat);
+        leftWing.position.set(-0.28, 0.04, 0);
+        const rightWing = new THREE.Mesh(this.sharedWingGeo, birdMat);
+        rightWing.position.set(0.28, 0.04, 0);
+        g.add(body, leftWing, rightWing);
+
+        const angle = Math.random() * Math.PI * 2;
+        const x = tree.x + Math.cos(angle) * 0.9;
+        const z = tree.z + Math.sin(angle) * 0.9;
+        g.position.set(x, canopyY, z);
+        this.scene.add(g);
+        this.treeEffects.push({
+          kind: 'bird',
+          group: g,
+          leftWing,
+          rightWing,
+          x,
+          y: canopyY,
+          z,
+          vx: Math.cos(angle) * (4.5 + Math.random() * 3.0),
+          vy: 4.8 + Math.random() * 2.4,
+          vz: Math.sin(angle) * (4.5 + Math.random() * 3.0),
+          phase: Math.random() * Math.PI * 2,
+          life: 4.5,
+        });
+      }
+    } else {
+      // 3. 1-3 floating balloons in varied shapes (sphere, heart, diamond star) with hanging strings
+      const count = 1 + Math.floor(Math.random() * 3);
+      for (let i = 0; i < count; i++) {
+        const g = new THREE.Group();
+        const color = palette[(i + Math.floor(Math.random() * palette.length)) % palette.length];
+        const bMat = new THREE.MeshStandardMaterial({
+          color,
+          roughness: 0.25,
+          emissive: color,
+          emissiveIntensity: 0.14,
+        });
+        const shapeIdx = Math.floor(Math.random() * 3);
+        const geo =
+          shapeIdx === 0
+            ? this.sharedBalloonSphereGeo
+            : shapeIdx === 1
+              ? this.sharedBalloonHeartGeo
+              : this.sharedBalloonDiamondGeo;
+        const top = new THREE.Mesh(geo, bMat);
+        top.position.y = 0.52;
+        const str = new THREE.Mesh(
+          this.sharedBalloonStringGeo,
+          new THREE.MeshBasicMaterial({ color: 0xfaf7f0 })
+        );
+        str.position.y = -0.25;
+        g.add(top, str);
+
+        const angle = (i / Math.max(1, count)) * Math.PI * 2 + Math.random() * 0.6;
+        const x = tree.x + Math.cos(angle) * 0.8;
+        const z = tree.z + Math.sin(angle) * 0.8;
+        g.position.set(x, canopyY, z);
+        this.scene.add(g);
+        this.treeEffects.push({
+          kind: 'balloon',
+          group: g,
+          x,
+          y: canopyY,
+          z,
+          vx: Math.cos(angle) * 0.65,
+          vy: 2.3 + Math.random() * 1.1,
+          vz: Math.sin(angle) * 0.65,
+          phase: Math.random() * Math.PI * 2,
+          life: 5.5,
+        });
+      }
+    }
+  }
+
+  private stepTreeAnimationsAndEffects(dt: number): void {
+    for (const tr of this.terrain.treeRigs) {
+      if (tr.cooldown > 0) tr.cooldown = Math.max(0, tr.cooldown - dt);
+      if (tr.shakeTime > 0) {
+        tr.shakeTime += dt;
+        const env = Math.exp(-tr.shakeTime * 5.0);
+        const osc = Math.sin(tr.shakeTime * 24) * tr.shakeAmp * env;
+        tr.group.rotation.z = -tr.shakeDirX * osc;
+        tr.group.rotation.x = tr.shakeDirZ * osc;
+        if (tr.shakeTime > 1.25) {
+          tr.shakeTime = 0;
+          tr.group.rotation.set(0, 0, 0);
+        }
+      }
+    }
+
+    for (let i = this.treeEffects.length - 1; i >= 0; i--) {
+      const fx = this.treeEffects[i];
+      fx.life -= dt;
+      if (fx.kind === 'ball') {
+        fx.vy -= 16 * dt;
+        fx.x += fx.vx * dt;
+        fx.y += fx.vy * dt;
+        fx.z += fx.vz * dt;
+        const floorY = groundHeightAt(fx.x, fx.z) + 0.34;
+        if (fx.y <= floorY) {
+          fx.y = floorY;
+          if (fx.vy < -1.2) {
+            fx.vy = Math.abs(fx.vy) * 0.68;
+            fx.vx *= 0.86;
+            fx.vz *= 0.86;
+            if (fx.bounces < 2) {
+              fx.bounces++;
+              audioSynth.playBoing(1.25 + fx.bounces * 0.1);
+            }
+          } else {
+            fx.vy = 0;
+          }
+        }
+        fx.group.position.set(fx.x, fx.y, fx.z);
+        if (fx.life < 0.7) fx.group.scale.setScalar(Math.max(0.01, fx.life / 0.7));
+      } else if (fx.kind === 'bird') {
+        fx.x += fx.vx * dt;
+        fx.y += (fx.vy + Math.sin(this.elapsed * 5 + fx.phase) * 0.8) * dt;
+        fx.z += fx.vz * dt;
+        fx.group.position.set(fx.x, fx.y, fx.z);
+        fx.group.rotation.y = Math.atan2(fx.vx, fx.vz);
+        const flap = Math.sin(this.elapsed * 22 + fx.phase) * 0.65;
+        fx.leftWing.rotation.z = flap;
+        fx.rightWing.rotation.z = -flap;
+        if (fx.life < 0.8) fx.group.scale.setScalar(Math.max(0.01, fx.life / 0.8));
+      } else {
+        fx.x += (fx.vx + Math.sin(this.elapsed * 2.2 + fx.phase) * 0.45) * dt;
+        fx.y += fx.vy * dt;
+        fx.z += (fx.vz + Math.cos(this.elapsed * 1.9 + fx.phase) * 0.45) * dt;
+        fx.group.position.set(fx.x, fx.y, fx.z);
+        fx.group.rotation.z = Math.sin(this.elapsed * 2.5 + fx.phase) * 0.14;
+        if (fx.life < 0.8) fx.group.scale.setScalar(Math.max(0.01, fx.life / 0.8));
+      }
+
+      if (fx.life <= 0) {
+        this.scene.remove(fx.group);
+        fx.group.traverse((obj) => {
+          if (obj instanceof THREE.Mesh && !Array.isArray(obj.material)) {
+            obj.material.dispose();
+          }
+        });
+        this.treeEffects.splice(i, 1);
+      }
+    }
+  }
+
+  private stepPoleAnimations(dt: number): void {
+    for (const pr of this.landmarks.poleRigs) {
+      if (pr.cooldown > 0) pr.cooldown = Math.max(0, pr.cooldown - dt);
+      if (pr.vibTime > 0) {
+        pr.vibTime += dt;
+        const env = Math.exp(-pr.vibTime * 7.2);
+        const osc = Math.sin(pr.vibTime * 38) * pr.vibAmp * env;
+        pr.pivot.rotation.z = -pr.vibDirX * osc;
+        pr.pivot.rotation.x = pr.vibDirZ * osc;
+        if (pr.vibTime > 0.9) {
+          pr.vibTime = 0;
+          pr.pivot.rotation.set(0, 0, 0);
+        }
+      }
+    }
+  }
+
+  private updateFireworks(dt: number): void {
+    if (!this.fireworkMesh || !this.fireworkMesh.visible) return;
+
+    this.fireworkTimer -= dt;
+    if (this.fireworkTimer <= 0) {
+      this.fireworkTimer = 1.6 + Math.random() * 1.4;
+      const slot = this.fireworkParticles.find((p) => p.life <= 0);
+      if (slot) {
+        const lx = this.landmarks.ferrisBasePos.x;
+        const lz = this.landmarks.ferrisBasePos.z;
+        const fx = Math.random() < 0.55 ? lx + (Math.random() - 0.5) * 34 : (Math.random() - 0.5) * 140;
+        const fz = Math.random() < 0.55 ? lz + (Math.random() - 0.5) * 34 : (Math.random() - 0.5) * 140;
+        const fwPalette = [0xff48b0, 0x0078bf, 0xffb511, 0x4db870, 0xff7043, 0xa855f7];
+        slot.x = fx;
+        slot.y = groundHeightAt(fx, fz) + 2.0;
+        slot.z = fz;
+        slot.vx = (Math.random() - 0.5) * 3.5;
+        slot.vy = 26 + Math.random() * 7;
+        slot.vz = (Math.random() - 0.5) * 3.5;
+        slot.targetY = 34 + Math.random() * 16;
+        slot.maxLife = 2.0;
+        slot.life = 2.0;
+        slot.isRocket = true;
+        slot.color.setHex(fwPalette[Math.floor(Math.random() * fwPalette.length)]);
+        audioSynth.playFireworkLaunch();
+      }
+    }
+
+    let dirtyColors = false;
+    for (let i = 0; i < this.fireworkParticles.length; i++) {
+      const p = this.fireworkParticles[i];
+      if (p.life <= 0) {
+        this._dummy.position.set(0, -80, 0);
+        this._dummy.scale.setScalar(0.001);
+        this._dummy.updateMatrix();
+        this.fireworkMesh.setMatrixAt(i, this._dummy.matrix);
+        continue;
+      }
+
+      p.life -= dt;
+      if (p.isRocket) {
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        this._dummy.position.set(p.x, p.y, p.z);
+        this._dummy.scale.set(0.7, 2.2, 0.7);
+        this._dummy.updateMatrix();
+        this.fireworkMesh.setMatrixAt(i, this._dummy.matrix);
+        this.fireworkMesh.setColorAt(i, p.color);
+        dirtyColors = true;
+
+        if (p.y >= p.targetY || p.life <= 0.1) {
+          p.life = 0;
+          p.isRocket = false;
+          audioSynth.playFireworkBurst();
+          // Spawn radial starburst particles
+          const palette2 = [0xff48b0, 0xffd066, 0x5eead4, 0x60a5fa, 0xfb7185];
+          const secColor = new THREE.Color(palette2[Math.floor(Math.random() * palette2.length)]);
+          let spawned = 0;
+          for (let j = 0; j < this.fireworkParticles.length && spawned < 26; j++) {
+            const sp = this.fireworkParticles[j];
+            if (sp.life > 0 || sp === p) continue;
+            const theta = Math.random() * Math.PI * 2;
+            const phi = Math.acos(2 * Math.random() - 1);
+            const spd = 9 + Math.random() * 11;
+            sp.x = p.x;
+            sp.y = p.y;
+            sp.z = p.z;
+            sp.vx = Math.sin(phi) * Math.cos(theta) * spd;
+            sp.vy = Math.cos(phi) * spd + 3.0;
+            sp.vz = Math.sin(phi) * Math.sin(theta) * spd;
+            sp.maxLife = 1.25 + Math.random() * 0.55;
+            sp.life = sp.maxLife;
+            sp.isRocket = false;
+            sp.color.copy(spawned % 2 === 0 ? p.color : secColor);
+            spawned++;
+          }
+        }
+      } else {
+        p.vy -= 10.5 * dt;
+        p.vx *= 0.985;
+        p.vz *= 0.985;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        const frac = Math.max(0, p.life / p.maxLife);
+        this._dummy.position.set(p.x, p.y, p.z);
+        this._dummy.scale.setScalar(0.45 + frac * 1.15);
+        this._dummy.updateMatrix();
+        this.fireworkMesh.setMatrixAt(i, this._dummy.matrix);
+        this.fireworkMesh.setColorAt(i, p.color);
+        dirtyColors = true;
+      }
+    }
+    this.fireworkMesh.instanceMatrix.needsUpdate = true;
+    if (dirtyColors && this.fireworkMesh.instanceColor) {
+      this.fireworkMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
   private updateCamera(dt: number): void {
     if (this.mode === 'title') {
       // Live World Flyover framing IIS Valdichiana school on the 11.5m hill + Island
@@ -1294,6 +2213,21 @@ export class MvccaWorldEngine {
       return;
     }
 
+    // Rideable Ferris Wheel Cabin #0 panoramic view
+    if (this.ridingFerris && this.landmarks.ferrisPods[0]) {
+      this.landmarks.ferrisPods[0].getWorldPosition(this._v1);
+      this.currentCamPos.set(this._v1.x, this._v1.y + 0.18, this._v1.z);
+      const cosP = Math.cos(this.ferrisLookPitch);
+      this.currentCamLook.set(
+        this.currentCamPos.x + Math.sin(this.ferrisLookYaw) * cosP * 24,
+        this.currentCamPos.y + Math.sin(this.ferrisLookPitch) * 24,
+        this.currentCamPos.z + Math.cos(this.ferrisLookYaw) * cosP * 24
+      );
+      this.camera.position.copy(this.currentCamPos);
+      this.camera.lookAt(this.currentCamLook);
+      return;
+    }
+
     // Smooth return of orbitYawOffset when driving and not dragging
     const speed = this.chassisBody.velocity.length();
     if (!this.isDraggingCam && speed > 2.0) {
@@ -1302,24 +2236,30 @@ export class MvccaWorldEngine {
 
     const carPos = this._v1.set(
       this.chassisBody.position.x,
-      this.chassisBody.position.y,
+      this.visualChassisY,
       this.chassisBody.position.z
     );
     const euler = new THREE.Euler().setFromQuaternion(this.vehicleVisual.root.quaternion, 'YXZ');
     const camYaw = euler.y + this.orbitYawOffset;
-    const dist = 10.5;
-    const height = 4.2 + this.orbitPitch * 7.5;
+    const inTun = isPointInTunnel(carPos.x, carPos.y, carPos.z);
+    const dist = inTun ? 6.2 : 10.5;
+    const height = inTun ? 1.95 : 4.2 + this.orbitPitch * 7.5;
 
     const desiredX = carPos.x - Math.sin(camYaw) * dist;
     const desiredZ = carPos.z - Math.cos(camYaw) * dist;
-    const groundUnderCam = groundHeightAt(desiredX, desiredZ);
-    const desiredY = Math.max(carPos.y + height, groundUnderCam + 2.0);
+    let desiredY: number;
+    if (inTun) {
+      desiredY = THREE.MathUtils.clamp(carPos.y + height, TUNNEL_FLOOR_Y + 1.4, TUNNEL_CEILING_Y - 1.2);
+    } else {
+      const groundUnderCam = groundHeightAt(desiredX, desiredZ);
+      desiredY = Math.max(carPos.y + height, groundUnderCam + 2.0);
+    }
 
-    const kPos = 1 - Math.exp(-8.5 * dt);
+    const kPos = 1 - Math.exp(-9.0 * dt);
     this.currentCamPos.lerp(this._v2.set(desiredX, desiredY, desiredZ), kPos);
 
     const lookAheadX = carPos.x + Math.sin(euler.y) * 3.5;
-    const lookAheadY = carPos.y + 1.5;
+    const lookAheadY = carPos.y + (inTun ? 1.15 : 1.5);
     const lookAheadZ = carPos.z + Math.cos(euler.y) * 3.5;
     const kLook = 1 - Math.exp(-10.0 * dt);
     this.currentCamLook.lerp(this._v2.set(lookAheadX, lookAheadY, lookAheadZ), kLook);

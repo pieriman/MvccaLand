@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Sun,
-  Sunset,
   Moon,
+  Clock,
   Car,
   Map as MapIcon,
   Volume2,
@@ -13,9 +13,21 @@ import {
   RotateCcw,
   Target,
   Gem,
-  Palette,
   Eye,
+  Music,
+  Cloud,
+  CloudFog,
+  CloudLightning,
+  CloudRain,
+  Snowflake,
+  Wind,
 } from 'lucide-react';
+import {
+  ChiusiWeather,
+  WeatherCondition,
+  classifySeaState,
+  fetchChiusiWeather,
+} from './services/weatherService';
 import {
   CrystalState,
   GameId,
@@ -23,13 +35,14 @@ import {
   MvccaConfig,
   ThemeStyle,
   TimeMode,
+  TimeSetting,
   WorldHudSnapshot,
 } from './types/config';
 import {
   DEFAULT_CONFIG,
   VEHICLE_COLORS,
   fetchMvccaConfig,
-  resolveTimeModeFromClock,
+  resolveSeasonalLightingFromDate,
 } from './services/configService';
 import {
   FALLBACK_MUSEUM_DATA,
@@ -37,15 +50,16 @@ import {
   MuseumExhibitionData,
   fetchMuseumExhibition,
 } from './services/museumService';
-import { MvccaWorldEngine } from './world/MvccaWorldEngine';
+import { MvccaWorldEngine, PARKING_POS } from './world/MvccaWorldEngine';
 import { MuseumInteriorEngine } from './world/MuseumInteriorEngine';
-import { GAMES_REGISTRY } from './games/registry';
+import { GAMES_REGISTRY, getGameDisplayTitle } from './games/registry';
 import { audioSynth } from './world/audioSynth';
 import { Joypad } from './components/Joypad';
 import { Minimap } from './components/Minimap';
 import { GarageModal } from './components/GarageModal';
 import { MapModal } from './components/MapModal';
 import { ArtworkModal } from './components/ArtworkModal';
+import { OmnichordModal } from './components/OmnichordModal';
 import { GhigliottinaModal } from './games/components/GhigliottinaModal';
 import { RuotaBriefModal } from './games/components/RuotaBriefModal';
 import { CorsaChianineModal } from './games/components/CorsaChianineModal';
@@ -95,6 +109,18 @@ function getInitialThemeFromUrl(): ThemeStyle | null {
   return null;
 }
 
+function navigateTopWindow(targetUrl: string): void {
+  try {
+    if (window.top && window.top !== window) {
+      window.top.location.href = targetUrl;
+      return;
+    }
+  } catch {
+    // cross-origin iframe fallback
+  }
+  window.location.href = targetUrl;
+}
+
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const museumMountRef = useRef<HTMLDivElement | null>(null);
@@ -106,6 +132,7 @@ export default function App() {
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('autostart') === '1';
 
+  const [configReady, setConfigReady] = useState(autostart);
   const [started, setStarted] = useState(autostart);
   const [viewMode, setViewMode] = useState<'island' | 'museum'>('island');
   const [config, setConfig] = useState<MvccaConfig>(DEFAULT_CONFIG);
@@ -114,8 +141,9 @@ export default function App() {
 
   const [garage, setGarage] = useState<GarageConfig>(() => loadGarage());
   const [crystals, setCrystals] = useState<CrystalState>(() => loadCrystals());
+  const [timeSetting, setTimeSetting] = useState<TimeSetting>('live');
   const [timeMode, setTimeMode] = useState<TimeMode>(() =>
-    resolveTimeModeFromClock(new Date().getHours())
+    resolveSeasonalLightingFromDate(new Date())
   );
 
   const [audioOn, setAudioOn] = useState(false);
@@ -123,31 +151,44 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const [activeModal, setActiveModal] = useState<
-    null | 'garage' | 'map' | 'ghigliottina' | 'ruota' | 'chianine' | 'slot' | 'enigma'
+    | null
+    | 'garage'
+    | 'map'
+    | 'ghigliottina'
+    | 'ruota'
+    | 'chianine'
+    | 'slot'
+    | 'enigma'
+    | 'omnichord'
   >(null);
 
-  // Museum state
+  // Museum & Weather state
   const [museumData, setMuseumData] = useState<MuseumExhibitionData | null>(null);
   const [museumCategories, setMuseumCategories] = useState<string[]>([]);
   const [nearArtwork, setNearArtwork] = useState<MuseumArtwork | null>(null);
   const [selectedArtwork, setSelectedArtwork] = useState<MuseumArtwork | null>(null);
+  const [weather, setWeather] = useState<ChiusiWeather | null>(null);
 
   const [hud, setHud] = useState<WorldHudSnapshot>({
     speedKmh: 0,
-    playerX: -24,
-    playerZ: 95.5,
+    playerX: -26,
+    playerZ: 142,
     playerYaw: Math.PI / 2,
     nearSchoolParking: false,
+    nearFerrisWheel: false,
+    ridingFerrisWheel: false,
     nearbyGameId: null,
     nearbySignText: null,
     nearbyCrystalId: null,
     isInWater: false,
+    inTunnel: false,
     helicopterActive: false,
     bowlingKnocked: 0,
     cansKnocked: 0,
   });
 
   const [crystalToast, setCrystalToast] = useState<string | null>(null);
+  const isRiso = themeStyle === 'riso';
 
   // Keep body.dataset.state & engine mode synced
   useEffect(() => {
@@ -180,25 +221,69 @@ export default function App() {
     engineRef.current?.applyThemeStyle(themeStyle);
   }, [themeStyle]);
 
-  // Fetch WordPress config on boot
+  useEffect(() => {
+    engineRef.current?.applyWeather(weather);
+    museumEngineRef.current?.applyWeather(weather);
+  }, [weather]);
+
+  // Real-time 60s seasonal lighting check when timeSetting === 'live'
+  useEffect(() => {
+    if (timeSetting !== 'live') {
+      setTimeMode(timeSetting);
+      return;
+    }
+    const syncSeasonal = () => {
+      const next = resolveSeasonalLightingFromDate(new Date());
+      setTimeMode((prev) => (prev === next ? prev : next));
+    };
+    syncSeasonal();
+    const id = window.setInterval(syncSeasonal, 60_000);
+    return () => window.clearInterval(id);
+  }, [timeSetting]);
+
+  // Real-time Open-Meteo Chiusi (SI) weather polling on startup + every 15 minutes
   useEffect(() => {
     let alive = true;
+    const pollWeather = () => {
+      fetchChiusiWeather().then((w) => {
+        if (alive && w) setWeather(w);
+      });
+    };
+    pollWeather();
+    const id = window.setInterval(pollWeather, 15 * 60_000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, []);
+
+  // Fetch WordPress config on boot (cap wait at 1.2s so welcome popup opens crisply even offline)
+  useEffect(() => {
+    let alive = true;
+    const readyCap = window.setTimeout(() => {
+      if (alive) setConfigReady(true);
+    }, 1200);
     fetchMvccaConfig().then((cfg) => {
       if (!alive) return;
+      window.clearTimeout(readyCap);
       setConfig(cfg);
-      if (cfg.timeMode !== 'auto') {
+      if (cfg.timeMode === 'day' || cfg.timeMode === 'night') {
+        setTimeSetting(cfg.timeMode);
+      } else if (cfg.timeMode === 'sunset' || cfg.timeMode === 'dawn') {
         setTimeMode(cfg.timeMode);
       }
       if (!userToggledThemeRef.current) {
         setThemeStyle(cfg.defaultTheme);
       }
+      setConfigReady(true);
     });
     return () => {
       alive = false;
+      window.clearTimeout(readyCap);
     };
   }, []);
 
-  // Preload WordPress museum posts & categories when entering museum or in background
+  // Preload WordPress museum posts & categories in background
   useEffect(() => {
     if (museumData) return;
     let alive = true;
@@ -220,7 +305,13 @@ export default function App() {
     const museumEngine = new MuseumInteriorEngine(el, data, timeMode, {
       onSelectArtwork: (art) => setSelectedArtwork(art),
       onNearArtwork: (art) => setNearArtwork(art),
+      onExitMuseum: () => {
+        setSelectedArtwork(null);
+        setViewMode('island');
+        engineRef.current?.teleportTo(PARKING_POS.x, PARKING_POS.z + 10, Math.PI);
+      },
     });
+    museumEngine.applyWeather(weather);
     museumEngineRef.current = museumEngine;
     setMuseumCategories(museumEngine.getCategoryAnchorNames());
 
@@ -289,6 +380,7 @@ export default function App() {
 
   const handleStart = useCallback(() => {
     setStarted(true);
+    setViewMode('island');
     document.body.dataset.state = 'playing';
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
@@ -297,7 +389,7 @@ export default function App() {
 
   // Title Screen Enter/Space handshake
   useEffect(() => {
-    if (started) return;
+    if (started || !configReady) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
@@ -306,7 +398,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [started, handleStart]);
+  }, [started, configReady, handleStart]);
 
   // Gyroscope orientation listener
   useEffect(() => {
@@ -333,37 +425,34 @@ export default function App() {
     }
   };
 
-  const toggleThemeStyle = (e: React.MouseEvent<HTMLButtonElement>) => {
+  const selectThemeStyle = (next: ThemeStyle, e: React.MouseEvent<HTMLButtonElement>) => {
     e.currentTarget.blur();
     userToggledThemeRef.current = true;
-    setThemeStyle((prev) => {
-      const next: ThemeStyle = prev === 'riso' ? 'rally' : 'riso';
-      if (next === 'riso' && viewMode === 'museum') {
-        setSelectedArtwork(null);
-        setViewMode('island');
-      }
-      return next;
-    });
+    setThemeStyle(next);
+    if (next === 'riso' && viewMode === 'museum') {
+      setSelectedArtwork(null);
+      setViewMode('island');
+    }
   };
 
   const handleEnterTopFloor = (e?: React.MouseEvent<HTMLElement>) => {
     if (e?.currentTarget instanceof HTMLElement) e.currentTarget.blur();
     if (themeStyle === 'riso') {
-      const rawUrl = config.museumInkUrl || 'https://mvcca.altervista.org/museo-3/';
+      const rawUrl = config.museumInkUrl || 'https://mvcca.altervista.org/museo/';
       const targetUrl = /^https?:\/\//i.test(rawUrl)
         ? rawUrl
         : `https://mvcca.altervista.org/${rawUrl.replace(/^\/+/, '')}`;
-      window.location.href = targetUrl;
+      navigateTopWindow(targetUrl);
       return;
     }
-    // Rally mode: external URL only if configured, otherwise in-app 3D Open Space Museum!
     if (config.museumRallyUrl && config.museumRallyUrl.length > 0) {
       const targetUrl = /^https?:\/\//i.test(config.museumRallyUrl)
         ? config.museumRallyUrl
         : `https://mvcca.altervista.org/${config.museumRallyUrl.replace(/^\/+/, '')}`;
-      window.location.href = targetUrl;
+      navigateTopWindow(targetUrl);
       return;
     }
+    setStarted(true);
     setActiveModal(null);
     setViewMode('museum');
   };
@@ -373,14 +462,15 @@ export default function App() {
     if (viewMode === 'museum') {
       setSelectedArtwork(null);
       setViewMode('island');
+      engineRef.current?.teleportTo(PARKING_POS.x, PARKING_POS.z + 10, Math.PI);
       return;
     }
     engineRef.current?.focusRoadSpawn();
   };
 
-  const cycleTimeMode = (e: React.MouseEvent<HTMLButtonElement>) => {
+  const handleSelectTimeSetting = (next: TimeSetting, e: React.MouseEvent<HTMLButtonElement>) => {
     e.currentTarget.blur();
-    setTimeMode((prev) => (prev === 'day' ? 'sunset' : prev === 'sunset' ? 'night' : 'day'));
+    setTimeSetting(next);
   };
 
   const toggleAudio = (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -427,6 +517,17 @@ export default function App() {
   };
 
   const nearbyGame = hud.nearbyGameId ? GAMES_REGISTRY[hud.nearbyGameId] : null;
+  const nearbyGameLabel = nearbyGame ? getGameDisplayTitle(nearbyGame, themeStyle) : '';
+
+  const seaState = weather ? classifySeaState(weather.windSpeedKmh) : null;
+  const livePhaseLabel =
+    timeMode === 'dawn'
+      ? 'Alba'
+      : timeMode === 'day'
+        ? 'Giorno'
+        : timeMode === 'sunset'
+          ? 'Tramonto'
+          : 'Notte';
 
   return (
     <div className="relative w-full h-full overflow-hidden">
@@ -447,35 +548,83 @@ export default function App() {
       )}
 
       {/* Subtle Warm Risograph Paper Grain Overlay (RISO Mode only) */}
-      {themeStyle === 'riso' && viewMode === 'island' && timeMode !== 'night' && (
+      {isRiso && viewMode === 'island' && timeMode !== 'night' && (
         <div
           aria-hidden="true"
           className="riso-paper-grain fixed inset-0 z-10 pointer-events-none"
         />
       )}
 
-      {/* TITLE SCREEN OVERLAY */}
-      {!started && (
-        <div className="fixed inset-0 z-40 flex items-center justify-start p-6 sm:p-12 pointer-events-none">
-          <div className="riso-box max-w-md p-6 sm:p-8 pointer-events-auto">
-            <div className="flex items-center justify-between gap-3 mb-4">
+      {/* INITIAL WELCOME CHOICE POPUP */}
+      {!started && configReady && (
+        <div
+          data-testid="welcome-popup"
+          className="fixed inset-0 z-40 flex items-center justify-center sm:justify-start p-5 sm:p-12 pointer-events-none"
+        >
+          <div
+            className={`${
+              isRiso ? 'riso-box' : 'riso-box rounded-3xl'
+            } max-w-lg w-full p-6 sm:p-8 pointer-events-auto`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
               <div className="flex items-center gap-3">
-                <div className="bg-[#181818] text-[#FAF7F0] px-2.5 py-1 text-lg font-extrabold tracking-tight">
+                <div
+                  className={`px-2.5 py-1 text-lg font-extrabold tracking-tight ${
+                    isRiso
+                      ? 'bg-[#181818] text-[#FAF7F0]'
+                      : 'bg-[#E85D4A] text-white rounded-xl'
+                  }`}
+                >
                   MVCCA
                 </div>
-                <span className="text-xs font-extrabold uppercase tracking-wider text-[#FF48B0]">
+                <span
+                  className={`text-xs font-extrabold uppercase tracking-wider ${
+                    isRiso ? 'text-[#FF48B0]' : 'text-[#E85D4A]'
+                  }`}
+                >
                   IIS VALDICHIANA · CHIUSI
                 </span>
               </div>
 
-              <button
-                type="button"
-                data-testid="theme-toggle-title"
-                onClick={toggleThemeStyle}
-                className="riso-btn px-2.5 py-1 text-[11px] font-extrabold whitespace-nowrap"
+              {/* Segmented Style Switch: RISO | RALLY */}
+              <div
+                role="group"
+                aria-label="Cambia stile grafico"
+                data-testid="theme-switch-title"
+                className={`flex items-center p-0.5 ${
+                  isRiso
+                    ? 'border-2 border-[#181818] bg-[#FAF7F0] text-[#181818] dark:border-[#FAF7F0] dark:bg-[#1A1D2B] dark:text-[#FAF7F0]'
+                    : 'rounded-xl bg-[#FAF7F0] border border-[#1E242E]/15 text-[#1E242E] dark:bg-[#1A1D2B]/95 dark:border-white/20 dark:text-[#FAF7F0]'
+                }`}
               >
-                🎨 Stile: {themeStyle === 'riso' ? 'RISO' : 'RALLY'}
-              </button>
+                <span className="text-[10px] font-extrabold uppercase px-2 opacity-75 hidden sm:inline">
+                  Stile:
+                </span>
+                <button
+                  type="button"
+                  data-testid="theme-btn-title-riso"
+                  onClick={(e) => selectThemeStyle('riso', e)}
+                  className={`px-2.5 py-1 text-[11px] font-extrabold cursor-pointer transition-colors ${
+                    isRiso
+                      ? 'bg-[#FF48B0] text-[#FAF7F0]'
+                      : 'text-[#1E242E]/85 dark:text-[#FAF7F0]/85 hover:text-[#1E242E] dark:hover:text-white rounded-lg'
+                  }`}
+                >
+                  RISO
+                </button>
+                <button
+                  type="button"
+                  data-testid="theme-btn-title-rally"
+                  onClick={(e) => selectThemeStyle('rally', e)}
+                  className={`px-2.5 py-1 text-[11px] font-extrabold cursor-pointer transition-colors ${
+                    !isRiso
+                      ? 'bg-[#E85D4A] text-white rounded-lg shadow-sm'
+                      : 'text-[#181818]/85 dark:text-[#FAF7F0]/85 hover:text-[#181818] dark:hover:text-white'
+                  }`}
+                >
+                  RALLY
+                </button>
+              </div>
             </div>
 
             <h1 className="text-3xl sm:text-4xl font-extrabold leading-[1.08] tracking-tight">
@@ -483,32 +632,53 @@ export default function App() {
             </h1>
 
             <p className="mt-3 text-sm font-medium opacity-85 leading-relaxed">
-              {themeStyle === 'riso'
-                ? 'Esplora l’isola di Chiusi in stile Risograph e China Minimal: sali per Via delle Fontanelle fino alla scuola e prova le 7 attrazioni creative.'
-                : 'Esplora le colline toscane di Chiusi in stile Art of Rally caldo e fotografico: derapa tra papaveri rossi e sali al Museo 3D all’ultimo piano.'}
+              {isRiso
+                ? 'Scegli la tua rotta sull’isola tipografica di Chiusi: sali direttamente alle mostre dell’ultimo piano oppure scendi in strada tra tunnel, Piano 3D e attrazioni grafiche.'
+                : 'Scegli la tua avventura tra le colline toscane di Chiusi: entra subito nel Museo 3D all’ultimo piano oppure scendi in strada tra cascine, salti acrobatici e Piano 3D.'}
             </p>
 
-            <div className="mt-6 flex flex-wrap items-center gap-3">
+            {/* Primary 2-button Choice */}
+            <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                data-testid="welcome-btn-museum"
+                onClick={handleEnterTopFloor}
+                className="riso-btn px-4 py-3.5 text-left flex flex-col justify-between gap-1"
+              >
+                <span className="text-sm font-extrabold">🎨 VISITA IL MUSEO</span>
+                <span className="text-[11px] font-bold opacity-75">
+                  Sali all’ultimo piano
+                </span>
+              </button>
+
               <button
                 type="button"
                 data-start="true"
+                data-testid="welcome-btn-road"
                 onClick={handleStart}
-                className="riso-btn-pink px-6 py-3 text-sm font-extrabold uppercase tracking-wide"
+                className="riso-btn-pink px-4 py-3.5 text-left flex flex-col justify-between gap-1"
               >
-                Scendi in Strada
+                <span className="text-sm font-extrabold uppercase tracking-wide">
+                  🚜 SCENDI IN STRADA
+                </span>
+                <span className="text-[11px] font-bold opacity-90">
+                  Esplora Chiusi 3D
+                </span>
               </button>
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
               <a
                 href="https://mvcca.altervista.org/"
                 target="_top"
-                className="riso-btn px-4 py-3 text-sm font-bold whitespace-nowrap"
+                className="riso-btn px-3.5 py-2 text-xs font-bold whitespace-nowrap"
               >
                 ← Torna al Sito
               </a>
+              <span className="text-[11px] font-bold opacity-70">
+                WASD / Joypad · E Interagisci · R Raddrizza
+              </span>
             </div>
-
-            <p className="mt-5 text-[11px] font-bold opacity-70">
-              WASD / Frecce Guida · Trascina Visuale 360° · E Interagisci · R Raddrizza
-            </p>
           </div>
         </div>
       )}
@@ -545,9 +715,11 @@ export default function App() {
                   type="button"
                   data-testid="btn-top-floor"
                   onClick={handleEnterTopFloor}
-                  className={`px-3 py-1.5 text-xs font-extrabold whitespace-nowrap shrink-0 border-2 border-[#181818] transition-transform cursor-pointer ${
+                  className={`px-3 py-1.5 text-xs font-extrabold whitespace-nowrap shrink-0 transition-transform cursor-pointer ${
                     hud.nearSchoolParking
-                      ? 'bg-[#FFB511] text-[#181818] shadow-[4px_4px_0_#FF48B0] -translate-y-0.5'
+                      ? isRiso
+                        ? 'bg-[#FFB511] text-[#181818] border-2 border-[#181818] shadow-[4px_4px_0_#FF48B0] -translate-y-0.5'
+                        : 'bg-[#FFB511] text-[#1E242E] rounded-xl shadow-lg -translate-y-0.5'
                       : 'riso-btn'
                   }`}
                 >
@@ -555,40 +727,137 @@ export default function App() {
                 </button>
               )}
 
-              <button
-                type="button"
-                data-testid="theme-toggle-hud"
-                onClick={toggleThemeStyle}
+              {/* Segmented Style Switch: RISO | RALLY */}
+              <div
+                role="group"
                 aria-label="Cambia stile grafico RISO o RALLY"
-                className={`riso-btn px-3 py-1.5 text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                  themeStyle === 'rally' ? 'bg-[#FFB511] text-[#181818]' : ''
+                data-testid="theme-switch-hud"
+                className={`flex items-center p-0.5 shrink-0 ${
+                  isRiso
+                    ? 'border-2 border-[#181818] bg-[#FAF7F0] text-[#181818] shadow-[3px_3px_0_#181818] dark:border-[#FAF7F0] dark:bg-[#1A1D2B] dark:text-[#FAF7F0] dark:shadow-[3px_3px_0_#0078BF]'
+                    : 'rounded-xl bg-[#FBF8F1]/95 border border-[#1E242E]/15 text-[#1E242E] shadow-sm dark:bg-[#1A1D2B]/95 dark:border-white/20 dark:text-[#FAF7F0]'
                 }`}
               >
-                <Palette className="h-3.5 w-3.5 text-[#FF48B0]" />
-                <span>Stile: {themeStyle === 'riso' ? 'RISO' : 'RALLY'}</span>
-              </button>
+                <span className="text-[10px] font-extrabold uppercase px-2 opacity-75 hidden md:inline">
+                  Stile:
+                </span>
+                <button
+                  type="button"
+                  data-testid="theme-btn-hud-riso"
+                  onClick={(e) => selectThemeStyle('riso', e)}
+                  className={`px-2.5 py-1 text-xs font-extrabold cursor-pointer transition-colors ${
+                    isRiso
+                      ? 'bg-[#FF48B0] text-[#FAF7F0]'
+                      : 'text-[#1E242E]/85 dark:text-[#FAF7F0]/85 hover:text-[#1E242E] dark:hover:text-white rounded-lg'
+                  }`}
+                >
+                  RISO
+                </button>
+                <button
+                  type="button"
+                  data-testid="theme-btn-hud-rally"
+                  onClick={(e) => selectThemeStyle('rally', e)}
+                  className={`px-2.5 py-1 text-xs font-extrabold cursor-pointer transition-colors ${
+                    !isRiso
+                      ? 'bg-[#E85D4A] text-white rounded-lg shadow-sm'
+                      : 'text-[#181818]/85 dark:text-[#FAF7F0]/85 hover:text-[#181818] dark:hover:text-white'
+                  }`}
+                >
+                  RALLY
+                </button>
+              </div>
             </nav>
 
             {/* Top-Right Utility Controls */}
             <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto">
-              <button
-                type="button"
-                onClick={cycleTimeMode}
-                aria-label="Cambia ora del giorno"
-                className="riso-btn px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              {weather && seaState && (
+                <div
+                  data-testid="weather-badge"
+                  title={`Meteo reale Chiusi: ${weather.label} · Vento ${weather.windSpeedKmh} km/h · ${seaState.label}`}
+                  className="riso-box px-2.5 py-1.5 text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  {renderWeatherIcon(weather.condition)}
+                  <span className="tabular-nums">
+                    Chiusi {Math.round(weather.temperatureC)}°C
+                  </span>
+                  <span className="opacity-45">·</span>
+                  <Wind className="h-3 w-3 opacity-70" />
+                  <span className="tabular-nums">{weather.windSpeedKmh} km/h</span>
+                  <span className="opacity-45 hidden sm:inline">·</span>
+                  <span className="hidden sm:inline">{seaState.label}</span>
+                </div>
+              )}
+
+              {/* 3-Option Time Selector: Live | Giorno | Notte */}
+              <div
+                role="group"
+                aria-label="Modalità orario e luce"
+                data-testid="time-selector"
+                className={`flex items-center p-0.5 shrink-0 ${
+                  isRiso
+                    ? 'border-2 border-[#181818] bg-[#FAF7F0] text-[#181818] shadow-[3px_3px_0_#181818] dark:border-[#FAF7F0] dark:bg-[#1A1D2B] dark:text-[#FAF7F0] dark:shadow-[3px_3px_0_#0078BF]'
+                    : 'rounded-xl bg-[#FBF8F1]/95 border border-[#1E242E]/15 text-[#1E242E] shadow-sm dark:bg-[#1A1D2B]/95 dark:border-white/20 dark:text-[#FAF7F0]'
+                }`}
               >
-                {timeMode === 'day' && <Sun className="h-3.5 w-3.5 text-[#FFB511]" />}
-                {timeMode === 'sunset' && <Sunset className="h-3.5 w-3.5 text-[#E85D4A]" />}
-                {timeMode === 'night' && <Moon className="h-3.5 w-3.5 text-[#0078BF]" />}
-                <span>
-                  {timeMode === 'day' ? 'Giorno' : timeMode === 'sunset' ? 'Tramonto' : 'Notte'}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  data-testid="time-btn-live"
+                  onClick={(e) => handleSelectTimeSetting('live', e)}
+                  title={`Orario reale stagionale Chiusi (${livePhaseLabel})`}
+                  className={`px-2 py-1 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition-colors ${
+                    timeSetting === 'live'
+                      ? isRiso
+                        ? 'bg-[#0078BF] text-[#FAF7F0]'
+                        : 'bg-[#2C6B9E] text-white rounded-lg'
+                      : isRiso
+                        ? 'text-[#181818]/80 dark:text-[#FAF7F0]/85 hover:text-[#181818] dark:hover:text-white'
+                        : 'text-[#1E242E]/80 dark:text-[#FAF7F0]/85 hover:text-[#1E242E] dark:hover:text-white rounded-lg'
+                  }`}
+                >
+                  <Clock className="h-3 w-3" />
+                  <span>Live</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="time-btn-day"
+                  onClick={(e) => handleSelectTimeSetting('day', e)}
+                  className={`px-2 py-1 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition-colors ${
+                    timeSetting === 'day'
+                      ? isRiso
+                        ? 'bg-[#FFB511] text-[#181818]'
+                        : 'bg-[#FFB511] text-[#1E242E] rounded-lg'
+                      : isRiso
+                        ? 'text-[#181818]/80 dark:text-[#FAF7F0]/85 hover:text-[#181818] dark:hover:text-white'
+                        : 'text-[#1E242E]/80 dark:text-[#FAF7F0]/85 hover:text-[#1E242E] dark:hover:text-white rounded-lg'
+                  }`}
+                >
+                  <Sun className="h-3 w-3" />
+                  <span>Giorno</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="time-btn-night"
+                  onClick={(e) => handleSelectTimeSetting('night', e)}
+                  className={`px-2 py-1 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition-colors ${
+                    timeSetting === 'night'
+                      ? isRiso
+                        ? 'bg-[#181818] text-[#FAF7F0] dark:bg-[#FF48B0] dark:text-[#FAF7F0]'
+                        : 'bg-[#1E242E] text-white dark:bg-[#E85D4A] rounded-lg'
+                      : isRiso
+                        ? 'text-[#181818]/80 dark:text-[#FAF7F0]/85 hover:text-[#181818] dark:hover:text-white'
+                        : 'text-[#1E242E]/80 dark:text-[#FAF7F0]/85 hover:text-[#1E242E] dark:hover:text-white rounded-lg'
+                  }`}
+                >
+                  <Moon className="h-3 w-3" />
+                  <span>Notte</span>
+                </button>
+              </div>
 
               {viewMode === 'island' && (
                 <>
                   <button
                     type="button"
+                    data-testid="btn-open-garage"
                     onClick={(e) => {
                       e.currentTarget.blur();
                       setActiveModal('garage');
@@ -596,12 +865,15 @@ export default function App() {
                     aria-label="Apri Garage"
                     className="riso-btn px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0"
                   >
-                    <Car className="h-3.5 w-3.5 text-[#FF48B0]" />
+                    <Car
+                      className={`h-3.5 w-3.5 ${isRiso ? 'text-[#FF48B0]' : 'text-[#E85D4A]'}`}
+                    />
                     <span>Garage</span>
                   </button>
 
                   <button
                     type="button"
+                    data-testid="btn-open-map"
                     onClick={(e) => {
                       e.currentTarget.blur();
                       setActiveModal('map');
@@ -620,7 +892,7 @@ export default function App() {
                 onClick={toggleAudio}
                 aria-label={audioOn ? 'Disattiva Audio' : 'Attiva Audio'}
                 className={`riso-btn px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0 ${
-                  audioOn ? 'bg-[#4DB870] text-[#181818]' : ''
+                  audioOn ? '!bg-[#4DB870] !text-[#181818]' : ''
                 }`}
               >
                 {audioOn ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
@@ -633,7 +905,7 @@ export default function App() {
                   onClick={toggleGyro}
                   aria-label="Attiva o disattiva Giroscopio"
                   className={`riso-btn px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0 ${
-                    gyroOn ? 'bg-[#FFB511] text-[#181818]' : ''
+                    gyroOn ? '!bg-[#FFB511] !text-[#181818]' : ''
                   }`}
                 >
                   <Compass className="h-3.5 w-3.5" />
@@ -660,6 +932,12 @@ export default function App() {
               </div>
             )}
 
+            {viewMode === 'island' && hud.inTunnel && (
+              <div className="riso-box px-4 py-1.5 text-xs font-extrabold uppercase tracking-wider">
+                🚇 Galleria Collina Chiusi · Sotto l’IIS Valdichiana
+              </div>
+            )}
+
             {viewMode === 'island' && crystalToast && (
               <div className="riso-box-blue px-4 py-2 text-xs font-extrabold flex items-center gap-2">
                 <Gem className="h-4 w-4 text-[#0078BF]" />
@@ -679,11 +957,12 @@ export default function App() {
             <div className="flex items-end justify-between gap-3">
               <div className="flex items-end gap-3">
                 <Joypad
+                  themeStyle={themeStyle}
                   onChange={(steer, throttle) => {
                     engineRef.current?.setJoypad(steer, throttle);
                   }}
                 />
-                <div className="riso-box px-3 py-2 hidden sm:block">
+                <div className="riso-box px-3.5 py-2.5 hidden sm:block">
                   <div className="text-[10px] font-extrabold uppercase opacity-70">Velocità</div>
                   <div className="text-xl font-extrabold tabular-nums leading-tight">
                     {hud.speedKmh} <span className="text-xs font-bold">km/h</span>
@@ -701,7 +980,11 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleEnterTopFloor}
-                    className="riso-box px-4 py-2.5 text-xs font-extrabold flex items-center gap-2 bg-[#FFB511] text-[#181818] cursor-pointer"
+                    className={`px-4 py-2.5 text-xs font-extrabold flex items-center gap-2 cursor-pointer ${
+                      isRiso
+                        ? 'riso-box bg-[#FFB511] text-[#181818]'
+                        : 'bg-[#FFB511] text-[#1E242E] rounded-2xl shadow-xl'
+                    }`}
                   >
                     <span>🏫 Parcheggiato all’IIS Valdichiana · Entra nel Museo (Ultimo Piano)</span>
                   </button>
@@ -710,8 +993,10 @@ export default function App() {
                 {nearbyGame && nearbyGame.id === 'bowling' && (
                   <div className="riso-box px-4 py-2.5 flex flex-wrap items-center gap-3">
                     <div className="text-xs font-extrabold">
-                      🎳 Bowling Tipografico · Abbattuti:{' '}
-                      <span className="tabular-nums text-[#FF48B0]">{hud.bowlingKnocked}/10</span>
+                      🎳 {nearbyGameLabel} · Abbattuti:{' '}
+                      <span className={`tabular-nums ${isRiso ? 'text-[#FF48B0]' : 'text-[#E85D4A]'}`}>
+                        {hud.bowlingKnocked}/10
+                      </span>
                     </div>
                     <button
                       type="button"
@@ -733,7 +1018,7 @@ export default function App() {
                 {nearbyGame && nearbyGame.id === 'cans' && (
                   <div className="riso-box-blue px-4 py-2.5 flex flex-wrap items-center gap-3">
                     <div className="text-xs font-extrabold">
-                      🥫 Barattoli Risograph · Abbattuti:{' '}
+                      🥫 {nearbyGameLabel} · Abbattuti:{' '}
                       <span className="tabular-nums text-[#0078BF]">{hud.cansKnocked}/6</span>
                     </div>
                     <button
@@ -753,18 +1038,58 @@ export default function App() {
                   </div>
                 )}
 
-                {nearbyGame && nearbyGame.mode === 'modal' && (
+                {nearbyGame && nearbyGame.id === 'omnichord' && (
+                  <button
+                    type="button"
+                    data-testid="btn-open-omnichord"
+                    onClick={() => setActiveModal('omnichord')}
+                    className="riso-btn-pink px-5 py-2.5 text-sm font-extrabold flex items-center gap-2"
+                  >
+                    <Music className="h-4 w-4" />
+                    <span>[E] Suona Omnichord & Piano 3D</span>
+                  </button>
+                )}
+
+                {hud.ridingFerrisWheel && (
+                  <div className="riso-box px-4 py-2.5 flex flex-wrap items-center gap-3">
+                    <span className="text-xs font-extrabold">
+                      🎡 In cabina panoramica · Trascina per esplorare Chiusi a 360°
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="btn-exit-ferris"
+                      onClick={() => engineRef.current?.exitFerrisWheel()}
+                      className="riso-btn-pink px-3 py-1 text-xs font-extrabold"
+                    >
+                      Scendi dalla Ruota [E / ESC]
+                    </button>
+                  </div>
+                )}
+
+                {!hud.ridingFerrisWheel && hud.nearFerrisWheel && !nearbyGame && (
+                  <button
+                    type="button"
+                    data-testid="btn-enter-ferris"
+                    onClick={() => engineRef.current?.enterFerrisWheel()}
+                    className="riso-btn-pink px-5 py-2.5 text-sm font-extrabold"
+                  >
+                    🎡 [E] Sali sulla Ruota Panoramica
+                  </button>
+                )}
+
+                {nearbyGame && nearbyGame.mode === 'modal' && nearbyGame.id !== 'omnichord' && (
                   <button
                     type="button"
                     onClick={() => setActiveModal(nearbyGame.id as typeof activeModal)}
                     className="riso-btn-pink px-5 py-2.5 text-sm font-extrabold"
                   >
-                    [E] Gioca: {nearbyGame.title}
+                    [E] Gioca: {nearbyGameLabel}
                   </button>
                 )}
               </div>
 
               <Minimap
+                themeStyle={themeStyle}
                 playerX={hud.playerX}
                 playerZ={hud.playerZ}
                 playerYaw={hud.playerYaw}
@@ -777,12 +1102,13 @@ export default function App() {
             <div className="flex items-end justify-between gap-3">
               <div className="flex items-end gap-3">
                 <Joypad
+                  themeStyle={themeStyle}
                   onChange={(steer, throttle) => {
                     museumEngineRef.current?.setJoypad(steer, throttle);
                   }}
                 />
-                <div className="riso-box px-3 py-2 hidden sm:block max-w-xs">
-                  <div className="text-[10px] font-extrabold uppercase text-[#FF48B0]">
+                <div className="riso-box px-3.5 py-2.5 hidden sm:block max-w-xs">
+                  <div className="text-[10px] font-extrabold uppercase text-[#E85D4A]">
                     ULTIMO PIANO · IIS VALDICHIANA
                   </div>
                   <div className="text-xs font-extrabold mt-0.5">
@@ -837,6 +1163,7 @@ export default function App() {
       {/* MODALS */}
       {activeModal === 'garage' && viewMode === 'island' && (
         <GarageModal
+          themeStyle={themeStyle}
           garage={garage}
           onChange={handleGarageChange}
           onClose={() => setActiveModal(null)}
@@ -845,6 +1172,7 @@ export default function App() {
 
       {activeModal === 'map' && viewMode === 'island' && (
         <MapModal
+          themeStyle={themeStyle}
           config={config}
           playerX={hud.playerX}
           playerZ={hud.playerZ}
@@ -852,6 +1180,10 @@ export default function App() {
           onAirliftTo={(x, z) => engineRef.current?.summonHelicopterAirlift(x, z)}
           onClose={() => setActiveModal(null)}
         />
+      )}
+
+      {activeModal === 'omnichord' && (
+        <OmnichordModal themeStyle={themeStyle} onClose={() => setActiveModal(null)} />
       )}
 
       {activeModal === 'ghigliottina' && (
@@ -888,9 +1220,28 @@ export default function App() {
       {selectedArtwork && (
         <ArtworkModal
           artwork={selectedArtwork}
+          themeStyle={themeStyle}
           onClose={() => setSelectedArtwork(null)}
         />
       )}
     </div>
   );
+}
+
+function renderWeatherIcon(condition: WeatherCondition) {
+  switch (condition) {
+    case 'rain':
+      return <CloudRain className="h-3.5 w-3.5 text-[#0078BF]" />;
+    case 'storm':
+      return <CloudLightning className="h-3.5 w-3.5 text-[#FF48B0]" />;
+    case 'fog':
+      return <CloudFog className="h-3.5 w-3.5 text-[#7B8794]" />;
+    case 'cloudy':
+      return <Cloud className="h-3.5 w-3.5 text-[#6B7280]" />;
+    case 'snow':
+      return <Snowflake className="h-3.5 w-3.5 text-[#0078BF]" />;
+    case 'clear':
+    default:
+      return <Sun className="h-3.5 w-3.5 text-[#FFB511]" />;
+  }
 }

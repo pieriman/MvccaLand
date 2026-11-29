@@ -1,20 +1,24 @@
 import React, { useEffect, useRef } from 'react';
 import { X, Navigation } from 'lucide-react';
 import {
+  CRYSTAL_COORDS,
   ISLAND_SIZE,
   LUNA_PARK_POS,
   PARKING_POS,
+  PIANO_ZONE_POS,
   POND_CENTER,
   POND_RADIUS,
   RISO_ZONE_POS,
   ROAD_PATHS,
   SCHOOL_POS,
+  TUNNEL_PATHS,
   islandCoastRadius,
 } from '../world/terrainMath';
-import { CrystalState, MvccaConfig } from '../types/config';
-import { GAMES_LIST } from '../games/registry';
+import { CrystalState, MvccaConfig, ThemeStyle } from '../types/config';
+import { GAMES_LIST, getGameDisplayTitle, getGameDisplayZone } from '../games/registry';
 
 interface Props {
+  themeStyle: ThemeStyle;
   config: MvccaConfig;
   playerX: number;
   playerZ: number;
@@ -24,6 +28,7 @@ interface Props {
 }
 
 export const MapModal: React.FC<Props> = ({
+  themeStyle,
   config,
   playerX,
   playerZ,
@@ -33,6 +38,7 @@ export const MapModal: React.FC<Props> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const mapSize = 380;
+  const isRiso = themeStyle === 'riso';
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -45,7 +51,7 @@ export const MapModal: React.FC<Props> = ({
       ((wz + ISLAND_SIZE / 2) / ISLAND_SIZE) * mapSize,
     ];
 
-    ctx.fillStyle = '#5BA7C7';
+    ctx.fillStyle = isRiso ? '#F6F2E9' : '#40A6BE';
     ctx.fillRect(0, 0, mapSize, mapSize);
 
     // Island outline
@@ -58,30 +64,46 @@ export const MapModal: React.FC<Props> = ({
       else ctx.lineTo(mx, my);
     }
     ctx.closePath();
-    ctx.fillStyle = '#E6F2DC';
+    ctx.fillStyle = isRiso ? '#E5F0DC' : '#7FB069';
     ctx.fill();
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = '#EFE0BE';
+    ctx.lineWidth = isRiso ? 3 : 5;
+    ctx.strokeStyle = isRiso ? '#181818' : '#E2C994';
     ctx.stroke();
 
     // Wheat regions
-    const [wx1, wy1] = toMap(-56, 62);
-    ctx.fillStyle = 'rgba(255, 181, 17, 0.45)';
+    const [wx1, wy1] = toMap(-82, 80);
+    ctx.fillStyle = isRiso ? 'rgba(255, 181, 17, 0.5)' : 'rgba(230, 195, 106, 0.72)';
     ctx.fillRect(wx1 - 24, wy1 - 20, 48, 40);
 
     // Pond
     const [px, py] = toMap(POND_CENTER.x, POND_CENTER.z);
     ctx.beginPath();
     ctx.arc(px, py, (POND_RADIUS / ISLAND_SIZE) * mapSize, 0, Math.PI * 2);
-    ctx.fillStyle = '#4CA6C8';
+    ctx.fillStyle = isRiso ? '#0078BF' : '#28B8C9';
     ctx.fill();
-    ctx.strokeStyle = '#181818';
+    ctx.strokeStyle = isRiso ? '#181818' : '#FFFFFF';
     ctx.lineWidth = 2;
     ctx.stroke();
 
+    // Underground Tunnels
+    ctx.save();
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = isRiso ? '#0078BF' : '#F5D26B';
+    ctx.lineWidth = 3;
+    for (const tun of TUNNEL_PATHS) {
+      ctx.beginPath();
+      tun.points.forEach((pt, idx) => {
+        const [rx, ry] = toMap(pt.x, pt.z);
+        if (idx === 0) ctx.moveTo(rx, ry);
+        else ctx.lineTo(rx, ry);
+      });
+      ctx.stroke();
+    }
+    ctx.restore();
+
     // Roads
-    ctx.strokeStyle = '#181818';
-    ctx.lineWidth = 4;
+    ctx.strokeStyle = isRiso ? '#181818' : '#3F3D39';
+    ctx.lineWidth = 3.5;
     for (const road of ROAD_PATHS) {
       ctx.beginPath();
       road.points.forEach((pt, idx) => {
@@ -94,32 +116,33 @@ export const MapModal: React.FC<Props> = ({
     }
 
     // Labels
-    ctx.font = '800 11px Manrope, sans-serif';
+    ctx.font = '800 10px "PP Mori", Manrope, sans-serif';
     ctx.textAlign = 'center';
 
     const drawMarker = (x: number, z: number, color: string, label: string) => {
       const [mx, my] = toMap(x, z);
       ctx.fillStyle = color;
-      ctx.fillRect(mx - 8, my - 8, 16, 16);
-      ctx.strokeStyle = '#181818';
+      ctx.fillRect(mx - 7, my - 7, 14, 14);
+      ctx.strokeStyle = isRiso ? '#181818' : '#FFFFFF';
       ctx.lineWidth = 2;
-      ctx.strokeRect(mx - 8, my - 8, 16, 16);
-      ctx.fillStyle = '#181818';
-      ctx.fillText(label, mx, my - 12);
+      ctx.strokeRect(mx - 7, my - 7, 14, 14);
+      ctx.fillStyle = isRiso ? '#181818' : '#FFFFFF';
+      ctx.fillText(label, mx, my - 11);
     };
 
     drawMarker(SCHOOL_POS.x, SCHOOL_POS.z, '#E85D4A', 'IIS VALDICHIANA');
     drawMarker(LUNA_PARK_POS.x, LUNA_PARK_POS.z, '#FFB511', 'LUNA PARK');
-    drawMarker(RISO_ZONE_POS.x, RISO_ZONE_POS.z, '#FF48B0', 'RISOGRAPH');
+    drawMarker(
+      RISO_ZONE_POS.x,
+      RISO_ZONE_POS.z,
+      isRiso ? '#FF48B0' : '#3B8BC4',
+      isRiso ? 'RISOGRAPH' : 'ATELIER GRAFICO'
+    );
+    drawMarker(PIANO_ZONE_POS.x, PIANO_ZONE_POS.z, '#4DB870', 'PIANO 3D');
     drawMarker(POND_CENTER.x, POND_CENTER.z, '#0078BF', 'LAGHETTO');
 
     // Crystals
-    const crystalCoords: [number, number, number][] = [
-      [1, 54, -18],
-      [2, -76, 78],
-      [3, 24, -66],
-    ];
-    for (const [id, cx, cz] of crystalCoords) {
+    for (const [id, cx, cz] of CRYSTAL_COORDS) {
       if (crystals.collectedIds.includes(id)) continue;
       const [mx, my] = toMap(cx, cz);
       ctx.fillStyle = '#0078BF';
@@ -130,12 +153,12 @@ export const MapModal: React.FC<Props> = ({
     const [ux, uy] = toMap(playerX, playerZ);
     ctx.beginPath();
     ctx.arc(ux, uy, 7, 0, Math.PI * 2);
-    ctx.fillStyle = '#FF48B0';
+    ctx.fillStyle = isRiso ? '#FF48B0' : '#E85D4A';
     ctx.fill();
     ctx.lineWidth = 2.5;
-    ctx.strokeStyle = '#181818';
+    ctx.strokeStyle = isRiso ? '#181818' : '#FFFFFF';
     ctx.stroke();
-  }, [playerX, playerZ, crystals]);
+  }, [playerX, playerZ, crystals, isRiso]);
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -153,14 +176,26 @@ export const MapModal: React.FC<Props> = ({
         role="dialog"
         aria-modal="true"
         aria-label="Mappa Isola di Chiusi e Trasporto Elicottero"
-        className="riso-box-blue w-full max-w-3xl p-6"
+        className={`${isRiso ? 'riso-box-blue' : 'riso-box rounded-2xl'} w-full max-w-3xl p-6`}
       >
-        <div className="flex items-start justify-between gap-4 border-b-2 border-[#181818] dark:border-[#FAF7F0] pb-3">
+        <div
+          className={`flex items-start justify-between gap-4 pb-3 ${
+            isRiso
+              ? 'border-b-2 border-[#181818] dark:border-[#FAF7F0]'
+              : 'border-b border-[#181818]/15 dark:border-white/15'
+          }`}
+        >
           <div>
-            <p className="text-xs font-extrabold uppercase tracking-wider text-[#0078BF]">
+            <p
+              className={`text-xs font-extrabold uppercase tracking-wider ${
+                isRiso ? 'text-[#0078BF]' : 'text-[#E85D4A]'
+              }`}
+            >
               CLICCA SULLA MAPPA PER CHIAMARE L’ELICOTTERO MVCCA
             </p>
-            <h2 className="text-2xl font-extrabold">Mappa di MVCCA Land (Chiusi)</h2>
+            <h2 className="text-2xl font-extrabold">
+              {isRiso ? 'Planimetria Riso · Chiusi' : 'Mappa Valle di Chiusi'}
+            </h2>
           </div>
           <button
             type="button"
@@ -178,7 +213,9 @@ export const MapModal: React.FC<Props> = ({
             width={mapSize}
             height={mapSize}
             onClick={handleCanvasClick}
-            className="w-full max-w-[380px] aspect-square border-2 border-[#181818] cursor-crosshair"
+            className={`w-full max-w-[380px] aspect-square cursor-crosshair ${
+              isRiso ? 'border-2 border-[#181818]' : 'rounded-xl border border-black/15 shadow-inner'
+            }`}
           />
 
           <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
@@ -208,11 +245,13 @@ export const MapModal: React.FC<Props> = ({
                 className="riso-btn w-full px-3 py-2 text-left text-xs font-bold flex items-center justify-between gap-2"
               >
                 <div>
-                  <div className="font-extrabold">{g.title}</div>
-                  <div className="text-[11px] opacity-75">{g.zone}</div>
+                  <div className="font-extrabold">{getGameDisplayTitle(g, themeStyle)}</div>
+                  <div className="text-[11px] opacity-75">{getGameDisplayZone(g, themeStyle)}</div>
                 </div>
                 <span
-                  className="w-3 h-3 border border-[#181818] shrink-0"
+                  className={`w-3 h-3 shrink-0 ${
+                    isRiso ? 'border border-[#181818]' : 'rounded-full border border-black/20'
+                  }`}
                   style={{ backgroundColor: g.accent }}
                 />
               </button>

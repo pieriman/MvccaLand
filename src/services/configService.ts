@@ -31,12 +31,13 @@ export const DEFAULT_CONFIG: MvccaConfig = {
     chianine: true,
     slot: true,
     enigma: true,
+    omnichord: true,
   },
   driveSpeed: 1.0,
   trailsEnabled: true,
   timeMode: 'auto',
   defaultTheme: 'riso',
-  museumInkUrl: 'https://mvcca.altervista.org/museo-3/',
+  museumInkUrl: 'https://mvcca.altervista.org/museo/',
   museumRallyUrl: '',
   ghigliottinaRounds: [
     {
@@ -105,9 +106,40 @@ export const DEFAULT_CONFIG: MvccaConfig = {
   logoUrl: 'https://mvcca.altervista.org/wp-content/uploads/2025/logo-mvcca.png',
 };
 
+// Monthly average sunrise/sunset minutes from midnight (Chiusi, Siena, 43°N local Italy CET/CEST)
+const CHIUSI_SOLAR_BY_MONTH: { sunriseMin: number; sunsetMin: number }[] = [
+  { sunriseMin: 7 * 60 + 40, sunsetMin: 17 * 60 + 0 }, // Gennaio
+  { sunriseMin: 7 * 60 + 8, sunsetMin: 17 * 60 + 40 }, // Febbraio
+  { sunriseMin: 6 * 60 + 22, sunsetMin: 18 * 60 + 20 }, // Marzo
+  { sunriseMin: 6 * 60 + 28, sunsetMin: 19 * 60 + 55 }, // Aprile (CEST)
+  { sunriseMin: 5 * 60 + 45, sunsetMin: 20 * 60 + 30 }, // Maggio
+  { sunriseMin: 5 * 60 + 28, sunsetMin: 20 * 60 + 54 }, // Giugno
+  { sunriseMin: 5 * 60 + 44, sunsetMin: 20 * 60 + 46 }, // Luglio
+  { sunriseMin: 6 * 60 + 16, sunsetMin: 20 * 60 + 10 }, // Agosto
+  { sunriseMin: 6 * 60 + 50, sunsetMin: 19 * 60 + 18 }, // Settembre
+  { sunriseMin: 7 * 60 + 25, sunsetMin: 18 * 60 + 24 }, // Ottobre
+  { sunriseMin: 7 * 60 + 5, sunsetMin: 16 * 60 + 45 }, // Novembre (CET)
+  { sunriseMin: 7 * 60 + 38, sunsetMin: 16 * 60 + 36 }, // Dicembre
+];
+
+/**
+ * Seasonal Live lighting calculation from local date/time & month of year for Chiusi (SI).
+ * Differentiates crisp dawn, full day, warm golden sunset, and starry night.
+ */
+export function resolveSeasonalLightingFromDate(date: Date): TimeMode {
+  const month = Math.max(0, Math.min(11, date.getMonth()));
+  const mins = date.getHours() * 60 + date.getMinutes();
+  const { sunriseMin, sunsetMin } = CHIUSI_SOLAR_BY_MONTH[month];
+
+  if (mins >= sunriseMin - 35 && mins < sunriseMin + 55) return 'dawn';
+  if (mins >= sunriseMin + 55 && mins < sunsetMin - 50) return 'day';
+  if (mins >= sunsetMin - 50 && mins < sunsetMin + 40) return 'sunset';
+  return 'night';
+}
+
 export function resolveTimeModeFromClock(hour: number): TimeMode {
   if (hour >= 7 && hour < 17) return 'day';
-  if ((hour >= 17 && hour < 20) || (hour >= 5 && hour < 7)) return 'sunset';
+  if ((hour >= 17 && hour < 20) || (hour >= 5 && hour < 7)) return hour >= 5 && hour < 7 ? 'dawn' : 'sunset';
   return 'night';
 }
 
@@ -115,7 +147,7 @@ export function parseMvccaConfig(raw: Record<string, unknown>): MvccaConfig {
   const gamesRaw = (raw.games || raw.gamesEnabled || {}) as Partial<Record<GameId, boolean>>;
   const timeRaw = typeof raw.timeMode === 'string' ? raw.timeMode : 'auto';
   const validTime: TimeMode | 'auto' =
-    timeRaw === 'day' || timeRaw === 'sunset' || timeRaw === 'night' || timeRaw === 'auto'
+    timeRaw === 'dawn' || timeRaw === 'day' || timeRaw === 'sunset' || timeRaw === 'night' || timeRaw === 'auto'
       ? timeRaw
       : 'auto';
 

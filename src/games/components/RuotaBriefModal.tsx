@@ -91,7 +91,7 @@ export const RuotaBriefModal: React.FC<Props> = ({ phrases, onClose }) => {
         ctx.save();
         ctx.rotate(a0 + slice / 2);
         ctx.fillStyle = '#FAF7F0';
-        ctx.font = '800 14px Manrope, sans-serif';
+        ctx.font = '800 14px "PP Mori", Manrope, sans-serif';
         ctx.textAlign = 'right';
         ctx.textBaseline = 'middle';
         ctx.fillText(seg.label, r - 14, 0);

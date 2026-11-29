@@ -61,26 +61,30 @@ export function createHalftonePaperTexture(maxAnisotropy = 4): THREE.CanvasTextu
   canvas.width = 256;
   canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#FCF9F1';
+  ctx.fillStyle = '#F6F2E9';
   ctx.fillRect(0, 0, 256, 256);
 
-  // Delicate Risograph micro-halftone dot matrix + natural paper fiber specks
-  ctx.fillStyle = 'rgba(24, 24, 24, 0.065)';
+  // Authentic Risograph micro-halftone dot grid + warm grainy paper fibers
+  ctx.fillStyle = 'rgba(24, 24, 24, 0.07)';
   const step = 10;
   for (let y = 0; y < 256; y += step) {
     const offset = (y / step) % 2 === 0 ? 0 : step * 0.5;
     for (let x = 0; x < 256; x += step) {
       ctx.beginPath();
-      ctx.arc((x + offset) % 256, y, 1.35, 0, Math.PI * 2);
+      ctx.arc((x + offset) % 256, y, 1.3, 0, Math.PI * 2);
       ctx.fill();
     }
+  }
+  ctx.fillStyle = 'rgba(130, 118, 96, 0.09)';
+  for (let i = 0; i < 260; i++) {
+    ctx.fillRect((i * 53) % 256, (i * 97) % 256, 1 + (i % 2), 1);
   }
   ctx.fillStyle = 'rgba(255, 72, 176, 0.045)';
   for (let i = 0; i < 85; i++) {
     ctx.fillRect((i * 47) % 256, (i * 83) % 256, 2, 1);
   }
-  ctx.fillStyle = 'rgba(0, 120, 191, 0.035)';
-  for (let i = 0; i < 65; i++) {
+  ctx.fillStyle = 'rgba(0, 120, 191, 0.04)';
+  for (let i = 0; i < 70; i++) {
     ctx.fillRect((i * 71) % 256, (i * 37) % 256, 1, 2);
   }
 
@@ -88,7 +92,7 @@ export function createHalftonePaperTexture(maxAnisotropy = 4): THREE.CanvasTextu
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(36, 36);
+  tex.repeat.set(44, 44);
   tex.anisotropy = maxAnisotropy;
   return tex;
 }
@@ -100,7 +104,6 @@ export function createRisoRegistrationMarkTexture(maxAnisotropy = 4): THREE.Canv
   const ctx = canvas.getContext('2d')!;
   ctx.clearRect(0, 0, 256, 256);
 
-  // Dual off-register Pink / Blue ghost + Crisp Ink crosshairs inside circle
   const drawMark = (ox: number, oy: number, color: string, lw: number) => {
     ctx.strokeStyle = color;
     ctx.lineWidth = lw;
@@ -125,7 +128,7 @@ export function createRisoRegistrationMarkTexture(maxAnisotropy = 4): THREE.Canv
   drawMark(0, 0, '#181818', 7);
 
   ctx.fillStyle = '#181818';
-  ctx.font = '800 22px Manrope, sans-serif';
+  ctx.font = '800 22px "PP Mori", Manrope, sans-serif';
   ctx.fillText('RISO · ⊕', 142, 46);
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -140,7 +143,7 @@ export function createRisoColorDensityBarTexture(maxAnisotropy = 4): THREE.Canva
   canvas.height = 192;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#F4EFE3';
+  ctx.fillStyle = '#F6F2E9';
   ctx.fillRect(0, 0, 512, 192);
   ctx.strokeStyle = '#181818';
   ctx.lineWidth = 5;
@@ -160,7 +163,7 @@ export function createRisoColorDensityBarTexture(maxAnisotropy = 4): THREE.Canva
   inks.forEach((ink, r) => {
     const y = 14 + r * (rowH + 4);
     ctx.fillStyle = '#181818';
-    ctx.font = '800 18px Manrope, sans-serif';
+    ctx.font = '800 18px "PP Mori", Manrope, sans-serif';
     ctx.fillText(ink.name, 16, y + 25);
 
     steps.forEach((alpha, c) => {
@@ -171,9 +174,8 @@ export function createRisoColorDensityBarTexture(maxAnisotropy = 4): THREE.Canva
       ctx.lineWidth = 2;
       ctx.strokeRect(x, y, colW, rowH);
 
-      // Subtle print grain inside step
       ctx.fillStyle = alpha > 0.5 ? '#FAF7F0' : '#181818';
-      ctx.font = '800 13px Manrope, sans-serif';
+      ctx.font = '800 13px "PP Mori", Manrope, sans-serif';
       ctx.fillText(labels[c], x + 8, y + 23);
     });
   });
@@ -189,7 +191,7 @@ export function createRisoStarburstTexture(maxAnisotropy = 4): THREE.CanvasTextu
   canvas.width = 512;
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#F4EFE3';
+  ctx.fillStyle = '#F6F2E9';
   ctx.fillRect(0, 0, 512, 512);
 
   const cx = 256;
@@ -202,19 +204,15 @@ export function createRisoStarburstTexture(maxAnisotropy = 4): THREE.CanvasTextu
     ctx.moveTo(cx, cy);
     ctx.arc(cx, cy, 246, a0, a1);
     ctx.closePath();
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255, 72, 176, 0.78)' : 'rgba(0, 120, 191, 0.72)';
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255, 72, 176, 0.8)' : 'rgba(0, 120, 191, 0.75)';
     ctx.fill();
   }
 
-  // Risograph grain stipple over starburst
-  ctx.fillStyle = 'rgba(244, 239, 227, 0.35)';
+  ctx.fillStyle = 'rgba(246, 242, 233, 0.35)';
   for (let i = 0; i < 1100; i++) {
-    const rx = (i * 197) % 512;
-    const ry = (i * 313) % 512;
-    ctx.fillRect(rx, ry, 2, 2);
+    ctx.fillRect((i * 197) % 512, (i * 313) % 512, 2, 2);
   }
 
-  // Concentric registration rings
   ctx.strokeStyle = '#181818';
   ctx.lineWidth = 4;
   ctx.beginPath();
@@ -222,7 +220,7 @@ export function createRisoStarburstTexture(maxAnisotropy = 4): THREE.CanvasTextu
   ctx.stroke();
   ctx.beginPath();
   ctx.arc(cx, cy, 38, 0, Math.PI * 2);
-  ctx.fillStyle = '#F4EFE3';
+  ctx.fillStyle = '#F6F2E9';
   ctx.fill();
   ctx.stroke();
 
@@ -237,11 +235,11 @@ export function createRisoFieldPatternTexture(maxAnisotropy = 4): THREE.CanvasTe
   canvas.width = 512;
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#F4EFE3';
+  ctx.fillStyle = '#F6F2E9';
   ctx.fillRect(0, 0, 512, 512);
 
-  // Left half: Yellow & Fluo Pink halftone checkerboard (matching reference specimen!)
-  const cell = 42;
+  // Top-left: Yellow & Fluo Pink halftone checkerboard (matching Reference #3)
+  const cell = 38;
   for (let r = 0; r < 6; r++) {
     for (let c = 0; c < 6; c++) {
       const x = 16 + c * cell;
@@ -250,11 +248,11 @@ export function createRisoFieldPatternTexture(maxAnisotropy = 4): THREE.CanvasTe
         ctx.fillStyle = 'rgba(255, 181, 17, 0.88)';
         ctx.fillRect(x, y, cell, cell);
       } else {
-        ctx.fillStyle = 'rgba(255, 72, 176, 0.65)';
+        ctx.fillStyle = 'rgba(255, 72, 176, 0.68)';
         ctx.fillRect(x, y, cell, cell);
-        ctx.fillStyle = 'rgba(24, 24, 24, 0.14)';
-        for (let dy = 6; dy < cell; dy += 10) {
-          for (let dx = 6; dx < cell; dx += 10) {
+        ctx.fillStyle = 'rgba(24, 24, 24, 0.16)';
+        for (let dy = 5; dy < cell; dy += 9) {
+          for (let dx = 5; dx < cell; dx += 9) {
             ctx.fillRect(x + dx, y + dy, 3, 3);
           }
         }
@@ -262,7 +260,16 @@ export function createRisoFieldPatternTexture(maxAnisotropy = 4): THREE.CanvasTe
     }
   }
 
-  // Bottom/Right: Overprint Color Mixing Circles (Yellow+Blue=Green, Yellow+Pink=Orange, Blue+Pink=Violet)
+  // Top-right: Concentric Yellow & Blue rings (= Green overprint)
+  for (let rad = 98; rad >= 18; rad -= 16) {
+    ctx.beginPath();
+    ctx.arc(386, 128, rad, 0, Math.PI * 2);
+    ctx.strokeStyle = rad % 32 === 2 ? '#FFB511' : '#0078BF';
+    ctx.lineWidth = 8;
+    ctx.stroke();
+  }
+
+  // Bottom-left: 2-Color Overprint Circles (Yellow+Pink=Orange, Yellow+Blue=Green)
   ctx.save();
   ctx.globalCompositeOperation = 'multiply';
   const drawCircle = (x: number, y: number, r: number, color: string) => {
@@ -271,36 +278,96 @@ export function createRisoFieldPatternTexture(maxAnisotropy = 4): THREE.CanvasTe
     ctx.fillStyle = color;
     ctx.fill();
   };
-  // Pair 1: Yellow + Blue = Green
-  drawCircle(340, 120, 62, '#FFB511');
-  drawCircle(412, 120, 62, '#0078BF');
-  // Pair 2: Yellow + Pink = Orange
-  drawCircle(115, 385, 62, '#FFB511');
-  drawCircle(188, 385, 62, '#FF48B0');
-  // Pair 3: Blue + Pink = Violet
-  drawCircle(340, 385, 62, '#0078BF');
-  drawCircle(412, 385, 62, '#FF48B0');
+  drawCircle(92, 385, 58, '#FFB511');
+  drawCircle(164, 385, 58, '#FF48B0');
+
+  // Bottom-right: Tri-Color Overprint Venn (Yellow + Blue + Pink, matching Reference #2)
+  drawCircle(350, 412, 56, '#FFB511');
+  drawCircle(424, 412, 56, '#FF48B0');
+  drawCircle(387, 346, 56, '#0078BF');
   ctx.restore();
 
-  // Crisp ink rings around circles
   ctx.strokeStyle = '#181818';
   ctx.lineWidth = 3;
   [
-    [340, 120],
-    [412, 120],
-    [115, 385],
-    [188, 385],
-    [340, 385],
-    [412, 385],
-  ].forEach(([cx, cy]) => {
+    [92, 385, 58],
+    [164, 385, 58],
+    [350, 412, 56],
+    [424, 412, 56],
+    [387, 346, 56],
+  ].forEach(([cx, cy, r]) => {
     ctx.beginPath();
-    ctx.arc(cx, cy, 62, 0, Math.PI * 2);
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.stroke();
   });
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+export function createRisoColorWheelTexture(maxAnisotropy = 4): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#F6F2E9';
+  ctx.fillRect(0, 0, 512, 256);
+
+  const wheels = [
+    { cx: 92, rgb: '255, 181, 17' },
+    { cx: 256, rgb: '255, 72, 176' },
+    { cx: 420, rgb: '0, 120, 191' },
+  ];
+  const alphas = [1, 0.85, 0.7, 0.55, 0.4, 0.25, 0.14, 0.06];
+  wheels.forEach(({ cx, rgb }) => {
+    const cy = 128;
+    const rad = 72;
+    for (let s = 0; s < 8; s++) {
+      const a0 = (s / 8) * Math.PI * 2 - Math.PI / 2;
+      const a1 = ((s + 1) / 8) * Math.PI * 2 - Math.PI / 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, rad, a0, a1);
+      ctx.closePath();
+      ctx.fillStyle = `rgba(${rgb}, ${alphas[s]})`;
+      ctx.fill();
+      ctx.strokeStyle = '#181818';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  });
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+export function createTunnelSignTexture(
+  title: string,
+  subtitle: string,
+  accentHex = '#FFB511'
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 160;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#181818';
+  ctx.fillRect(0, 0, 512, 160);
+  ctx.fillStyle = accentHex;
+  ctx.fillRect(0, 0, 512, 18);
+  ctx.fillStyle = '#FAF7F0';
+  ctx.font = '800 36px "PP Mori", Manrope, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(title, 256, 78);
+  ctx.font = '700 22px "PP Mori", Manrope, sans-serif';
+  ctx.fillStyle = accentHex;
+  ctx.fillText(subtitle, 256, 124);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
@@ -470,12 +537,12 @@ export function createMvccaLogoTexture(maxAnisotropy = 4): THREE.CanvasTexture {
 
   // MVCCA Bold Mark
   ctx.fillStyle = '#181818';
-  ctx.font = '800 84px Manrope, sans-serif';
+  ctx.font = '800 84px "PP Mori", Manrope, sans-serif';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
   ctx.fillText('MVCCA', 36, 44);
 
-  ctx.font = '700 26px Manrope, sans-serif';
+  ctx.font = '700 26px "PP Mori", Manrope, sans-serif';
   ctx.fillText('MUSEO VIRTUALE', 38, 138);
   ctx.fillText('COMUNICAZIONE', 38, 168);
   ctx.fillText('CREATIVITÀ & A', 38, 198);
@@ -532,7 +599,7 @@ export function createSignTexture(text: string, accentColor = '#FF48B0'): THREE.
   ctx.fillRect(10, 10, 492, 26);
 
   ctx.fillStyle = '#181818';
-  ctx.font = '800 28px Manrope, sans-serif';
+  ctx.font = '800 28px "PP Mori", Manrope, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
@@ -579,11 +646,11 @@ export function createBannerTexture(
   ctx.strokeRect(5, 5, 502, 150);
 
   ctx.fillStyle = textColor;
-  ctx.font = '800 42px Manrope, sans-serif';
+  ctx.font = '800 42px "PP Mori", Manrope, sans-serif';
   ctx.textAlign = 'center';
   ctx.fillText(title, 256, 74);
 
-  ctx.font = '700 22px Manrope, sans-serif';
+  ctx.font = '700 22px "PP Mori", Manrope, sans-serif';
   ctx.fillText(subtitle, 256, 122);
 
   const tex = new THREE.CanvasTexture(canvas);

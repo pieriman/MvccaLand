@@ -3,11 +3,31 @@ class MvccaAudioSynth {
   private enabled = false;
   private engineOsc: OscillatorNode | null = null;
   private engineGain: GainNode | null = null;
+  private grassNoise: AudioBufferSourceNode | null = null;
+  private grassGain: GainNode | null = null;
   private rotorNoise: AudioBufferSourceNode | null = null;
   private rotorGain: GainNode | null = null;
 
+  // Sustained Omnichord chord pad nodes
+  private sustainOscs: OscillatorNode[] = [];
+  private sustainGain: GainNode | null = null;
+
+  // Cooldowns to prevent physics jitter spamming SFX
+  private lastBoingAt = 0;
+  private lastWoodAt = 0;
+  private lastMetalAt = 0;
+  private lastPlasticAt = 0;
+  private lastAnimalAt = 0;
+
   public isEnabled(): boolean {
     return this.enabled;
+  }
+
+  public enableIfDisabled(): boolean {
+    if (!this.enabled) {
+      return this.toggle();
+    }
+    return true;
   }
 
   public toggle(): boolean {
@@ -18,12 +38,16 @@ class MvccaAudioSynth {
         void this.ctx.resume();
       }
       if (this.engineGain && this.ctx) {
-        this.engineGain.gain.setTargetAtTime(0.035, this.ctx.currentTime, 0.1);
+        this.engineGain.gain.setTargetAtTime(0.032, this.ctx.currentTime, 0.1);
       }
       this.playTone(520, 0.08, 'triangle', 0.08);
     } else {
+      this.stopSustainedChord();
       if (this.engineGain && this.ctx) {
         this.engineGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
+      }
+      if (this.grassGain && this.ctx) {
+        this.grassGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
       }
       if (this.rotorGain && this.ctx) {
         this.rotorGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
@@ -34,32 +58,77 @@ class MvccaAudioSynth {
 
   private ensureContext(): void {
     if (this.ctx) return;
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     this.ctx = new AudioCtx();
 
-    // Subtle procedural engine oscillator
+    // 1. Subtle procedural vehicle engine oscillator
     this.engineOsc = this.ctx.createOscillator();
     this.engineOsc.type = 'sawtooth';
     this.engineOsc.frequency.value = 55;
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 180;
+    const engFilter = this.ctx.createBiquadFilter();
+    engFilter.type = 'lowpass';
+    engFilter.frequency.value = 180;
     this.engineGain = this.ctx.createGain();
     this.engineGain.gain.value = 0;
-    this.engineOsc.connect(filter);
-    filter.connect(this.engineGain);
+    this.engineOsc.connect(engFilter);
+    engFilter.connect(this.engineGain);
     this.engineGain.connect(this.ctx.destination);
     this.engineOsc.start();
+
+    // 2. Soft continuous filtered grass/wheat rustle noise generator
+    const len = this.ctx.sampleRate * 1.5;
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    let lastOut = 0;
+    for (let i = 0; i < len; i++) {
+      const white = Math.random() * 2 - 1;
+      ch[i] = (lastOut + 0.08 * white) / 1.08;
+      lastOut = ch[i];
+      ch[i] *= 2.4;
+    }
+    this.grassNoise = this.ctx.createBufferSource();
+    this.grassNoise.buffer = buf;
+    this.grassNoise.loop = true;
+
+    const grassFilter = this.ctx.createBiquadFilter();
+    grassFilter.type = 'bandpass';
+    grassFilter.frequency.value = 1250;
+    grassFilter.Q.value = 1.1;
+
+    this.grassGain = this.ctx.createGain();
+    this.grassGain.gain.value = 0;
+
+    this.grassNoise.connect(grassFilter);
+    grassFilter.connect(this.grassGain);
+    this.grassGain.connect(this.ctx.destination);
+    this.grassNoise.start();
   }
 
-  public updateEngine(speedKmh: number, helicopterActive: boolean): void {
+  public updateEngine(
+    speedKmh: number,
+    helicopterActive: boolean,
+    surface: 'road' | 'parking' | 'grass' | 'wheat' | 'sand' | 'water' | 'pond' = 'road',
+    onGround = true
+  ): void {
     if (!this.enabled || !this.ctx || !this.engineOsc || !this.engineGain) return;
     const t = this.ctx.currentTime;
-    const freq = 48 + Math.min(120, speedKmh * 1.6);
+    const freq = 48 + Math.min(125, speedKmh * 1.55);
     this.engineOsc.frequency.setTargetAtTime(freq, t, 0.08);
-    const vol = helicopterActive ? 0.01 : 0.025 + Math.min(0.04, speedKmh * 0.0005);
+    const vol = helicopterActive ? 0.01 : 0.022 + Math.min(0.038, speedKmh * 0.0005);
     this.engineGain.gain.setTargetAtTime(vol, t, 0.08);
+
+    // Grass / off-road rustle proportional to speed
+    if (this.grassGain) {
+      const isOffroad = onGround && (surface === 'grass' || surface === 'wheat' || surface === 'sand');
+      const rustleVol =
+        !helicopterActive && isOffroad && speedKmh > 3
+          ? Math.min(0.075, (speedKmh / 65) * (surface === 'wheat' ? 0.072 : 0.055))
+          : 0;
+      this.grassGain.gain.setTargetAtTime(rustleVol, t, 0.09);
+    }
 
     if (helicopterActive && !this.rotorNoise) {
       this.startRotor();
@@ -110,13 +179,484 @@ class MvccaAudioSynth {
 
   public playImpact(strength = 1): void {
     if (!this.enabled || !this.ctx) return;
-    this.playTone(110 + Math.random() * 60, 0.09, 'triangle', Math.min(0.12, 0.04 * strength));
+    this.playTone(115 + Math.random() * 55, 0.09, 'triangle', Math.min(0.12, 0.045 * strength));
   }
 
+  /**
+   * Warm wooden thud + subtle foliage rustle (trees, crates, bridges).
+   */
+  public playWoodImpact(withFoliageRustle = true): void {
+    if (!this.enabled || !this.ctx) return;
+    const now = performance.now();
+    if (now - this.lastWoodAt < 110) return;
+    this.lastWoodAt = now;
+
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(145 + Math.random() * 25, t);
+    osc.frequency.exponentialRampToValueAtTime(58, t + 0.14);
+    gain.gain.setValueAtTime(0.18, t);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.17);
+
+    if (withFoliageRustle) {
+      const len = Math.floor(this.ctx.sampleRate * 0.36);
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.sin((i / len) * Math.PI);
+      }
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1900, t);
+      bp.Q.value = 0.8;
+      const nGain = this.ctx.createGain();
+      nGain.gain.setValueAtTime(0.085, t);
+      nGain.gain.exponentialRampToValueAtTime(0.001, t + 0.36);
+      src.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(this.ctx.destination);
+      src.start(t);
+    }
+  }
+
+  /**
+   * Metallic resonant clang/ring (street lamps, poles, tin cans).
+   */
+  public playMetalImpact(bright = false): void {
+    if (!this.enabled || !this.ctx) return;
+    const now = performance.now();
+    if (now - this.lastMetalAt < 100) return;
+    this.lastMetalAt = now;
+
+    const t = this.ctx.currentTime;
+    const base = bright ? 620 + Math.random() * 140 : 340 + Math.random() * 80;
+    const ratios = [1, 1.56, 2.38];
+    ratios.forEach((r, idx) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = idx === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(base * r, t);
+      osc.frequency.exponentialRampToValueAtTime(base * r * 0.96, t + 0.28);
+      g.gain.setValueAtTime(0.085 / (idx + 1), t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + (0.34 - idx * 0.06));
+      osc.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.36);
+    });
+  }
+
+  /**
+   * Dry crisp plastic clack (bowling pins, cones).
+   */
+  public playPlasticClack(): void {
+    if (!this.enabled || !this.ctx) return;
+    const now = performance.now();
+    if (now - this.lastPlasticAt < 75) return;
+    this.lastPlasticAt = now;
+
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const bp = this.ctx.createBiquadFilter();
+    const g = this.ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(760 + Math.random() * 240, t);
+    osc.frequency.exponentialRampToValueAtTime(290, t + 0.055);
+    bp.type = 'bandpass';
+    bp.frequency.value = 1150;
+    bp.Q.value = 2.4;
+    g.gain.setValueAtTime(0.11, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.065);
+    osc.connect(bp);
+    bp.connect(g);
+    g.connect(this.ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.07);
+  }
+
+  /**
+   * Warm Chianina cow "Muu" formant synth.
+   */
+  public playCowMoo(): void {
+    if (!this.enabled || !this.ctx) return;
+    const now = performance.now();
+    if (now - this.lastAnimalAt < 450) return;
+    this.lastAnimalAt = now;
+
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const formant = this.ctx.createBiquadFilter();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(118, t);
+    osc.frequency.linearRampToValueAtTime(142, t + 0.14);
+    osc.frequency.linearRampToValueAtTime(98, t + 0.65);
+
+    formant.type = 'bandpass';
+    formant.frequency.setValueAtTime(290, t);
+    formant.frequency.linearRampToValueAtTime(490, t + 0.22);
+    formant.frequency.linearRampToValueAtTime(320, t + 0.65);
+    formant.Q.value = 3.2;
+
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(0.15, t + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.7);
+
+    osc.connect(formant);
+    formant.connect(g);
+    g.connect(this.ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.72);
+  }
+
+  /**
+   * Playful Pond Duck "Quack" nasal synth.
+   */
+  public playDuckQuack(): void {
+    if (!this.enabled || !this.ctx) return;
+    const now = performance.now();
+    if (now - this.lastAnimalAt < 420) return;
+    this.lastAnimalAt = now;
+
+    [0, 0.16].forEach((offset) => {
+      if (!this.ctx) return;
+      const t = this.ctx.currentTime + offset;
+      const osc = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(360 + Math.random() * 40, t);
+      osc.frequency.exponentialRampToValueAtTime(270, t + 0.11);
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(1100, t);
+      filter.frequency.exponentialRampToValueAtTime(640, t + 0.11);
+      filter.Q.value = 4.5;
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.12, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
+      osc.connect(filter);
+      filter.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.13);
+    });
+  }
+
+  /**
+   * Night firework launch whistle + starburst crackle/boom.
+   */
+  public playFireworkLaunch(): void {
+    if (!this.enabled || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(420, t);
+    osc.frequency.exponentialRampToValueAtTime(1450, t + 0.45);
+    g.gain.setValueAtTime(0.035, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.48);
+    osc.connect(g);
+    g.connect(this.ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.5);
+  }
+
+  public playFireworkBurst(): void {
+    if (!this.enabled || !this.ctx) return;
+    const t = this.ctx.currentTime;
+
+    // Deep air-burst thump
+    const sub = this.ctx.createOscillator();
+    const subG = this.ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(115, t);
+    sub.frequency.exponentialRampToValueAtTime(38, t + 0.34);
+    subG.gain.setValueAtTime(0.18, t);
+    subG.gain.exponentialRampToValueAtTime(0.0001, t + 0.36);
+    sub.connect(subG);
+    subG.connect(this.ctx.destination);
+    sub.start(t);
+    sub.stop(t + 0.38);
+
+    // Shimmer crackle tail
+    const len = Math.floor(this.ctx.sampleRate * 0.55);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.38));
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(2400, t);
+    lp.frequency.exponentialRampToValueAtTime(420, t + 0.55);
+    const nG = this.ctx.createGain();
+    nG.gain.setValueAtTime(0.14, t);
+    nG.gain.exponentialRampToValueAtTime(0.001, t + 0.55);
+    src.connect(lp);
+    lp.connect(nG);
+    nG.connect(this.ctx.destination);
+    src.start(t);
+  }
+
+  /**
+   * Elastic funny "Boing / Sboing" synth sound for bouncy balls, letters, and rubber collisions.
+   */
+  public playBoing(pitchScale = 1): void {
+    if (!this.enabled || !this.ctx) return;
+    const now = performance.now();
+    if (now - this.lastBoingAt < 90) return;
+    this.lastBoingAt = now;
+
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const lfo = this.ctx.createOscillator();
+    const lfoGain = this.ctx.createGain();
+    const gain = this.ctx.createGain();
+
+    const baseF = (145 + Math.random() * 35) * pitchScale;
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(baseF, t);
+    osc.frequency.exponentialRampToValueAtTime(baseF * 2.45, t + 0.08);
+    osc.frequency.exponentialRampToValueAtTime(baseF * 1.4, t + 0.34);
+
+    lfo.frequency.value = 26;
+    lfoGain.gain.value = 22 * pitchScale;
+    lfo.connect(lfoGain);
+    lfoGain.connect(osc.frequency);
+
+    gain.gain.setValueAtTime(0.14, t);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.36);
+
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(t);
+    lfo.start(t);
+    osc.stop(t + 0.37);
+    lfo.stop(t + 0.37);
+  }
+
+  /**
+   * Rich bubbly splash sound when falling into the sea or pond.
+   */
   public playSplash(): void {
     if (!this.enabled || !this.ctx) return;
-    this.playTone(240, 0.22, 'sine', 0.1);
-    setTimeout(() => this.playTone(160, 0.28, 'triangle', 0.09), 60);
+    const t = this.ctx.currentTime;
+
+    const len = Math.floor(this.ctx.sampleRate * 0.42);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.35));
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(950, t);
+    bp.frequency.exponentialRampToValueAtTime(280, t + 0.4);
+    const nGain = this.ctx.createGain();
+    nGain.gain.setValueAtTime(0.22, t);
+    nGain.gain.exponentialRampToValueAtTime(0.001, t + 0.42);
+    src.connect(bp);
+    bp.connect(nGain);
+    nGain.connect(this.ctx.destination);
+    src.start(t);
+
+    for (let b = 0; b < 5; b++) {
+      const delay = 45 + b * 65;
+      setTimeout(() => {
+        if (!this.enabled || !this.ctx) return;
+        const bt = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const bg = this.ctx.createGain();
+        const f0 = 260 + b * 85 + Math.random() * 60;
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f0, bt);
+        osc.frequency.exponentialRampToValueAtTime(f0 * 1.9, bt + 0.08);
+        bg.gain.setValueAtTime(0.08, bt);
+        bg.gain.exponentialRampToValueAtTime(0.0001, bt + 0.09);
+        osc.connect(bg);
+        bg.connect(this.ctx.destination);
+        osc.start(bt);
+        osc.stop(bt + 0.095);
+      }, delay);
+    }
+  }
+
+  /**
+   * Warm Suzuki Omnichord / Electric Piano note.
+   */
+  public playPianoNote(freq: number, dur = 0.55, vol = 0.12): void {
+    this.ensureContext();
+    if (this.ctx?.state === 'suspended') void this.ctx.resume();
+    if (!this.enabled || !this.ctx) return;
+    const t = this.ctx.currentTime;
+
+    const fundamental = this.ctx.createOscillator();
+    const overtone = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+
+    fundamental.type = 'triangle';
+    fundamental.frequency.setValueAtTime(freq, t);
+    overtone.type = 'sine';
+    overtone.frequency.setValueAtTime(freq * 2, t);
+
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(2800, t);
+    filter.frequency.exponentialRampToValueAtTime(750, t + dur);
+
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.linearRampToValueAtTime(vol, t + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+    fundamental.connect(filter);
+    overtone.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.ctx.destination);
+
+    fundamental.start(t);
+    overtone.start(t);
+    fundamental.stop(t + dur + 0.02);
+    overtone.stop(t + dur + 0.02);
+  }
+
+  /**
+   * Sustained warm organ synth pad for Suzuki Omnichord HOLD / press-and-hold chords.
+   */
+  public startSustainedChord(freqs: number[]): void {
+    this.enableIfDisabled();
+    this.ensureContext();
+    if (this.ctx?.state === 'suspended') void this.ctx.resume();
+    if (!this.ctx) return;
+
+    this.stopSustainedChord();
+
+    const t = this.ctx.currentTime;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1180, t);
+    filter.Q.value = 0.7;
+
+    const masterGain = this.ctx.createGain();
+    masterGain.gain.setValueAtTime(0.0001, t);
+    masterGain.gain.linearRampToValueAtTime(0.095, t + 0.06);
+
+    filter.connect(masterGain);
+    masterGain.connect(this.ctx.destination);
+
+    const oscs: OscillatorNode[] = [];
+    freqs.forEach((f, idx) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      osc.type = idx === 0 ? 'triangle' : 'sawtooth';
+      osc.frequency.setValueAtTime(f, t);
+      osc.detune.setValueAtTime((idx % 2 === 0 ? -4 : 4), t);
+      const voiceGain = this.ctx.createGain();
+      voiceGain.gain.value = idx === 0 ? 0.42 : 0.25;
+      osc.connect(voiceGain);
+      voiceGain.connect(filter);
+      osc.start(t);
+      oscs.push(osc);
+    });
+
+    this.sustainOscs = oscs;
+    this.sustainGain = masterGain;
+  }
+
+  public stopSustainedChord(): void {
+    if (!this.ctx) {
+      this.sustainOscs = [];
+      this.sustainGain = null;
+      return;
+    }
+    const oscs = this.sustainOscs;
+    const gain = this.sustainGain;
+    this.sustainOscs = [];
+    this.sustainGain = null;
+
+    if (gain) {
+      const t = this.ctx.currentTime;
+      try {
+        gain.gain.cancelScheduledValues(t);
+        gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), t);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+      } catch {
+        // ignore audio node state errors
+      }
+      window.setTimeout(() => {
+        oscs.forEach((o) => {
+          try {
+            o.stop();
+            o.disconnect();
+          } catch {
+            // ignore
+          }
+        });
+        try {
+          gain.disconnect();
+        } catch {
+          // ignore
+        }
+      }, 110);
+    }
+  }
+
+  public playOmnichordChord(freqs: number[], dur = 0.65): void {
+    this.enableIfDisabled();
+    freqs.forEach((f, idx) => {
+      setTimeout(() => this.playPianoNote(f, dur, 0.07), idx * 24);
+    });
+  }
+
+  /**
+   * Crystalline electronic harp chime for Suzuki Omnichord Strumplate.
+   */
+  public playHarpStrumNote(freq: number): void {
+    this.enableIfDisabled();
+    this.ensureContext();
+    if (this.ctx?.state === 'suspended') void this.ctx.resume();
+    if (!this.enabled || !this.ctx) return;
+
+    const t = this.ctx.currentTime;
+    const dur = 0.85;
+    const osc1 = this.ctx.createOscillator();
+    const osc2 = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+
+    osc1.type = 'sine';
+    osc1.frequency.setValueAtTime(freq, t);
+    osc2.type = 'triangle';
+    osc2.frequency.setValueAtTime(freq * 2, t);
+
+    const g2 = this.ctx.createGain();
+    g2.gain.setValueAtTime(0.32, t);
+    g2.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.linearRampToValueAtTime(0.095, t + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+    osc1.connect(gain);
+    osc2.connect(g2);
+    g2.connect(gain);
+    gain.connect(this.ctx.destination);
+
+    osc1.start(t);
+    osc2.start(t);
+    osc1.stop(t + dur + 0.02);
+    osc2.stop(t + 0.2);
   }
 
   public playCrystal(): void {

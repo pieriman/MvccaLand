@@ -10,6 +10,7 @@ export interface MuseumArtwork {
   title: string;
   excerpt: string;
   content: string;
+  contentHtml: string;
   featuredImageUrl: string | null;
   img3d: string | null;
   imgFull: string | null;
@@ -236,6 +237,7 @@ export function parseMvccaMuseumData(raw: unknown): MuseumExhibitionData {
       title,
       excerpt: excerpt || content.slice(0, 140),
       content: content || excerpt || 'Opera sperimentale realizzata nel laboratorio MVCCA.',
+      contentHtml: rawContent || '',
       featuredImageUrl,
       img3d,
       imgFull,
@@ -358,6 +360,7 @@ export function parseWpMuseumData(
         title,
         excerpt: excerpt || content.slice(0, 140),
         content: content || excerpt || 'Opera sperimentale realizzata nel laboratorio MVCCA.',
+        contentHtml: contentObj?.rendered || '',
         featuredImageUrl,
         img3d: null,
         imgFull: featuredImageUrl,
@@ -408,6 +411,7 @@ export const FALLBACK_MUSEUM_DATA: MuseumExhibitionData = {
       content:
         'Studio di identità visiva realizzato in laboratorio: la mucca Chianina con cappello da clown diventa emblema della comunicazione sperimentale a Chiusi.',
       featuredImageUrl: null,
+      contentHtml: '',
       img3d: null,
       imgFull: null,
       ratio: 0.72,
@@ -430,6 +434,7 @@ export const FALLBACK_MUSEUM_DATA: MuseumExhibitionData = {
       content:
         'Un omaggio grafico alle linee essenziali del palazzo a chiostro e della torre panoramica di Chiusi, tra curve di livello e caratteri grotteschi.',
       featuredImageUrl: null,
+      contentHtml: '',
       img3d: null,
       imgFull: null,
       ratio: 1.4,
@@ -449,6 +454,7 @@ export const FALLBACK_MUSEUM_DATA: MuseumExhibitionData = {
       content:
         'Composizione tipografica ad alto contrasto che celebra l errore creativo come punto di partenza di ogni brief d agenzia.',
       featuredImageUrl: null,
+      contentHtml: '',
       img3d: null,
       imgFull: null,
       ratio: 0.75,
@@ -468,6 +474,7 @@ export const FALLBACK_MUSEUM_DATA: MuseumExhibitionData = {
       content:
         'Serie di scatti dedicati alla luce radente dell alba toscana, usata come riferimento cromatico per le palette naturali del territorio.',
       featuredImageUrl: null,
+      contentHtml: '',
       img3d: null,
       imgFull: null,
       ratio: 1.5,
@@ -487,6 +494,7 @@ export const FALLBACK_MUSEUM_DATA: MuseumExhibitionData = {
       content:
         'Documentazione ironica della vita quotidiana all ultimo piano dell IIS Valdichiana: deadline, prove colore e scadenze improvvisate.',
       featuredImageUrl: null,
+      contentHtml: '',
       img3d: null,
       imgFull: null,
       ratio: 1.33,
@@ -506,6 +514,7 @@ export const FALLBACK_MUSEUM_DATA: MuseumExhibitionData = {
       content:
         'Esplorazione macro di texture tipografiche, carte usurate e macchie d inchiostro recuperate dagli armadi del laboratorio.',
       featuredImageUrl: null,
+      contentHtml: '',
       img3d: null,
       imgFull: null,
       ratio: 1.0,
@@ -525,6 +534,7 @@ export const FALLBACK_MUSEUM_DATA: MuseumExhibitionData = {
       content:
         'Studio su pesi, crenature e leggibilità estrema per titoli da manifesto e segnaletica museale.',
       featuredImageUrl: null,
+      contentHtml: '',
       img3d: null,
       imgFull: null,
       ratio: 1.33,
@@ -544,6 +554,7 @@ export const FALLBACK_MUSEUM_DATA: MuseumExhibitionData = {
       content:
         'Sedici pagine rilegate a punto metallico rosa, tra onomatopee rurali e riflessioni di semiotica visiva.',
       featuredImageUrl: null,
+      contentHtml: '',
       img3d: null,
       imgFull: null,
       ratio: 1.4,
@@ -563,6 +574,7 @@ export const FALLBACK_MUSEUM_DATA: MuseumExhibitionData = {
       content:
         'Qual è il vero significato della A finale? Un indagine tipografica tra geometria, mistero e leggenda scolastica.',
       featuredImageUrl: null,
+      contentHtml: '',
       img3d: null,
       imgFull: null,
       ratio: 0.85,
@@ -582,6 +594,7 @@ export const FALLBACK_MUSEUM_DATA: MuseumExhibitionData = {
       content:
         'Animazione frame-by-frame che mescola linee vettoriali nette, scie di polvere toscana e titoli cinetici.',
       featuredImageUrl: null,
+      contentHtml: '',
       img3d: null,
       imgFull: null,
       ratio: 1.77,
@@ -601,6 +614,7 @@ export const FALLBACK_MUSEUM_DATA: MuseumExhibitionData = {
       content:
         'Uno sguardo brillante sul mestiere del grafico tra brief impossibili dell ultimo minuto e render che scaldano la stanza.',
       featuredImageUrl: null,
+      contentHtml: '',
       img3d: null,
       imgFull: null,
       ratio: 1.77,

@@ -11,10 +11,17 @@ import {
 } from './materials';
 import { buildSoftTree } from './terrainBuilder';
 
+export interface WeatherStationRig {
+  windsockPivot: THREE.Group;
+  windsockSegments: THREE.Mesh[];
+  anemometerSpinner: THREE.Group;
+}
+
 export interface SchoolBuildResult {
   group: THREE.Group;
   colliders: CANNON.Body[];
   neonBannerMesh: THREE.Mesh;
+  weatherStation: WeatherStationRig;
   applyTheme: (theme: ThemeStyle) => void;
 }
 
@@ -218,6 +225,17 @@ export function buildSchoolComplex(
   addInkEdges(lotMesh);
   group.add(lotMesh);
 
+  // Solid overpass slab supporting the Parking Lot & School Courtyard above the E-W & N-S tunnels (top at y = 11.5m, bottom at 8.2m -> well above 7.4m tunnel ceiling!)
+  const lotCollider = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+  lotCollider.addShape(new CANNON.Box(new CANNON.Vec3(lotW / 2, 1.6, lotD / 2)));
+  lotCollider.position.set(PARKING_POS.x, baseY - 1.55, PARKING_POS.z);
+  colliders.push(lotCollider);
+
+  const courtyardCollider = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+  courtyardCollider.addShape(new CANNON.Box(new CANNON.Vec3(12, 1.6, 12)));
+  courtyardCollider.position.set(baseX, baseY - 1.55, baseZ);
+  colliders.push(courtyardCollider);
+
   // Crisp parking bay markings
   const stripeMat = new THREE.MeshBasicMaterial({ color: RISO_HEX.paper });
   for (let i = -2; i <= 2; i++) {
@@ -259,6 +277,94 @@ export function buildSchoolComplex(
   addInkEdges(totem);
   group.add(totem);
 
+  // Meteorological Station (Anemometer + Pink/White Striped Windsock) in the NW corner of the School Parking Lot
+  const wx = PARKING_POS.x - 10.5;
+  const wy = baseY + 0.12;
+  const wz = PARKING_POS.z - 12.2;
+  const meteoGroup = new THREE.Group();
+  meteoGroup.position.set(wx, wy, wz);
+
+  const mastMetalMat = new THREE.MeshStandardMaterial({ color: 0xf6f4ee, roughness: 0.35, metalness: 0.45 });
+  const mastDarkMat = new THREE.MeshStandardMaterial({ color: 0x2a2f3a, roughness: 0.4, metalness: 0.5 });
+
+  const footing = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.55, 0.32, 12), mastDarkMat);
+  footing.position.y = 0.16;
+  addInkEdges(footing);
+  meteoGroup.add(footing);
+
+  const mastH = 6.2;
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, mastH, 10), mastMetalMat);
+  mast.position.y = mastH / 2 + 0.16;
+  mast.castShadow = !isSoftwareGl;
+  addInkEdges(mast);
+  meteoGroup.add(mast);
+
+  // Cross-arm + 3-Cup Anemometer
+  const crossArm = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.08, 0.08), mastDarkMat);
+  crossArm.position.set(0.55, 5.1, 0);
+  meteoGroup.add(crossArm);
+
+  const anemometerSpinner = new THREE.Group();
+  anemometerSpinner.position.set(1.08, 5.26, 0);
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.24, 10), mastDarkMat);
+  anemometerSpinner.add(hub);
+
+  const cupColors = [RISO_HEX.pink, RISO_HEX.blue, RISO_HEX.yellow];
+  for (let i = 0; i < 3; i++) {
+    const angle = (i * Math.PI * 2) / 3;
+    const armWrap = new THREE.Group();
+    armWrap.rotation.y = angle;
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.04, 0.04), mastMetalMat);
+    arm.position.set(0.26, 0.05, 0);
+    armWrap.add(arm);
+
+    const cup = new THREE.Mesh(
+      new THREE.SphereGeometry(0.14, 10, 8, 0, Math.PI),
+      new THREE.MeshStandardMaterial({ color: cupColors[i], roughness: 0.35, side: THREE.DoubleSide })
+    );
+    cup.position.set(0.54, 0.05, 0);
+    cup.rotation.y = Math.PI / 2;
+    armWrap.add(cup);
+    anemometerSpinner.add(armWrap);
+  }
+  meteoGroup.add(anemometerSpinner);
+
+  // Swivel Ring + White/Pink Striped Windsock extending along local +Z
+  const windsockPivot = new THREE.Group();
+  windsockPivot.position.set(0, mastH + 0.22, 0);
+
+  const swivelArm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.55), mastDarkMat);
+  swivelArm.position.set(0, 0, 0.24);
+  windsockPivot.add(swivelArm);
+
+  const mouthRing = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.04, 8, 16), mastDarkMat);
+  mouthRing.position.set(0, 0, 0.52);
+  windsockPivot.add(mouthRing);
+
+  const sockWhiteMat = new THREE.MeshStandardMaterial({ color: 0xfaf7f0, roughness: 0.65, side: THREE.DoubleSide });
+  const sockPinkMat = new THREE.MeshStandardMaterial({ color: RISO_HEX.pink, roughness: 0.55, side: THREE.DoubleSide });
+  const windsockSegments: THREE.Mesh[] = [];
+  const segLen = 0.44;
+  for (let s = 0; s < 5; s++) {
+    const rFront = 0.38 - s * 0.046;
+    const rBack = 0.38 - (s + 1) * 0.046;
+    const segGeo = new THREE.CylinderGeometry(rFront, rBack, segLen, 14, 1, true);
+    segGeo.rotateX(Math.PI / 2);
+    segGeo.translate(0, 0, segLen * 0.5);
+    const segMesh = new THREE.Mesh(segGeo, s % 2 === 0 ? sockPinkMat : sockWhiteMat);
+    segMesh.position.set(0, 0, 0.52 + s * (segLen - 0.02));
+    addInkEdges(segMesh);
+    windsockPivot.add(segMesh);
+    windsockSegments.push(segMesh);
+  }
+  meteoGroup.add(windsockPivot);
+  group.add(meteoGroup);
+
+  const meteoCollider = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+  meteoCollider.addShape(new CANNON.Cylinder(0.55, 0.55, 4.0, 8));
+  meteoCollider.position.set(wx, wy + 2.0, wz);
+  colliders.push(meteoCollider);
+
   const applyTheme = (theme: ThemeStyle) => {
     const isRiso = theme === 'riso';
     risoSpecimenGroup.visible = isRiso;
@@ -267,5 +373,11 @@ export function buildSchoolComplex(
     roofMat.color.setHex(isRiso ? RISO_HEX.terracotta : 0xc65a44);
   };
 
-  return { group, colliders, neonBannerMesh: pinkBand, applyTheme };
+  return {
+    group,
+    colliders,
+    neonBannerMesh: pinkBand,
+    weatherStation: { windsockPivot, windsockSegments, anemometerSpinner },
+    applyTheme,
+  };
 }

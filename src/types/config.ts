@@ -1,8 +1,18 @@
-export type TimeMode = 'day' | 'sunset' | 'night';
+export type TimeMode = 'dawn' | 'day' | 'sunset' | 'night';
+export type TimeSetting = 'live' | 'day' | 'night';
 export type ThemeStyle = 'riso' | 'rally';
 
-export type VehicleId = 'rally80' | 'apecar' | 'wacom' | 'muukart';
-export type HatId = 'none' | 'clown' | 'beret' | 'crown' | 'antenna';
+export type VehicleId = 'rally80' | 'apecar' | 'wacom' | 'muukart' | 'applemouse';
+export type HatId =
+  | 'none'
+  | 'clown'
+  | 'horns'
+  | 'stylus'
+  | 'apple'
+  | 'chameleon'
+  | 'beret'
+  | 'crown'
+  | 'antenna';
 
 export interface GarageConfig {
   vehicle: VehicleId;
@@ -17,7 +27,8 @@ export type GameId =
   | 'ruota'
   | 'chianine'
   | 'slot'
-  | 'enigma';
+  | 'enigma'
+  | 'omnichord';
 
 export interface GhigliottinaRound {
   id: string;
@@ -57,6 +68,9 @@ export interface WorldHudSnapshot {
   playerZ: number;
   playerYaw: number;
   nearSchoolParking: boolean;
+  nearFerrisWheel: boolean;
+  ridingFerrisWheel: boolean;
+  inTunnel: boolean;
   nearbyGameId: GameId | null;
   nearbySignText: string | null;
   nearbyCrystalId: number | null;

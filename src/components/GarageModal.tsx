@@ -1,45 +1,75 @@
 import React from 'react';
 import { X, Car, Check } from 'lucide-react';
-import { GarageConfig, HatId, VehicleId } from '../types/config';
+import { GarageConfig, HatId, ThemeStyle, VehicleId } from '../types/config';
 import { VEHICLE_COLORS } from '../services/configService';
 
 interface Props {
+  themeStyle: ThemeStyle;
   garage: GarageConfig;
   onChange: (next: GarageConfig) => void;
   onClose: () => void;
 }
 
-const VEHICLES: { id: VehicleId; name: string; tag: string }[] = [
+const VEHICLES_RISO: { id: VehicleId; name: string; tag: string }[] = [
   { id: 'rally80', name: 'Rally 80s', tag: 'Fari quad + Alettone' },
-  { id: 'apecar', name: 'Apecar Vintage', tag: 'Fusti Risograph sul cassone' },
+  { id: 'apecar', name: 'Apecar Vintage', tag: 'Fusti inchiostro sul cassone' },
   { id: 'wacom', name: 'Tavoletta Wacom', tag: 'Stilo gigante + ExpressKeys' },
   { id: 'muukart', name: 'Muu-Kart', tag: 'Corna Chianina + Naso Clown' },
+  { id: 'applemouse', name: '🖱️ Mouse Apple', tag: 'Guscio perla + rotellina' },
+];
+
+const VEHICLES_RALLY: { id: VehicleId; name: string; tag: string }[] = [
+  { id: 'rally80', name: 'Rally 80s', tag: 'Gruppo B + Sospensioni' },
+  { id: 'apecar', name: 'Apecar Tuscan', tag: 'Tre ruote da sterrato' },
+  { id: 'wacom', name: 'Tavoletta Wacom', tag: 'Design & Stilo da corsa' },
+  { id: 'muukart', name: 'Muu-Kart', tag: 'Corna Chianina + Roll-bar' },
+  { id: 'applemouse', name: '🖱️ Mouse Apple', tag: 'Aerodinamica ergonomica' },
 ];
 
 const HATS: { id: HatId; name: string }[] = [
   { id: 'none', name: 'Nessuno' },
-  { id: 'clown', name: 'Cappello Clown' },
-  { id: 'beret', name: 'Basco Artista' },
-  { id: 'crown', name: 'Corona Carta' },
-  { id: 'antenna', name: 'Bandierina MVCCA' },
+  { id: 'apple', name: '🍏 Mela Morsicata' },
+  { id: 'chameleon', name: '🦎 Coda Camaleonte' },
+  { id: 'clown', name: '🤡 Cappello Clown' },
+  { id: 'horns', name: '🐂 Corna Chianina' },
+  { id: 'stylus', name: '✏️ Pennino Grafico' },
+  { id: 'beret', name: '🎨 Basco Artista' },
+  { id: 'crown', name: '👑 Corona Carta' },
+  { id: 'antenna', name: '🚩 Bandierina MVCCA' },
 ];
 
-export const GarageModal: React.FC<Props> = ({ garage, onChange, onClose }) => {
+export const GarageModal: React.FC<Props> = ({ themeStyle, garage, onChange, onClose }) => {
+  const isRiso = themeStyle === 'riso';
+  const vehicles = isRiso ? VEHICLES_RISO : VEHICLES_RALLY;
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 pointer-events-auto">
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Garage MVCCA"
-        className="riso-box w-full max-w-2xl p-6"
+        className={`${isRiso ? 'riso-box' : 'riso-box rounded-2xl'} w-full max-w-3xl p-6 max-h-[92vh] overflow-y-auto`}
       >
-        <div className="flex items-start justify-between gap-4 border-b-2 border-[#181818] dark:border-[#FAF7F0] pb-3">
+        <div
+          className={`flex items-start justify-between gap-4 pb-3 ${
+            isRiso
+              ? 'border-b-2 border-[#181818] dark:border-[#FAF7F0]'
+              : 'border-b border-[#181818]/15 dark:border-white/15'
+          }`}
+        >
           <div>
-            <p className="text-xs font-extrabold uppercase tracking-wider text-[#FF48B0]">
-              OFFICINA GRAFICA · SALVATAGGIO AUTOMATICO
+            <p
+              className={`text-xs font-extrabold uppercase tracking-wider ${
+                isRiso ? 'text-[#FF48B0]' : 'text-[#E85D4A]'
+              }`}
+            >
+              {isRiso
+                ? 'OFFICINA STAMPA · SALVATAGGIO AUTOMATICO'
+                : 'OFFICINA VALLE · SALVATAGGIO AUTOMATICO'}
             </p>
             <h2 className="text-2xl font-extrabold flex items-center gap-2">
-              <Car className="h-6 w-6" /> Garage Risograph
+              <Car className="h-6 w-6" />
+              {isRiso ? 'Garage Riso' : 'Garage Rally'}
             </h2>
           </div>
           <button
@@ -52,35 +82,45 @@ export const GarageModal: React.FC<Props> = ({ garage, onChange, onClose }) => {
           </button>
         </div>
 
-        {/* 4 Vehicles */}
+        {/* 5 Vehicles */}
         <div className="mt-4">
           <h3 className="text-xs font-extrabold uppercase tracking-wider mb-2">1. Scegli Veicolo</h3>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            {VEHICLES.map((v) => {
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+            {vehicles.map((v) => {
               const active = garage.vehicle === v.id;
               return (
                 <button
                   key={v.id}
                   type="button"
                   onClick={() => onChange({ ...garage, vehicle: v.id })}
-                  className={`border-2 border-[#181818] dark:border-[#FAF7F0] p-3 text-left cursor-pointer ${
-                    active
-                      ? 'bg-[#FF48B0] text-[#FAF7F0] shadow-[3px_3px_0_#181818]'
-                      : 'bg-[#FAF7F0] text-[#181818] dark:bg-[#222638] dark:text-[#FAF7F0]'
+                  className={`p-3 text-left cursor-pointer transition-all ${
+                    isRiso
+                      ? `border-2 border-[#181818] dark:border-[#FAF7F0] ${
+                          active
+                            ? 'bg-[#FF48B0] text-[#FAF7F0] shadow-[3px_3px_0_#181818]'
+                            : 'bg-[#FAF7F0] text-[#181818] dark:bg-[#222638] dark:text-[#FAF7F0]'
+                        }`
+                      : `rounded-xl border ${
+                          active
+                            ? 'bg-[#E85D4A] text-white border-[#E85D4A] shadow-md'
+                            : 'bg-white/80 text-[#1E242E] border-black/10 hover:bg-white dark:bg-white/10 dark:text-white'
+                        }`
                   }`}
                 >
-                  <div className="text-sm font-extrabold">{v.name}</div>
-                  <div className="text-[11px] opacity-85 mt-1">{v.tag}</div>
+                  <div className="text-sm font-extrabold leading-tight">{v.name}</div>
+                  <div className="text-[11px] opacity-85 mt-1 leading-snug">{v.tag}</div>
                 </button>
               );
             })}
           </div>
         </div>
 
-        {/* 5 Risograph Colors */}
+        {/* 5 Colors */}
         <div className="mt-5">
-          <h3 className="text-xs font-extrabold uppercase tracking-wider mb-2">2. Inchiostro Risograph</h3>
-          <div className="flex flex-wrap gap-3">
+          <h3 className="text-xs font-extrabold uppercase tracking-wider mb-2">
+            {isRiso ? '2. Inchiostro Risograph' : '2. Livrea & Vernice'}
+          </h3>
+          <div className="flex flex-wrap gap-2.5">
             {VEHICLE_COLORS.map((c) => {
               const active = garage.color === c.hex;
               return (
@@ -89,12 +129,24 @@ export const GarageModal: React.FC<Props> = ({ garage, onChange, onClose }) => {
                   type="button"
                   onClick={() => onChange({ ...garage, color: c.hex })}
                   aria-label={`Colore ${c.name}`}
-                  className={`border-2 border-[#181818] dark:border-[#FAF7F0] px-3 py-2 flex items-center gap-2 text-xs font-extrabold cursor-pointer ${
-                    active ? 'shadow-[3px_3px_0_#181818] bg-[#181818] text-[#FAF7F0]' : 'bg-[#FAF7F0] text-[#181818]'
+                  className={`px-3 py-2 flex items-center gap-2 text-xs font-extrabold cursor-pointer ${
+                    isRiso
+                      ? `border-2 border-[#181818] dark:border-[#FAF7F0] ${
+                          active
+                            ? 'shadow-[3px_3px_0_#181818] bg-[#181818] text-[#FAF7F0]'
+                            : 'bg-[#FAF7F0] text-[#181818]'
+                        }`
+                      : `rounded-xl border ${
+                          active
+                            ? 'bg-[#1E242E] text-white border-[#1E242E] shadow-md'
+                            : 'bg-white/85 text-[#1E242E] border-black/12 hover:bg-white'
+                        }`
                   }`}
                 >
                   <span
-                    className="w-4 h-4 border border-[#181818] inline-block"
+                    className={`w-4 h-4 inline-block ${
+                      isRiso ? 'border border-[#181818]' : 'rounded-full border border-black/20'
+                    }`}
                     style={{ backgroundColor: c.hex }}
                   />
                   <span>{c.name}</span>
@@ -105,9 +157,11 @@ export const GarageModal: React.FC<Props> = ({ garage, onChange, onClose }) => {
           </div>
         </div>
 
-        {/* 4 Roof Hats / Accessories */}
+        {/* 9 Roof Hats / Accessories */}
         <div className="mt-5">
-          <h3 className="text-xs font-extrabold uppercase tracking-wider mb-2">3. Cappello / Accessorio Tetto</h3>
+          <h3 className="text-xs font-extrabold uppercase tracking-wider mb-2">
+            3. Cappello / Accessorio Tetto
+          </h3>
           <div className="flex flex-wrap gap-2">
             {HATS.map((h) => {
               const active = garage.hat === h.id;
@@ -116,10 +170,18 @@ export const GarageModal: React.FC<Props> = ({ garage, onChange, onClose }) => {
                   key={h.id}
                   type="button"
                   onClick={() => onChange({ ...garage, hat: h.id })}
-                  className={`border-2 border-[#181818] dark:border-[#FAF7F0] px-3 py-1.5 text-xs font-extrabold cursor-pointer ${
-                    active
-                      ? 'bg-[#0078BF] text-[#FAF7F0] shadow-[3px_3px_0_#FF48B0]'
-                      : 'bg-[#FAF7F0] text-[#181818] dark:bg-[#222638] dark:text-[#FAF7F0]'
+                  className={`px-3 py-1.5 text-xs font-extrabold cursor-pointer ${
+                    isRiso
+                      ? `border-2 border-[#181818] dark:border-[#FAF7F0] ${
+                          active
+                            ? 'bg-[#0078BF] text-[#FAF7F0] shadow-[3px_3px_0_#FF48B0]'
+                            : 'bg-[#FAF7F0] text-[#181818] dark:bg-[#222638] dark:text-[#FAF7F0]'
+                        }`
+                      : `rounded-xl border ${
+                          active
+                            ? 'bg-[#3B8BC4] text-white border-[#3B8BC4] shadow-md'
+                            : 'bg-white/80 text-[#1E242E] border-black/10 hover:bg-white dark:bg-white/10 dark:text-white'
+                        }`
                   }`}
                 >
                   {h.name}

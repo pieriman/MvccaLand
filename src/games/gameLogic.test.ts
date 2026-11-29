@@ -8,6 +8,7 @@ import {
   evaluateChianinaThrow,
   evaluateSlotOutcome,
 } from './gameLogic';
+import { buildOmnichordBank } from './omnichordChords';
 import { DEFAULT_CONFIG } from '../services/configService';
 
 test('Ghigliottina validates solution case-insensitively and trimmed', () => {
@@ -38,4 +39,20 @@ test('Slot Machine detects jackpot and pair', () => {
   assert.equal(evaluateSlotOutcome(['RISO', 'RISO', 'RISO']).won, true);
   assert.equal(evaluateSlotOutcome(['RISO', 'RISO', 'CMYK']).won, true);
   assert.equal(evaluateSlotOutcome(['RISO', 'CMYK', 'MUU']).won, false);
+});
+
+test('buildOmnichordBank builds 36 chords (12 roots x Major/Minor/7th) with 14 ascending harp notes', () => {
+  const bank = buildOmnichordBank(14);
+  assert.equal(bank.length, 36);
+  const cMaj = bank.find((c) => c.name === 'C');
+  const aMin = bank.find((c) => c.name === 'Am');
+  const g7 = bank.find((c) => c.name === 'G7');
+  assert.ok(cMaj && aMin && g7);
+  assert.equal(cMaj.chordFreqs.length, 3);
+  assert.equal(aMin.chordFreqs.length, 3);
+  assert.equal(g7.chordFreqs.length, 4);
+  assert.equal(cMaj.harpFreqs.length, 14);
+  for (let i = 1; i < cMaj.harpFreqs.length; i++) {
+    assert.ok(cMaj.harpFreqs[i] > cMaj.harpFreqs[i - 1]);
+  }
 });

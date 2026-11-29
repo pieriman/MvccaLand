@@ -5,7 +5,23 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { TimeMode } from '../types/config';
 import { MuseumArtwork, MuseumExhibitionData } from '../services/museumService';
+import { ChiusiWeather, classifySeaState } from '../services/weatherService';
 import { RALLY_HEX, RISO_HEX } from './materials';
+import {
+  ISLAND_SIZE,
+  LUNA_PARK_POS,
+  PIANO_ZONE_POS,
+  POND_CENTER,
+  POND_RADIUS,
+  POND_WATER_LEVEL,
+  ROAD_PATHS,
+  SCHOOL_HEIGHT,
+  SCHOOL_POS,
+  WATER_LEVEL,
+  distanceToRoadNetwork,
+  groundHeightAt,
+  isPointInWater,
+} from './terrainMath';
 
 interface FramedArtworkEntry {
   artwork: MuseumArtwork;
@@ -24,6 +40,7 @@ interface PartitionBoxCollider {
 export interface MuseumCallbacks {
   onSelectArtwork: (artwork: MuseumArtwork) => void;
   onNearArtwork: (artwork: MuseumArtwork | null) => void;
+  onExitMuseum: () => void;
 }
 
 function createWhiteTerrazzoFloorTexture(maxAniso = 4): THREE.CanvasTexture {
@@ -32,11 +49,9 @@ function createWhiteTerrazzoFloorTexture(maxAniso = 4): THREE.CanvasTexture {
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  // Matte off-white contemporary museum resin / terrazzo (#F7F7F5)
   ctx.fillStyle = '#F7F7F5';
   ctx.fillRect(0, 0, 512, 512);
 
-  // Subtle architectural resin expansion joints
   ctx.strokeStyle = 'rgba(205, 205, 200, 0.45)';
   ctx.lineWidth = 2;
   for (let p = 0; p < 512; p += 128) {
@@ -50,7 +65,6 @@ function createWhiteTerrazzoFloorTexture(maxAniso = 4): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  // Ultra-fine light mineral terrazzo aggregate flecks
   const flecks = ['rgba(218,216,210,0.45)', 'rgba(232,230,224,0.55)', 'rgba(195,195,190,0.35)'];
   for (let i = 0; i < 420; i++) {
     const x = (i * 193) % 512;
@@ -64,28 +78,62 @@ function createWhiteTerrazzoFloorTexture(maxAniso = 4): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(9, 7);
+  tex.repeat.set(8, 28);
   tex.anisotropy = maxAniso;
   return tex;
 }
 
-function createCategoryHeaderTexture(label: string, accentHex: string): THREE.CanvasTexture {
+function createCategoryHeaderTexture(
+  label: string,
+  subtitle: string,
+  accentHex: string
+): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 112;
+  canvas.width = 640;
+  canvas.height = 128;
   const ctx = canvas.getContext('2d')!;
 
   ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, 0, 512, 112);
+  ctx.fillRect(0, 0, 640, 128);
   ctx.fillStyle = accentHex;
-  ctx.fillRect(0, 0, 18, 112);
+  ctx.fillRect(0, 0, 20, 128);
   ctx.fillStyle = '#181818';
-  ctx.fillRect(0, 106, 512, 6);
+  ctx.fillRect(0, 120, 640, 8);
 
-  ctx.font = '800 38px Manrope, sans-serif';
+  ctx.font = '800 38px "PP Mori", Manrope, sans-serif';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText(label.toUpperCase(), 38, 54);
+  ctx.fillText(label.toUpperCase(), 42, 50);
+
+  ctx.fillStyle = '#666666';
+  ctx.font = '700 20px "PP Mori", Manrope, sans-serif';
+  ctx.fillText(subtitle.toUpperCase(), 42, 92);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createExitDoorSignTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 640;
+  canvas.height = 140;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#1E242E';
+  ctx.fillRect(0, 0, 640, 140);
+  ctx.fillStyle = '#FF48B0';
+  ctx.fillRect(0, 0, 640, 10);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '800 34px "PP Mori", Manrope, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('← TORNA IN STRADA · ESCI SU CHIUSI', 320, 56);
+
+  ctx.fillStyle = '#FFB511';
+  ctx.font = '700 20px "PP Mori", Manrope, sans-serif';
+  ctx.fillText('ATTRAVERSA LA PORTA PER TORNARE ALL’AUTO', 320, 102);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -98,7 +146,7 @@ function createArtworkPosterTexture(artwork: MuseumArtwork): THREE.CanvasTexture
   canvas.height = 384;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#FAF7F0';
+  ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, 512, 384);
 
   ctx.fillStyle = artwork.accentHex;
@@ -109,14 +157,14 @@ function createArtworkPosterTexture(artwork: MuseumArtwork): THREE.CanvasTexture
   ctx.arc(380, 104, 52, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.fillStyle = '#FAF7F0';
-  ctx.font = '800 22px Manrope, sans-serif';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '800 22px "PP Mori", Manrope, sans-serif';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
   ctx.fillText((artwork.categoryNames[0] || 'MVCCA').toUpperCase(), 44, 44);
 
   ctx.fillStyle = '#181818';
-  ctx.font = '800 28px Manrope, sans-serif';
+  ctx.font = '800 28px "PP Mori", Manrope, sans-serif';
   const words = artwork.title.split(' ');
   const lines: string[] = [];
   let line = '';
@@ -135,7 +183,7 @@ function createArtworkPosterTexture(artwork: MuseumArtwork): THREE.CanvasTexture
   });
 
   ctx.fillStyle = '#555555';
-  ctx.font = '700 20px Manrope, sans-serif';
+  ctx.font = '600 20px "PP Mori", Manrope, sans-serif';
   ctx.fillText(artwork.authors.join(', '), 28, 336);
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -157,15 +205,31 @@ export class MuseumInteriorEngine {
   private sunLight!: THREE.DirectionalLight;
   private hemiLight!: THREE.HemisphereLight;
   private timeMode: TimeMode = 'day';
+  private weather: ChiusiWeather | null = null;
+
+  private oceanUniforms = {
+    uWavePhase: { value: 0 },
+    uWaveAmp: { value: 0.18 },
+    uFoamThreshold: { value: 0.82 },
+    uWindDirX: { value: 0.7 },
+    uWindDirZ: { value: 0.7 },
+  };
+  private oceanMaterial!: THREE.MeshStandardMaterial;
+  private vistaFerrisWheel: THREE.Group | null = null;
 
   private framedEntries: FramedArtworkEntry[] = [];
   private colliders: PartitionBoxCollider[] = [];
   private categoryAnchors = new Map<string, { x: number; z: number; yaw: number }>();
 
-  // Walkable Explorer State (Room: X in [-20, 20], Z in [-14, 14])
-  private pos = new THREE.Vector3(0, 1.72, 11.8);
-  private yaw = 0; // 0 looks toward -Z (into bright white gallery & panoramic windows)
+  // Walkable Multi-Room Explorer State (Room 0 Atrium z in [9..21], Rooms 1..N going North -Z)
+  private pos = new THREE.Vector3(0, 1.72, 16.5);
+  private yaw = 0; // 0 faces North (-Z) through category gallery rooms
   private pitch = -0.02;
+
+  private readonly ROOM_HALF_X = 8.4;
+  private readonly ATRIUM_MAX_Z = 21.0;
+  private northBoundZ = -20.0;
+  private exitTriggered = false;
 
   private keys = new Set<string>();
   private joySteer = 0;
@@ -181,10 +245,8 @@ export class MuseumInteriorEngine {
   private lastNearId: number | null = null;
   private frameId = 0;
   private lastTime = performance.now();
+  private elapsed = 0;
   private disposed = false;
-
-  private readonly ROOM_HALF_X = 20.5;
-  private readonly ROOM_HALF_Z = 14.5;
 
   constructor(
     container: HTMLElement,
@@ -228,15 +290,14 @@ export class MuseumInteriorEngine {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(RALLY_HEX.skyDay);
-    this.scene.fog = new THREE.FogExp2(RALLY_HEX.skyDay, 0.004);
+    this.scene.fog = new THREE.FogExp2(RALLY_HEX.skyDay, 0.0022);
 
-    this.camera = new THREE.PerspectiveCamera(62, w / h, 0.15, 320);
+    this.camera = new THREE.PerspectiveCamera(62, w / h, 0.15, 520);
     this.camera.rotation.order = 'YXZ';
 
     this.buildLighting();
-    this.buildWhiteDesignArchitecture();
-    this.buildDesignBenchesAndSculptures();
-    this.buildExhibitionWalls(exhibition);
+    this.buildMultiRoomWhiteArchitecture(exhibition);
+    this.buildRealChiusiIslandVista();
 
     if (!this.isSoftwareGl) {
       this.composer = new EffectComposer(this.renderer);
@@ -254,389 +315,596 @@ export class MuseumInteriorEngine {
   }
 
   private buildLighting(): void {
-    // Crisp neutral-bright gallery lighting (no yellowish brown bounce!)
+    this.scene.add(new THREE.AmbientLight(0xffffff, 0.55));
     this.hemiLight = new THREE.HemisphereLight(0xffffff, 0xeaeae6, 1.15);
     this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight(0xfffaf0, 1.15);
-    this.sunLight.position.set(-22, 26, -18);
+    this.sunLight.position.set(35, 42, -25);
     this.sunLight.castShadow = !this.isSoftwareGl;
     if (!this.isSoftwareGl) {
       this.sunLight.shadow.mapSize.set(1024, 1024);
-      this.sunLight.shadow.camera.left = -26;
-      this.sunLight.shadow.camera.right = 26;
-      this.sunLight.shadow.camera.top = 20;
-      this.sunLight.shadow.camera.bottom = -20;
+      this.sunLight.shadow.camera.left = -28;
+      this.sunLight.shadow.camera.right = 28;
+      this.sunLight.shadow.camera.top = 28;
+      this.sunLight.shadow.camera.bottom = -28;
     }
     this.scene.add(this.sunLight);
   }
 
-  private buildWhiteDesignArchitecture(): void {
+  private buildMultiRoomWhiteArchitecture(exhibition: MuseumExhibitionData): void {
+    const categories =
+      exhibition.categories.length > 0
+        ? exhibition.categories
+        : [{ id: 1, name: 'MVCCA', slug: 'mvcca', count: exhibition.artworks.length }];
+
+    const roomDepth = 14.0;
+    const roomCount = categories.length;
+    const atriumMinZ = 9.0; // Atrium spans z in [9.0, 21.0] (12m deep)
+    const lastRoomMinZ = atriumMinZ - roomCount * roomDepth;
+    this.northBoundZ = lastRoomMinZ;
+
+    const totalD = this.ATRIUM_MAX_Z - lastRoomMinZ;
+    const centerZ = (this.ATRIUM_MAX_Z + lastRoomMinZ) / 2;
+    const totalW = this.ROOM_HALF_X * 2 + 0.6;
+    const wallH = 6.2;
+
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     const terrazzoTex = createWhiteTerrazzoFloorTexture(maxAniso);
 
-    // 1. Matte Off-White Terrazzo / Resin Floor (#F7F7F5) — zero wood!
     const floorMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: terrazzoTex,
       roughness: 0.72,
       metalness: 0.03,
     });
-    const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(this.ROOM_HALF_X * 2 + 2, this.ROOM_HALF_Z * 2 + 2),
-      floorMat
-    );
-    floor.rotation.x = -Math.PI / 2;
-    floor.receiveShadow = !this.isSoftwareGl;
-    this.scene.add(floor);
-
-    const wallMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 });
+    const wallMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      emissive: 0xffffff,
+      emissiveIntensity: 0.16,
+      roughness: 0.85,
+    });
+    const wallTopCapMat = new THREE.MeshStandardMaterial({ color: 0xededeb, roughness: 0.65 });
     const ceilingMat = new THREE.MeshStandardMaterial({ color: 0xfafaf8, roughness: 0.8 });
     const skylightGlowMat = new THREE.MeshBasicMaterial({ color: 0xf2f8fc });
     const frameMat = new THREE.MeshStandardMaterial({ color: 0x26282c, roughness: 0.45, metalness: 0.35 });
+    const frameBorderMat = new THREE.MeshStandardMaterial({ color: 0x222428, roughness: 0.42 });
+    const matBoardMat = new THREE.MeshStandardMaterial({ color: 0xf7f7f5, roughness: 0.88 });
     const glassMat = new THREE.MeshStandardMaterial({
       color: 0xe6f4fb,
       transparent: true,
       opacity: 0.12,
       roughness: 0.08,
-      metalness: 0.2,
+      metalness: 0.18,
     });
 
-    const wallH = 6.6;
-    const roomW = this.ROOM_HALF_X * 2 + 2;
-    const roomD = this.ROOM_HALF_Z * 2 + 2;
+    // 1. Continuous White Resin Floor across Atrium + All Category Rooms
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(totalW + 0.4, totalD + 0.4), floorMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.set(0, 0, centerZ);
+    floor.receiveShadow = !this.isSoftwareGl;
+    this.scene.add(floor);
 
-    // South wall (solid behind visitor) & East wall (clean white gallery wall)
-    const southWall = new THREE.Mesh(new THREE.BoxGeometry(roomW, wallH, 0.4), wallMat);
-    southWall.position.set(0, wallH / 2, this.ROOM_HALF_Z + 1);
-    this.scene.add(southWall);
-
-    const eastWall = new THREE.Mesh(new THREE.BoxGeometry(0.4, wallH, roomD), wallMat);
-    eastWall.position.set(this.ROOM_HALF_X + 1, wallH / 2, 0);
-    this.scene.add(eastWall);
-
-    // North Panoramic & Clerestory Wall (Triennale style: gallery lower wall + upper industrial grid windows)
-    const northBase = new THREE.Mesh(new THREE.BoxGeometry(roomW, 0.8, 0.4), wallMat);
-    northBase.position.set(0, 0.4, -(this.ROOM_HALF_Z + 1));
-    this.scene.add(northBase);
-
-    const northHeader = new THREE.Mesh(new THREE.BoxGeometry(roomW, 0.7, 0.4), wallMat);
-    northHeader.position.set(0, wallH - 0.35, -(this.ROOM_HALF_Z + 1));
-    this.scene.add(northHeader);
-
-    const northGlass = new THREE.Mesh(new THREE.PlaneGeometry(roomW - 0.6, wallH - 1.5), glassMat);
-    northGlass.position.set(0, 3.35, -(this.ROOM_HALF_Z + 1));
-    this.scene.add(northGlass);
-
-    for (let wx = -this.ROOM_HALF_X; wx <= this.ROOM_HALF_X; wx += 4.5) {
-      const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.12, wallH - 1.4, 0.24), frameMat);
-      mullion.position.set(wx, 3.35, -(this.ROOM_HALF_Z + 1));
-      this.scene.add(mullion);
-    }
-
-    // West Panoramic Window Wall overlooking Tuscan Chiusi hills
-    const westBase = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.8, roomD), wallMat);
-    westBase.position.set(-(this.ROOM_HALF_X + 1), 0.4, 0);
-    this.scene.add(westBase);
-
-    const westHeader = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.7, roomD), wallMat);
-    westHeader.position.set(-(this.ROOM_HALF_X + 1), wallH - 0.35, 0);
-    this.scene.add(westHeader);
-
-    const westGlass = new THREE.Mesh(new THREE.PlaneGeometry(roomD - 0.6, wallH - 1.5), glassMat);
-    westGlass.rotation.y = Math.PI / 2;
-    westGlass.position.set(-(this.ROOM_HALF_X + 1), 3.35, 0);
-    this.scene.add(westGlass);
-
-    for (let wz = -this.ROOM_HALF_Z; wz <= this.ROOM_HALF_Z; wz += 4.5) {
-      const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.24, wallH - 1.4, 0.12), frameMat);
-      mullion.position.set(-(this.ROOM_HALF_X + 1), 3.35, wz);
-      this.scene.add(mullion);
-    }
-
-    // Tall White Ceiling with White Architectural Beams & Skylight Bays (zero wood!)
-    const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(roomW, roomD), ceilingMat);
+    // 2. White Ceiling & Bright Architectural Skylights
+    const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(totalW + 0.4, totalD + 0.4), ceilingMat);
     ceiling.rotation.x = Math.PI / 2;
-    ceiling.position.set(0, wallH, 0);
+    ceiling.position.set(0, wallH, centerZ);
     this.scene.add(ceiling);
 
-    for (let bx = -18; bx <= 18; bx += 6) {
-      const beam = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.42, roomD), wallMat);
-      beam.position.set(bx, wallH - 0.21, 0);
+    for (let bz = lastRoomMinZ + 3; bz <= this.ATRIUM_MAX_Z - 2; bz += 7) {
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(totalW, 0.34, 0.32), wallMat);
+      beam.position.set(0, wallH - 0.17, bz);
       this.scene.add(beam);
-    }
-    for (let sx = -15; sx <= 15; sx += 6) {
-      const skylight = new THREE.Mesh(new THREE.PlaneGeometry(3.4, roomD - 4), skylightGlowMat);
+
+      const skylight = new THREE.Mesh(new THREE.PlaneGeometry(totalW - 3.0, 3.6), skylightGlowMat);
       skylight.rotation.x = Math.PI / 2;
-      skylight.position.set(sx, wallH - 0.04, 0);
+      skylight.position.set(0, wallH - 0.03, bz + 3.5);
       this.scene.add(skylight);
     }
 
-    // Exterior Tuscan Chiusi Hills Panorama outside the panoramic windows
-    const hillGeo = new THREE.PlaneGeometry(260, 180, 48, 36);
-    hillGeo.rotateX(-Math.PI / 2);
-    const pos = hillGeo.attributes.position;
-    const cols = new Float32Array(pos.count * 3);
-    const cGreen = new THREE.Color(RALLY_HEX.green);
-    const cGold = new THREE.Color(RALLY_HEX.wheat);
-    const tmp = new THREE.Color();
+    // 3. Floor-to-Ceiling Panoramic Glass Walls on BOTH West (-X) and East (+X) sides!
+    for (const side of [-1, 1] as const) {
+      const wx = side * (this.ROOM_HALF_X + 0.25);
+      const base = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.42, totalD), wallMat);
+      base.position.set(wx, 0.21, centerZ);
+      this.scene.add(base);
 
-    for (let i = 0; i < pos.count; i++) {
-      const px = pos.getX(i);
-      const pz = pos.getZ(i) - 102;
-      pos.setZ(i, pz);
-      const distOut = Math.max(0, Math.hypot(px, pz) - 28);
-      const h =
-        Math.sin(px * 0.045) * Math.cos(pz * 0.04) * 5.2 +
-        Math.sin(px * 0.02 + pz * 0.03) * 3.8 -
-        8.5 +
-        distOut * 0.06;
-      pos.setY(i, h);
-      const blend = 0.5 + 0.5 * Math.sin(px * 0.06 + pz * 0.04);
-      tmp.copy(cGreen).lerp(cGold, blend * 0.55);
-      cols[i * 3] = tmp.r;
-      cols[i * 3 + 1] = tmp.g;
-      cols[i * 3 + 2] = tmp.b;
+      const header = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.55, totalD), wallMat);
+      header.position.set(wx, wallH - 0.275, centerZ);
+      this.scene.add(header);
+
+      const glass = new THREE.Mesh(new THREE.PlaneGeometry(totalD, wallH - 0.97), glassMat);
+      glass.rotation.y = side === -1 ? Math.PI / 2 : -Math.PI / 2;
+      glass.position.set(wx, 3.05, centerZ);
+      this.scene.add(glass);
+
+      for (let wz = lastRoomMinZ; wz <= this.ATRIUM_MAX_Z; wz += 4.6) {
+        const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.18, wallH - 0.9, 0.11), frameMat);
+        mullion.position.set(wx, 3.05, wz);
+        this.scene.add(mullion);
+      }
     }
-    hillGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-    hillGeo.computeVertexNormals();
-    const hillMesh = new THREE.Mesh(
-      hillGeo,
-      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 })
+
+    // 4. North Panoramic Overlook Wall (at lastRoomMinZ) overlooking IIS Valdichiana & Chiusi
+    const northBase = new THREE.Mesh(new THREE.BoxGeometry(totalW, 0.45, 0.32), wallMat);
+    northBase.position.set(0, 0.225, lastRoomMinZ - 0.15);
+    this.scene.add(northBase);
+
+    const northHeader = new THREE.Mesh(new THREE.BoxGeometry(totalW, 0.55, 0.32), wallMat);
+    northHeader.position.set(0, wallH - 0.275, lastRoomMinZ - 0.15);
+    this.scene.add(northHeader);
+
+    const northGlass = new THREE.Mesh(new THREE.PlaneGeometry(totalW, wallH - 1.0), glassMat);
+    northGlass.position.set(0, 3.05, lastRoomMinZ - 0.15);
+    this.scene.add(northGlass);
+
+    for (let nx = -this.ROOM_HALF_X; nx <= this.ROOM_HALF_X; nx += 4.2) {
+      const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.11, wallH - 0.9, 0.18), frameMat);
+      mullion.position.set(nx, 3.05, lastRoomMinZ - 0.15);
+      this.scene.add(mullion);
+    }
+
+    // 5. South Atrium Exit Wall (at z = 21.0) with Walkable Exit Doorway!
+    const doorHalfW = 1.9;
+    const southSideW = this.ROOM_HALF_X - doorHalfW;
+    for (const side of [-1, 1] as const) {
+      const seg = new THREE.Mesh(new THREE.BoxGeometry(southSideW, wallH, 0.36), wallMat);
+      seg.position.set(side * (doorHalfW + southSideW / 2), wallH / 2, this.ATRIUM_MAX_Z + 0.15);
+      this.scene.add(seg);
+      this.colliders.push({
+        minX: side === -1 ? -this.ROOM_HALF_X - 1 : doorHalfW - 0.2,
+        maxX: side === -1 ? -doorHalfW + 0.2 : this.ROOM_HALF_X + 1,
+        minZ: this.ATRIUM_MAX_Z - 0.5,
+        maxZ: this.ATRIUM_MAX_Z + 1.0,
+      });
+    }
+    const southLintel = new THREE.Mesh(new THREE.BoxGeometry(doorHalfW * 2, wallH - 3.6, 0.36), wallMat);
+    southLintel.position.set(0, 3.6 + (wallH - 3.6) / 2, this.ATRIUM_MAX_Z + 0.15);
+    this.scene.add(southLintel);
+
+    // Sleek Pink/Anthracite Exit Portal Frame + Sign
+    const doorPortalMat = new THREE.MeshStandardMaterial({ color: 0xff48b0, roughness: 0.35 });
+    const jambL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 3.6, 0.44), doorPortalMat);
+    jambL.position.set(-doorHalfW, 1.8, this.ATRIUM_MAX_Z);
+    const jambR = new THREE.Mesh(new THREE.BoxGeometry(0.18, 3.6, 0.44), doorPortalMat);
+    jambR.position.set(doorHalfW, 1.8, this.ATRIUM_MAX_Z);
+    const topBar = new THREE.Mesh(new THREE.BoxGeometry(doorHalfW * 2 + 0.36, 0.18, 0.44), doorPortalMat);
+    topBar.position.set(0, 3.6, this.ATRIUM_MAX_Z);
+    this.scene.add(jambL, jambR, topBar);
+
+    const exitSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.6, 0.78),
+      new THREE.MeshBasicMaterial({ map: createExitDoorSignTexture() })
     );
-    this.scene.add(hillMesh);
+    exitSign.rotation.y = Math.PI;
+    exitSign.position.set(0, 4.18, this.ATRIUM_MAX_Z - 0.08);
+    this.scene.add(exitSign);
 
-    const treeMat = new THREE.MeshStandardMaterial({ color: 0x5c904d, roughness: 0.8 });
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x735238, roughness: 0.9 });
-    for (let i = 0; i < 20; i++) {
-      const tx = -80 + i * 8.5;
-      const tz = -38 - (i % 4) * 14;
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.45, 2.4, 8), trunkMat);
-      trunk.position.set(tx, -3.5, tz);
-      this.scene.add(trunk);
+    const exitFloorMat = new THREE.MeshBasicMaterial({ color: 0xff48b0, transparent: true, opacity: 0.28 });
+    const exitThreshold = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 1.2), exitFloorMat);
+    exitThreshold.rotation.x = -Math.PI / 2;
+    exitThreshold.position.set(0, 0.02, this.ATRIUM_MAX_Z - 0.55);
+    this.scene.add(exitThreshold);
 
-      const crown = new THREE.Mesh(new THREE.SphereGeometry(2.4 + (i % 3) * 0.6, 12, 10), treeMat);
-      crown.position.set(tx, -1.2, tz);
-      this.scene.add(crown);
-    }
-  }
-
-  private buildDesignBenchesAndSculptures(): void {
-    const whitePlinthMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72 });
+    // White & Chrome Design Benches in Room 0 Atrium
     const chromeMat = new THREE.MeshStandardMaterial({ color: 0xd8dce0, roughness: 0.16, metalness: 0.85 });
     const seatMat = new THREE.MeshStandardMaterial({ color: 0xf2f2ee, roughness: 0.65 });
-
-    // Sleek White & Chrome Design Benches along center gallery promenade (z = 9.5 & z = 0)
-    const benchSpots: [number, number][] = [
-      [-6, 9.5],
-      [6, 9.5],
-    ];
-    for (const [bx, bz] of benchSpots) {
+    for (const bx of [-3.8, 3.8]) {
+      const bz = 13.5;
       const bg = new THREE.Group();
       bg.position.set(bx, 0, bz);
-
-      const seat = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.14, 0.75), seatMat);
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.14, 0.72), seatMat);
       seat.position.y = 0.45;
-      seat.castShadow = !this.isSoftwareGl;
       bg.add(seat);
-
-      for (const lx of [-0.95, 0.95]) {
+      for (const lx of [-0.85, 0.85]) {
         const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.42, 10), chromeMat);
         leg.position.set(lx, 0.21, 0);
         bg.add(leg);
       }
       this.scene.add(bg);
-      this.colliders.push({ minX: bx - 1.35, maxX: bx + 1.35, minZ: bz - 0.55, maxZ: bz + 0.55 });
+      this.colliders.push({ minX: bx - 1.3, maxX: bx + 1.3, minZ: bz - 0.55, maxZ: bz + 0.55 });
     }
 
-    // Triennale-Inspired White Design Plinths with Iconic Color Design Objects along North Window Walk!
-    // 1. White Plinth Left-North with Yellow Sculpted Lounge Chair
-    const p1 = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.55, 1.8), whitePlinthMat);
-    p1.position.set(-12, 0.275, -11.4);
-    this.scene.add(p1);
-    const yellowChair = new THREE.Mesh(
-      new THREE.SphereGeometry(0.55, 16, 12),
-      new THREE.MeshStandardMaterial({ color: 0xebd158, roughness: 0.35 })
-    );
-    yellowChair.scale.set(1.25, 0.85, 1.1);
-    yellowChair.position.set(-12, 0.92, -11.4);
-    this.scene.add(yellowChair);
-    this.colliders.push({ minX: -13.5, maxX: -10.5, minZ: -12.6, maxZ: -10.2 });
-
-    // 2. White Plinth Center-North with Sculptural Red Design Form + Tall White Diffuser
-    const p2 = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.55, 1.9), whitePlinthMat);
-    p2.position.set(0, 0.275, -11.4);
-    this.scene.add(p2);
-    const redSculpture = new THREE.Mesh(
-      new THREE.TorusKnotGeometry(0.42, 0.16, 36, 10),
-      new THREE.MeshStandardMaterial({ color: 0xe22436, roughness: 0.28 })
-    );
-    redSculpture.position.set(-0.55, 1.1, -11.4);
-    this.scene.add(redSculpture);
-
-    const tallLamp = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.18, 0.32, 2.3, 14),
-      new THREE.MeshStandardMaterial({ color: 0xfcfcfc, roughness: 0.45 })
-    );
-    tallLamp.position.set(0.85, 1.7, -11.4);
-    this.scene.add(tallLamp);
-    this.colliders.push({ minX: -1.8, maxX: 1.8, minZ: -12.6, maxZ: -10.2 });
-
-    // 3. White Plinth Right-North with Emerald "Pratone" Grass-Blades Design Sculpture
-    const p3 = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.55, 1.8), whitePlinthMat);
-    p3.position.set(12, 0.275, -11.4);
-    this.scene.add(p3);
-    const grassSculptMat = new THREE.MeshStandardMaterial({ color: 0x189d3e, roughness: 0.58 });
-    for (let gx = -0.75; gx <= 0.75; gx += 0.38) {
-      for (let gz = -0.35; gz <= 0.35; gz += 0.35) {
-        const blade = new THREE.Mesh(new THREE.ConeGeometry(0.14, 1.05, 6), grassSculptMat);
-        blade.position.set(12 + gx, 1.05, -11.4 + gz);
-        blade.rotation.z = gx * 0.14;
-        this.scene.add(blade);
-      }
-    }
-    this.colliders.push({ minX: 10.4, maxX: 13.6, minZ: -12.6, maxZ: -10.2 });
-  }
-
-  private buildExhibitionWalls(exhibition: MuseumExhibitionData): void {
-    const categories =
-      exhibition.categories.length > 0
-        ? exhibition.categories
-        : [{ id: 1, name: 'MVCCA', slug: 'mvcca', count: exhibition.artworks.length }];
-
-    const wallMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 });
-    const wallTopCapMat = new THREE.MeshStandardMaterial({ color: 0xededeb, roughness: 0.65 });
-    const frameBorderMat = new THREE.MeshStandardMaterial({ color: 0x222428, roughness: 0.42 });
-    const matBoardMat = new THREE.MeshStandardMaterial({ color: 0xf7f7f5, roughness: 0.88 });
-
-    // Place up to 4 freestanding white partitions symmetrically flanking an open central promenade (|x| >= 6.2)
-    // so the spawn vista toward the central Triennale sculptures and Chiusi hills panorama is 100% unobstructed.
-    const partitionXs = [-14.2, -6.2, 6.2, 14.2];
+    // 6. Build One Dedicated Gallery Room per WordPress Category + Portal Dividers
     const hungIds = new Set<number>();
 
-    categories.forEach((cat, cIdx) => {
-      const catArtworks = exhibition.artworks.filter(
-        (a) => a.categoryIds.includes(cat.id) || a.categoryNames.some((n) => n.toLowerCase() === cat.name.toLowerCase())
-      );
-
-      if (cIdx < partitionXs.length) {
-        const wx = partitionXs[cIdx];
-        const wz = -0.2;
-        const slotsPerSide = Math.max(3, Math.ceil(catArtworks.length / 2));
-        const slotSpacing = 2.65;
-        const wallD = Math.min(13.2, Math.max(8.4, slotsPerSide * slotSpacing + 1.0));
-        const wallH = 3.45;
-        const wallThick = 0.38;
-
-        const wallMesh = new THREE.Mesh(new THREE.BoxGeometry(wallThick, wallH, wallD), wallMat);
-        wallMesh.position.set(wx, wallH / 2, wz);
-        wallMesh.castShadow = !this.isSoftwareGl;
-        wallMesh.receiveShadow = !this.isSoftwareGl;
-        this.scene.add(wallMesh);
-
-        const topCap = new THREE.Mesh(
-          new THREE.BoxGeometry(wallThick + 0.08, 0.08, wallD + 0.08),
-          wallTopCapMat
-        );
-        topCap.position.set(wx, wallH + 0.04, wz);
-        this.scene.add(topCap);
+    const buildPortalDivider = (
+      pz: number,
+      title: string,
+      subtitle: string,
+      accentHex: string
+    ) => {
+      const archHalfW = 2.25;
+      const sideW = this.ROOM_HALF_X - archHalfW;
+      for (const side of [-1, 1] as const) {
+        const xCenter = side * (archHalfW + sideW / 2);
+        const wallSeg = new THREE.Mesh(new THREE.BoxGeometry(sideW, wallH, 0.36), wallMat);
+        wallSeg.position.set(xCenter, wallH / 2, pz);
+        wallSeg.castShadow = !this.isSoftwareGl;
+        wallSeg.receiveShadow = !this.isSoftwareGl;
+        this.scene.add(wallSeg);
 
         this.colliders.push({
-          minX: wx - wallThick / 2 - 0.55,
-          maxX: wx + wallThick / 2 + 0.55,
-          minZ: wz - wallD / 2 - 0.55,
-          maxZ: wz + wallD / 2 + 0.55,
+          minX: xCenter - sideW / 2 - 0.35,
+          maxX: xCenter + sideW / 2 + 0.35,
+          minZ: pz - 0.55,
+          maxZ: pz + 0.55,
         });
+      }
 
-        const accentHex = catArtworks[0]?.accentHex || '#FF48B0';
-        const headerTex = createCategoryHeaderTexture(cat.name, accentHex);
-        const headerMat = new THREE.MeshStandardMaterial({ map: headerTex, roughness: 0.55 });
-        // Apply category banner ONLY to the wide +X / -X faces; keep narrow +/-Z end caps clean white
-        const headerSign = new THREE.Mesh(new THREE.BoxGeometry(wallThick + 0.12, 0.48, 2.7), [
-          headerMat,
-          headerMat,
-          wallTopCapMat,
-          wallTopCapMat,
-          wallMat,
-          wallMat,
-        ]);
-        headerSign.position.set(wx, wallH + 0.34, wz);
-        this.scene.add(headerSign);
+      const lintel = new THREE.Mesh(new THREE.BoxGeometry(archHalfW * 2, wallH - 3.85, 0.36), wallMat);
+      lintel.position.set(0, 3.85 + (wallH - 3.85) / 2, pz);
+      this.scene.add(lintel);
 
-        this.categoryAnchors.set(cat.name, {
-          x: wx - 3.3,
-          z: wz + 1.6,
-          yaw: -Math.PI * 0.42,
-        });
+      const bannerTex = createCategoryHeaderTexture(title, subtitle, accentHex);
+      const bannerMat = new THREE.MeshStandardMaterial({ map: bannerTex, roughness: 0.5 });
+      const frontBanner = new THREE.Mesh(new THREE.PlaneGeometry(3.8, 0.76), bannerMat);
+      frontBanner.position.set(0, 4.32, pz + 0.2);
+      this.scene.add(frontBanner);
 
-        // Hang works cleanly on -X and +X faces of this partition
-        const maxOnPartition = Math.min(catArtworks.length, slotsPerSide * 2);
-        for (let aIdx = 0; aIdx < maxOnPartition; aIdx++) {
-          const art = catArtworks[aIdx];
-          if (!art) continue;
-          const side: -1 | 1 = aIdx % 2 === 0 ? -1 : 1;
-          const slotIdx = Math.floor(aIdx / 2);
-          const slotsThisSide = Math.ceil(maxOnPartition / 2);
-          const az = wz + (slotIdx - (slotsThisSide - 1) / 2) * slotSpacing;
-          const ax = wx + side * (wallThick / 2 + 0.03);
-          this.mountArtworkFrame(art, ax, 1.75, az, side === -1 ? -Math.PI / 2 : Math.PI / 2, new THREE.Vector3(side, 0, 0), frameBorderMat, matBoardMat);
-          hungIds.add(art.id);
-        }
-      } else if (cIdx === partitionXs.length) {
-        // 5th category gets a dedicated East Gallery Wing with wall-mounted banner & anchor
-        const eastMaxSlots = 7;
-        const countOnEast = Math.min(catArtworks.length, eastMaxSlots);
-        const ax = this.ROOM_HALF_X + 0.72;
-        const accentHex = catArtworks[0]?.accentHex || '#0078BF';
-        const headerTex = createCategoryHeaderTexture(cat.name, accentHex);
-        const headerMat = new THREE.MeshStandardMaterial({ map: headerTex, roughness: 0.55 });
-        const eastBanner = new THREE.Mesh(new THREE.PlaneGeometry(2.7, 0.5), headerMat);
-        eastBanner.rotation.y = -Math.PI / 2;
-        eastBanner.position.set(ax - 0.02, 3.65, 0);
-        this.scene.add(eastBanner);
+      const backBanner = new THREE.Mesh(new THREE.PlaneGeometry(3.8, 0.76), bannerMat);
+      backBanner.rotation.y = Math.PI;
+      backBanner.position.set(0, 4.32, pz - 0.2);
+      this.scene.add(backBanner);
+    };
 
-        this.categoryAnchors.set(cat.name, {
-          x: this.ROOM_HALF_X - 3.6,
-          z: 0,
-          yaw: -Math.PI / 2,
-        });
+    categories.forEach((cat, cIdx) => {
+      const roomMaxZ = atriumMinZ - cIdx * roomDepth;
+      const roomMinZ = roomMaxZ - roomDepth;
+      const roomCenterZ = (roomMaxZ + roomMinZ) / 2;
 
-        for (let i = 0; i < countOnEast; i++) {
-          const art = catArtworks[i];
-          if (!art) continue;
-          const az = -((countOnEast - 1) * 3.1) / 2 + i * 3.1;
-          this.mountArtworkFrame(art, ax, 1.78, az, -Math.PI / 2, new THREE.Vector3(-1, 0, 0), frameBorderMat, matBoardMat);
-          hungIds.add(art.id);
+      const catArtworks = exhibition.artworks.filter(
+        (a) =>
+          a.categoryIds.includes(cat.id) ||
+          a.categoryNames.some((n) => n.toLowerCase() === cat.name.toLowerCase())
+      );
+      const accentHex = catArtworks[0]?.accentHex || '#FF48B0';
+
+      buildPortalDivider(
+        roomMaxZ,
+        `Sala ${cIdx + 1} · ${cat.name}`,
+        catArtworks.length === 1 ? '1 opera in mostra' : `${catArtworks.length} opere in mostra`,
+        accentHex
+      );
+
+      this.categoryAnchors.set(cat.name, {
+        x: 0,
+        z: roomMaxZ - 2.6,
+        yaw: 0,
+      });
+
+      // Slot positions inside this dedicated room (PlaneGeometry faces local +Z):
+      // 1-2: Entry South wall inner faces (z = roomMaxZ - 0.24, interior is -Z -> rotY: PI)
+      // 3-4: Exit North wall inner faces (z = roomMinZ + 0.24, interior is +Z -> rotY: 0)
+      interface MountSlot {
+        x: number;
+        z: number;
+        rotY: number;
+        normal: THREE.Vector3;
+      }
+      const slots: MountSlot[] = [
+        { x: -5.2, z: roomMaxZ - 0.24, rotY: Math.PI, normal: new THREE.Vector3(0, 0, -1) },
+        { x: 5.2, z: roomMaxZ - 0.24, rotY: Math.PI, normal: new THREE.Vector3(0, 0, -1) },
+      ];
+
+      if (cIdx < roomCount - 1) {
+        slots.push(
+          { x: -5.2, z: roomMinZ + 0.24, rotY: 0, normal: new THREE.Vector3(0, 0, 1) },
+          { x: 5.2, z: roomMinZ + 0.24, rotY: 0, normal: new THREE.Vector3(0, 0, 1) }
+        );
+      }
+
+      if (catArtworks.length > slots.length) {
+        // Add sleek freestanding white gallery baffles at x = -4.2 and x = +4.2
+        const neededOnBaffles = catArtworks.length - slots.length;
+        const perSide = Math.max(2, Math.ceil(neededOnBaffles / 4));
+        const baffleD = Math.min(8.8, Math.max(4.6, perSide * 2.6));
+        const baffleThick = 0.34;
+        const baffleH = 3.35;
+
+        for (const bx of [-4.25, 4.25]) {
+          const bMesh = new THREE.Mesh(new THREE.BoxGeometry(baffleThick, baffleH, baffleD), wallMat);
+          bMesh.position.set(bx, baffleH / 2, roomCenterZ);
+          bMesh.castShadow = !this.isSoftwareGl;
+          bMesh.receiveShadow = !this.isSoftwareGl;
+          this.scene.add(bMesh);
+
+          const cap = new THREE.Mesh(
+            new THREE.BoxGeometry(baffleThick + 0.06, 0.07, baffleD + 0.06),
+            wallTopCapMat
+          );
+          cap.position.set(bx, baffleH + 0.035, roomCenterZ);
+          this.scene.add(cap);
+
+          this.colliders.push({
+            minX: bx - baffleThick / 2 - 0.5,
+            maxX: bx + baffleThick / 2 + 0.5,
+            minZ: roomCenterZ - baffleD / 2 - 0.5,
+            maxZ: roomCenterZ + baffleD / 2 + 0.5,
+          });
+
+          for (let s = 0; s < perSide; s++) {
+            const az = roomCenterZ + (s - (perSide - 1) / 2) * (baffleD / perSide);
+            slots.push({
+              x: bx + (bx < 0 ? baffleThick / 2 + 0.04 : -(baffleThick / 2 + 0.04)),
+              z: az,
+              rotY: bx < 0 ? Math.PI / 2 : -Math.PI / 2,
+              normal: new THREE.Vector3(bx < 0 ? 1 : -1, 0, 0),
+            });
+            slots.push({
+              x: bx + (bx < 0 ? -(baffleThick / 2 + 0.04) : baffleThick / 2 + 0.04),
+              z: az,
+              rotY: bx < 0 ? -Math.PI / 2 : Math.PI / 2,
+              normal: new THREE.Vector3(bx < 0 ? -1 : 1, 0, 0),
+            });
+          }
         }
       }
+
+      catArtworks.forEach((art, idx) => {
+        const slot = slots[idx % slots.length];
+        // Slight height/X offset only if ever exceeding slots (rare > 20 works per category)
+        const extraTier = Math.floor(idx / slots.length);
+        const ay = 1.78 + extraTier * 1.65;
+        this.mountArtworkFrame(
+          art,
+          slot.x,
+          ay,
+          slot.z,
+          slot.rotY,
+          slot.normal,
+          frameBorderMat,
+          matBoardMat
+        );
+        hungIds.add(art.id);
+      });
     });
 
-    // Hang ALL remaining unplaced artworks on the South Gallery Wall (and East flank if no 5th category) so zero works are skipped!
+    // Any uncategorized fallback artworks mount cleanly inside Atrium North divider facing South (+Z)
     const remaining = exhibition.artworks.filter((a) => !hungIds.has(a.id));
-    let remIdx = 0;
+    remaining.forEach((art, idx) => {
+      const side = idx % 2 === 0 ? -1 : 1;
+      const ax = side * 5.4;
+      const az = atriumMinZ + 0.24;
+      this.mountArtworkFrame(
+        art,
+        ax,
+        1.78,
+        az,
+        0,
+        new THREE.Vector3(0, 0, 1),
+        frameBorderMat,
+        matBoardMat
+      );
+    });
 
-    if (categories.length <= partitionXs.length) {
-      const eastSlots = 7;
-      for (let i = 0; i < eastSlots && remIdx < remaining.length; i++, remIdx++) {
-        const art = remaining[remIdx];
-        const az = -9.6 + i * 3.2;
-        const ax = this.ROOM_HALF_X + 0.72;
-        this.mountArtworkFrame(art, ax, 1.78, az, -Math.PI / 2, new THREE.Vector3(-1, 0, 0), frameBorderMat, matBoardMat);
-        hungIds.add(art.id);
+    // 7. Triennale-inspired White Design Plinths at the North Panoramic Overlook
+    const overlookZ = lastRoomMinZ + 2.4;
+    const whitePlinthMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72 });
+
+    const p1 = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.55, 1.6), whitePlinthMat);
+    p1.position.set(-4.8, 0.275, overlookZ);
+    this.scene.add(p1);
+    const yellowObj = new THREE.Mesh(
+      new THREE.SphereGeometry(0.48, 16, 12),
+      new THREE.MeshStandardMaterial({ color: 0xebd158, roughness: 0.35 })
+    );
+    yellowObj.scale.set(1.2, 0.85, 1.1);
+    yellowObj.position.set(-4.8, 0.88, overlookZ);
+    this.scene.add(yellowObj);
+    this.colliders.push({ minX: -6.2, maxX: -3.4, minZ: overlookZ - 1.0, maxZ: overlookZ + 1.0 });
+
+    const p2 = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.55, 1.6), whitePlinthMat);
+    p2.position.set(4.8, 0.275, overlookZ);
+    this.scene.add(p2);
+    const redSculpture = new THREE.Mesh(
+      new THREE.TorusKnotGeometry(0.36, 0.14, 32, 10),
+      new THREE.MeshStandardMaterial({ color: 0xe22436, roughness: 0.28 })
+    );
+    redSculpture.position.set(4.8, 1.04, overlookZ);
+    this.scene.add(redSculpture);
+    this.colliders.push({ minX: 3.3, maxX: 6.3, minZ: overlookZ - 1.0, maxZ: overlookZ + 1.0 });
+  }
+
+  /**
+   * Builds the real Chiusi Island panorama underneath and surrounding the elevated glass museum
+   * (real groundHeightAt terrain, ribbon roads, IIS Valdichiana cloister, Luna Park Ferris Wheel,
+   * Giant Piano, Pond, and animated wind-driven sea waves).
+   */
+  private buildRealChiusiIslandVista(): void {
+    const vistaGroup = new THREE.Group();
+    const yOffset = -22.2;
+    vistaGroup.position.set(-SCHOOL_POS.x, yOffset, -SCHOOL_POS.z);
+
+    // 1. Real Chiusi Island Heightfield Mesh
+    const segs = 88;
+    const terrainGeo = new THREE.PlaneGeometry(ISLAND_SIZE, ISLAND_SIZE, segs, segs);
+    terrainGeo.rotateX(-Math.PI / 2);
+    const posAttr = terrainGeo.attributes.position;
+    const colors = new Float32Array(posAttr.count * 3);
+    const cGreen = new THREE.Color(RALLY_HEX.green);
+    const cWheat = new THREE.Color(RALLY_HEX.wheat);
+    const cSand = new THREE.Color(RISO_HEX.sand);
+    const tmp = new THREE.Color();
+
+    for (let i = 0; i < posAttr.count; i++) {
+      const vx = posAttr.getX(i);
+      const vz = posAttr.getZ(i);
+      const h = groundHeightAt(vx, vz);
+      posAttr.setY(i, h);
+
+      if (h < 1.1) {
+        tmp.copy(cSand);
+      } else {
+        const n = 0.5 + 0.5 * Math.sin(vx * 0.045 + vz * 0.035);
+        tmp.copy(cGreen).lerp(cWheat, n * 0.45);
       }
+      colors[i * 3] = tmp.r;
+      colors[i * 3 + 1] = tmp.g;
+      colors[i * 3 + 2] = tmp.b;
+    }
+    terrainGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    terrainGeo.computeVertexNormals();
+    const terrainMesh = new THREE.Mesh(
+      terrainGeo,
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 })
+    );
+    vistaGroup.add(terrainMesh);
+
+    // 2. Surface Roads Ribbons
+    const roadMat = new THREE.MeshStandardMaterial({ color: 0x3b404c, roughness: 0.85 });
+    for (const road of ROAD_PATHS) {
+      const pts3 = road.points.map((p) => new THREE.Vector3(p.x, groundHeightAt(p.x, p.z) + 0.14, p.z));
+      const curve = new THREE.CatmullRomCurve3(pts3, road.closed, 'catmullrom', 0.35);
+      const sampled = curve.getSpacedPoints(road.closed ? 72 : 36);
+      const verts: number[] = [];
+      const uvs: number[] = [];
+      const indices: number[] = [];
+      const halfW = road.width * 0.5;
+      for (let i = 0; i < sampled.length; i++) {
+        const cur = sampled[i];
+        const prev = sampled[Math.max(0, i - 1)];
+        const next = sampled[Math.min(sampled.length - 1, i + 1)];
+        const tx = next.x - prev.x;
+        const tz = next.z - prev.z;
+        const len = Math.hypot(tx, tz) || 1;
+        const nx = -tz / len;
+        const nz = tx / len;
+        const lx = cur.x + nx * halfW;
+        const lz = cur.z + nz * halfW;
+        const rx = cur.x - nx * halfW;
+        const rz = cur.z - nz * halfW;
+        verts.push(lx, groundHeightAt(lx, lz) + 0.15, lz);
+        verts.push(rx, groundHeightAt(rx, rz) + 0.15, rz);
+        uvs.push(0, i / 10, 1, i / 10);
+        if (i < sampled.length - 1) {
+          const b = i * 2;
+          indices.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+        }
+      }
+      const rGeo = new THREE.BufferGeometry();
+      rGeo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+      rGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      rGeo.setIndex(indices);
+      rGeo.computeVertexNormals();
+      vistaGroup.add(new THREE.Mesh(rGeo, roadMat));
     }
 
-    const southCount = remaining.length - remIdx;
-    if (southCount > 0) {
-      const stepX = Math.min(3.3, 34 / Math.max(1, southCount));
-      for (let i = 0; remIdx < remaining.length; i++, remIdx++) {
-        const art = remaining[remIdx];
-        const ax = -((southCount - 1) * stepX) / 2 + i * stepX;
-        const az = this.ROOM_HALF_Z + 0.72;
-        this.mountArtworkFrame(art, ax, 1.78, az, Math.PI, new THREE.Vector3(0, 0, -1), frameBorderMat, matBoardMat);
-        hungIds.add(art.id);
-      }
+    // 3. IIS Valdichiana School Cloister + Terracotta Roof directly below museum
+    const tuffMat = new THREE.MeshStandardMaterial({ color: RISO_HEX.tuff, roughness: 0.85 });
+    const roofMat = new THREE.MeshStandardMaterial({ color: RISO_HEX.terracotta, roughness: 0.78 });
+    const cloister = new THREE.Mesh(new THREE.BoxGeometry(32, 9.6, 32), tuffMat);
+    cloister.position.set(SCHOOL_POS.x, SCHOOL_HEIGHT + 4.8, SCHOOL_POS.z);
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(33, 1.5, 33), roofMat);
+    roof.position.set(SCHOOL_POS.x, SCHOOL_HEIGHT + 10.2, SCHOOL_POS.z);
+    const tower = new THREE.Mesh(new THREE.BoxGeometry(8, 12.6, 8), tuffMat);
+    tower.position.set(SCHOOL_POS.x + 12.2, SCHOOL_HEIGHT + 6.3, SCHOOL_POS.z + 11.5);
+    vistaGroup.add(cloister, roof, tower);
+
+    // 4. Eastern Pond & Luna Park Ferris Wheel Silhouette
+    const pond = new THREE.Mesh(
+      new THREE.CircleGeometry(POND_RADIUS * 1.05, 28),
+      new THREE.MeshStandardMaterial({ color: 0x3b8ea1, roughness: 0.3 })
+    );
+    pond.rotation.x = -Math.PI / 2;
+    pond.position.set(POND_CENTER.x, POND_WATER_LEVEL + 0.1, POND_CENTER.z);
+    vistaGroup.add(pond);
+
+    const ly = groundHeightAt(LUNA_PARK_POS.x, LUNA_PARK_POS.z);
+    this.vistaFerrisWheel = new THREE.Group();
+    this.vistaFerrisWheel.position.set(LUNA_PARK_POS.x + 16, ly + 14.0, LUNA_PARK_POS.z - 13);
+    const rim = new THREE.Mesh(
+      new THREE.TorusGeometry(9.5, 0.35, 8, 24),
+      new THREE.MeshStandardMaterial({ color: 0xd99b38, roughness: 0.4 })
+    );
+    rim.rotation.y = Math.PI / 2;
+    this.vistaFerrisWheel.add(rim);
+    vistaGroup.add(this.vistaFerrisWheel);
+
+    // Giant Piano Silhouette
+    const py = groundHeightAt(PIANO_ZONE_POS.x, PIANO_ZONE_POS.z);
+    const piano = new THREE.Mesh(
+      new THREE.BoxGeometry(28, 0.5, 9),
+      new THREE.MeshStandardMaterial({ color: 0xf7f5ef, roughness: 0.5 })
+    );
+    piano.position.set(PIANO_ZONE_POS.x, py + 0.25, PIANO_ZONE_POS.z);
+    vistaGroup.add(piano);
+
+    // 5. Soft Rounded Tuscan Cypress / Oak Trees around the Hills
+    const foliageMat = new THREE.MeshStandardMaterial({ color: 0x4b8744, roughness: 0.85 });
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x735238, roughness: 0.9 });
+    for (let i = 0; i < 42; i++) {
+      const a = (i / 42) * Math.PI * 2;
+      const r = 68 + (i % 5) * 24;
+      const tx = Math.cos(a) * r;
+      const tz = Math.sin(a) * r;
+      if (isPointInWater(tx, tz) || distanceToRoadNetwork(tx, tz).dist < 7) continue;
+      const ty = groundHeightAt(tx, tz);
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.42, 2.2, 6), trunkMat);
+      trunk.position.set(tx, ty + 1.1, tz);
+      const crown = new THREE.Mesh(new THREE.SphereGeometry(2.2 + (i % 3) * 0.5, 10, 8), foliageMat);
+      crown.position.set(tx, ty + 3.4, tz);
+      vistaGroup.add(trunk, crown);
     }
+
+    // 6. Animated Wind-Driven Ocean Water Shader Surrounding the Island
+    const oceanGeo = new THREE.PlaneGeometry(1100, 1100, 96, 96);
+    oceanGeo.rotateX(-Math.PI / 2);
+    this.oceanMaterial = new THREE.MeshStandardMaterial({
+      color: RALLY_HEX.water,
+      roughness: 0.48,
+      metalness: 0.08,
+    });
+    this.oceanMaterial.onBeforeCompile = (shader) => {
+      shader.uniforms.uWavePhase = this.oceanUniforms.uWavePhase;
+      shader.uniforms.uWaveAmp = this.oceanUniforms.uWaveAmp;
+      shader.uniforms.uFoamThreshold = this.oceanUniforms.uFoamThreshold;
+      shader.uniforms.uWindDirX = this.oceanUniforms.uWindDirX;
+      shader.uniforms.uWindDirZ = this.oceanUniforms.uWindDirZ;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           uniform float uWavePhase;
+           uniform float uWaveAmp;
+           uniform float uWindDirX;
+           uniform float uWindDirZ;
+           varying vec3 vVistaPos;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+           float wDot = position.x * uWindDirX + position.z * uWindDirZ;
+           float swell = sin(wDot * 0.11 - uWavePhase * 1.45) * 0.65
+                       + cos((position.x * uWindDirZ - position.z * uWindDirX) * 0.08 + uWavePhase * 0.95) * 0.35;
+           transformed.y += swell * uWaveAmp;
+           vVistaPos = transformed;`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           uniform float uWavePhase;
+           uniform float uWaveAmp;
+           uniform float uFoamThreshold;
+           uniform float uWindDirX;
+           uniform float uWindDirZ;
+           varying vec3 vVistaPos;`
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+           float wProj = vVistaPos.x * uWindDirX + vVistaPos.z * uWindDirZ;
+           float wCrest = 0.5 + 0.5 * sin(wProj * 0.16 - uWavePhase * 1.7 + sin(vVistaPos.z * 0.08) * 1.4);
+           float foam = smoothstep(uFoamThreshold, 1.0, wCrest) * clamp(uWaveAmp * 2.2, 0.08, 1.0);
+           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.95, 0.98, 1.0), foam * 0.65);`
+        );
+    };
+    const oceanMesh = new THREE.Mesh(oceanGeo, this.oceanMaterial);
+    oceanMesh.position.y = WATER_LEVEL;
+    vistaGroup.add(oceanMesh);
+
+    this.scene.add(vistaGroup);
   }
 
   private mountArtworkFrame(
@@ -650,7 +918,7 @@ export class MuseumInteriorEngine {
     matBoardMat: THREE.Material
   ): void {
     const ratio = art.ratio || 1.33;
-    let canvasW = THREE.MathUtils.clamp(1.22 * ratio, 0.75, 2.05);
+    let canvasW = THREE.MathUtils.clamp(1.22 * ratio, 0.78, 2.05);
     let canvasH = canvasW / ratio;
     if (canvasH > 1.65) {
       canvasH = 1.65;
@@ -684,7 +952,6 @@ export class MuseumInteriorEngine {
     canvasMesh.position.z = 0.045;
     artGroup.add(canvasMesh);
 
-    // Subtle white minimalist track light bar above each frame
     const lampBar = new THREE.Mesh(
       new THREE.BoxGeometry(Math.min(1.0, canvasW * 0.65), 0.045, 0.14),
       new THREE.MeshStandardMaterial({ color: 0xf4f4f0, roughness: 0.4 })
@@ -701,7 +968,6 @@ export class MuseumInteriorEngine {
       normal,
     });
 
-    // Load CORS-safe img3d texture (or same-origin featuredImageUrl) onto the 3D frame!
     const imageUrl = art.img3d || art.featuredImageUrl;
     if (imageUrl) {
       let allowed = Boolean(art.img3d);
@@ -743,6 +1009,9 @@ export class MuseumInteriorEngine {
     this.yaw = anchor.yaw;
     this.pitch = 0;
     this.syncCamera();
+    const near = this.findNearestArtwork();
+    this.lastNearId = near ? near.id : null;
+    this.callbacks.onNearArtwork(near);
   }
 
   public setModalOpen(open: boolean): void {
@@ -755,34 +1024,70 @@ export class MuseumInteriorEngine {
     this.joyThrottle = throttle;
   }
 
+  public applyWeather(weather: ChiusiWeather | null): void {
+    this.weather = weather;
+    const sea = classifySeaState(weather?.windSpeedKmh ?? 10);
+    const rad = THREE.MathUtils.degToRad(weather?.windDirectionDeg ?? 45);
+    this.oceanUniforms.uWaveAmp.value = sea.waveAmp;
+    this.oceanUniforms.uFoamThreshold.value = sea.foamThreshold;
+    this.oceanUniforms.uWindDirX.value = -Math.sin(rad);
+    this.oceanUniforms.uWindDirZ.value = -Math.cos(rad);
+    this.applyTimeMode(this.timeMode);
+  }
+
   public applyTimeMode(mode: TimeMode): void {
     this.timeMode = mode;
-    if (mode === 'day') {
-      this.scene.background = new THREE.Color(RALLY_HEX.skyDay);
-      (this.scene.fog as THREE.FogExp2).color.setHex(RALLY_HEX.skyDay);
+    const cond = this.weather?.condition ?? 'clear';
+    const fog = this.scene.fog as THREE.FogExp2;
+
+    if (mode === 'dawn') {
+      const skyColor = new THREE.Color(0xebd0c2);
+      if (cond === 'rain' || cond === 'storm') skyColor.lerp(new THREE.Color(0x9ca5b3), 0.6);
+      else if (cond === 'fog') skyColor.lerp(new THREE.Color(0xe5dfd9), 0.7);
+      this.scene.background = skyColor;
+      fog.color.copy(skyColor);
+      fog.density = cond === 'fog' ? 0.0085 : 0.0024;
+      this.hemiLight.color.setHex(0xfce0d4);
+      this.hemiLight.groundColor.setHex(0xdedcd6);
+      this.hemiLight.intensity = 1.02;
+      this.sunLight.color.setHex(0xffc68c);
+      this.sunLight.intensity = 1.05;
+      if (this.oceanMaterial) this.oceanMaterial.color.setHex(0x569eb8);
+    } else if (mode === 'day') {
+      const skyColor = new THREE.Color(RALLY_HEX.skyDay);
+      if (cond === 'rain' || cond === 'storm') skyColor.lerp(new THREE.Color(0x9cb1c4), 0.7);
+      else if (cond === 'fog') skyColor.lerp(new THREE.Color(0xdce5ea), 0.75);
+      this.scene.background = skyColor;
+      fog.color.copy(skyColor);
+      fog.density = cond === 'fog' ? 0.009 : cond === 'rain' || cond === 'storm' ? 0.0045 : 0.002;
       this.hemiLight.color.setHex(0xffffff);
       this.hemiLight.groundColor.setHex(0xeaeae6);
-      this.hemiLight.intensity = 1.15;
+      this.hemiLight.intensity = 1.18;
       this.sunLight.color.setHex(0xfffaf0);
-      this.sunLight.intensity = 1.15;
+      this.sunLight.intensity = cond === 'rain' || cond === 'storm' ? 0.85 : 1.15;
+      if (this.oceanMaterial) this.oceanMaterial.color.setHex(RALLY_HEX.water);
     } else if (mode === 'sunset') {
       this.scene.background = new THREE.Color(RALLY_HEX.skySunset);
-      (this.scene.fog as THREE.FogExp2).color.setHex(RALLY_HEX.skySunset);
+      fog.color.setHex(RALLY_HEX.skySunset);
+      fog.density = cond === 'fog' ? 0.009 : 0.0028;
       this.hemiLight.color.setHex(0xffdfc2);
-      this.hemiLight.intensity = 0.95;
+      this.hemiLight.intensity = 0.96;
       this.sunLight.color.setHex(0xff994d);
-      this.sunLight.intensity = 1.35;
+      this.sunLight.intensity = 1.32;
+      if (this.oceanMaterial) this.oceanMaterial.color.setHex(0x3b8ea1);
     } else {
       this.scene.background = new THREE.Color(0x101524);
-      (this.scene.fog as THREE.FogExp2).color.setHex(0x101524);
+      fog.color.setHex(0x101524);
+      fog.density = cond === 'fog' ? 0.009 : 0.0032;
       this.hemiLight.color.setHex(0x6e84bd);
-      this.hemiLight.intensity = 0.85;
+      this.hemiLight.intensity = 0.88;
       this.sunLight.color.setHex(0x88a8ff);
       this.sunLight.intensity = 0.45;
+      if (this.oceanMaterial) this.oceanMaterial.color.setHex(0x11253c);
     }
 
     if (this.bloomPass) {
-      this.bloomPass.enabled = mode !== 'day';
+      this.bloomPass.enabled = mode !== 'day' && mode !== 'dawn';
       this.bloomPass.threshold = 0.98;
       this.bloomPass.strength = mode === 'night' ? 0.2 : mode === 'sunset' ? 0.14 : 0;
     }
@@ -879,7 +1184,13 @@ export class MuseumInteriorEngine {
   }
 
   private stepMovement(dt: number): void {
-    if (this.modalOpen) return;
+    const sea = classifySeaState(this.weather?.windSpeedKmh ?? 10);
+    this.oceanUniforms.uWavePhase.value += dt * sea.waveSpeed;
+    if (this.vistaFerrisWheel) {
+      this.vistaFerrisWheel.rotation.x = this.elapsed * 0.25;
+    }
+
+    if (this.modalOpen || this.exitTriggered) return;
 
     let fwd = 0;
     let strafe = 0;
@@ -894,14 +1205,14 @@ export class MuseumInteriorEngine {
     }
 
     if (fwd !== 0 || strafe !== 0) {
-      const speed = 5.4 * dt;
+      const speed = 5.6 * dt;
       const sinY = Math.sin(this.yaw);
       const cosY = Math.cos(this.yaw);
       const moveX = (-sinY * fwd + cosY * strafe) * speed;
       const moveZ = (-cosY * fwd - sinY * strafe) * speed;
 
-      const nx = THREE.MathUtils.clamp(this.pos.x + moveX, -this.ROOM_HALF_X + 0.6, this.ROOM_HALF_X - 0.6);
-      const nz = THREE.MathUtils.clamp(this.pos.z + moveZ, -this.ROOM_HALF_Z + 0.6, this.ROOM_HALF_Z - 0.6);
+      const nx = THREE.MathUtils.clamp(this.pos.x + moveX, -this.ROOM_HALF_X + 0.55, this.ROOM_HALF_X - 0.55);
+      const nz = THREE.MathUtils.clamp(this.pos.z + moveZ, this.northBoundZ + 0.65, this.ATRIUM_MAX_Z + 0.4);
 
       let blockedX = false;
       let blockedZ = false;
@@ -911,6 +1222,13 @@ export class MuseumInteriorEngine {
       }
       if (!blockedX) this.pos.x = nx;
       if (!blockedZ) this.pos.z = nz;
+
+      // Walkable Atrium Exit Doorway -> returns player cleanly to Chiusi road outside IIS Valdichiana!
+      if (this.pos.z > this.ATRIUM_MAX_Z - 0.85 && Math.abs(this.pos.x) < 2.0) {
+        this.exitTriggered = true;
+        this.callbacks.onExitMuseum();
+        return;
+      }
     }
 
     this.syncCamera();
@@ -933,7 +1251,7 @@ export class MuseumInteriorEngine {
   }
 
   private renderFrame(): void {
-    if (!this.isSoftwareGl && this.timeMode !== 'day' && this.composer) {
+    if (!this.isSoftwareGl && this.timeMode !== 'day' && this.timeMode !== 'dawn' && this.composer) {
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);
@@ -966,6 +1284,7 @@ export class MuseumInteriorEngine {
       const now = performance.now();
       const dt = Math.min((now - this.lastTime) / 1000, 0.05);
       this.lastTime = now;
+      this.elapsed += dt;
 
       this.stepMovement(dt);
       this.renderFrame();

@@ -37,6 +37,8 @@ interface PaperBird {
 export interface WildlifeSystem {
   group: THREE.Group;
   update: (dt: number, elapsed: number) => void;
+  getCowPositions: () => { x: number; z: number }[];
+  getDuckPositions: () => { x: number; z: number }[];
 }
 
 function pickPondTarget(margin = 4.2): { x: number; z: number } {
@@ -62,13 +64,14 @@ export function buildWildlifeSystem(): WildlifeSystem {
   const ducks: SwimmingDuck[] = [];
   const birds: PaperBird[] = [];
 
-  // 1. 5 Low-Poly Chianine Cows with Clown Hats grazing on meadows
+  // 1. 6 Low-Poly Chianine Cows with Clown Hats grazing on meadows
   const cowZones: [number, number, number][] = [
-    [-36, 42, 11],
-    [34, 38, 12],
-    [-48, -14, 10],
-    [32, -10, 9],
-    [-16, 62, 10],
+    [-46, 48, 12],
+    [42, 46, 12],
+    [-64, -14, 11],
+    [36, -6, 10],
+    [-22, 86, 12],
+    [88, 34, 11],
   ];
 
   cowZones.forEach(([cx, cz, rad], idx) => {
@@ -170,11 +173,11 @@ export function buildWildlifeSystem(): WildlifeSystem {
 
       // Soft containment inside pond basin
       const distFromCenter = Math.hypot(d.x - POND_CENTER.x, d.z - POND_CENTER.z);
-      if (distFromCenter > 15.2) {
+      if (distFromCenter > 17.5) {
         const next = pickPondTarget(5);
         d.targetX = next.x;
         d.targetZ = next.z;
-        const pull = 15.2 / distFromCenter;
+        const pull = 17.5 / distFromCenter;
         d.x = POND_CENTER.x + (d.x - POND_CENTER.x) * pull;
         d.z = POND_CENTER.z + (d.z - POND_CENTER.z) * pull;
       }
@@ -201,7 +204,12 @@ export function buildWildlifeSystem(): WildlifeSystem {
     }
   };
 
-  return { group, update };
+  return {
+    group,
+    update,
+    getCowPositions: () => cows.map((c) => ({ x: c.group.position.x, z: c.group.position.z })),
+    getDuckPositions: () => ducks.map((d) => ({ x: d.x, z: d.z })),
+  };
 }
 
 function buildChianinaWithClownHat(idx: number): THREE.Group {

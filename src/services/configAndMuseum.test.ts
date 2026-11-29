@@ -19,7 +19,7 @@ test('parseMvccaConfig extracts default_theme, museum_ink_url, and museum_rally_
 
   const fallback = parseMvccaConfig({ default_theme: 'unknown' });
   assert.equal(fallback.defaultTheme, 'riso');
-  assert.equal(fallback.museumInkUrl, 'https://mvcca.altervista.org/museo-3/');
+  assert.equal(fallback.museumInkUrl, 'https://mvcca.altervista.org/museo/');
 });
 
 test('parseWpMuseumData extracts categories, featured images, autori-opera, tags, and acf', () => {

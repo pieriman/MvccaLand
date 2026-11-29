@@ -5,43 +5,96 @@ export interface Point2D {
 
 export type SurfaceType = 'water' | 'pond' | 'sand' | 'grass' | 'wheat' | 'road' | 'parking';
 
-export const ISLAND_SIZE = 360;
+export const ISLAND_SIZE = 460;
 export const WATER_LEVEL = 0.0;
-export const POND_CENTER: Point2D = { x: 78, z: -28 };
-export const POND_RADIUS = 20;
+export const POND_CENTER: Point2D = { x: 96, z: -32 };
+export const POND_RADIUS = 22;
 export const POND_WATER_LEVEL = -0.35;
 
 export const SCHOOL_POS: Point2D = { x: 0, z: -46 };
 export const SCHOOL_HEIGHT = 11.5;
 export const PARKING_POS: Point2D = { x: -30, z: -46 };
-export const LUNA_PARK_POS: Point2D = { x: 74, z: 72 };
-export const RISO_ZONE_POS: Point2D = { x: -78, z: 12 };
+export const LUNA_PARK_POS: Point2D = { x: 102, z: 98 };
+export const RISO_ZONE_POS: Point2D = { x: -116, z: 14 };
+export const PIANO_ZONE_POS: Point2D = { x: -58, z: 106 };
 
-export const ROUNDABOUTS: { x: number; z: number; radius: number }[] = [
-  { x: 0, z: 96, radius: 9.5 }, // South Gateway
-  { x: 94, z: 24, radius: 9.0 }, // East Luna Park junction
-  { x: -96, z: 14, radius: 9.0 }, // West Risograph junction
-  { x: 52, z: -38, radius: 8.5 }, // Via delle Fontanelle base
+export const TUNNEL_FLOOR_Y = 2.4;
+export const TUNNEL_CEILING_Y = 7.4;
+export const TUNNEL_HALF_W = 4.6;
+export const TUNNEL_NS = { x: 0, zMin: -82, zMax: -10 };
+export const TUNNEL_EW = { z: -46, xMin: -54, xMax: 44 };
+
+export const CRYSTAL_COORDS: [number, number, number][] = [
+  [1, 74, -14],
+  [2, -108, 92],
+  [3, 28, -82],
 ];
 
-// Control points for clean, non-overlapping road splines
+export const ROUNDABOUTS: { x: number; z: number; radius: number }[] = [
+  { x: 0, z: 142, radius: 10.5 }, // South Coastal Gateway
+  { x: 0, z: 10, radius: 9.0 }, // South Tunnel Plaza (Mid Ring)
+  { x: 138, z: 32, radius: 9.5 }, // East Coastal Luna Park Junction
+  { x: -146, z: 16, radius: 9.5 }, // West Coastal Junction
+  { x: -72, z: -46, radius: 8.5 }, // West Tunnel Portal Junction
+  { x: 60, z: -46, radius: 9.0 }, // East Tunnel Portal / Fontanelle Base
+  { x: 0, z: -102, radius: 8.5 }, // North Tunnel Portal Junction
+];
+
+export const TUNNEL_PATHS: { id: string; width: number; points: Point2D[] }[] = [
+  {
+    id: 'tunnel_ns',
+    width: 6.8,
+    points: [
+      { x: 0, z: -102 },
+      { x: 0, z: -46 },
+      { x: 0, z: 10 },
+    ],
+  },
+  {
+    id: 'tunnel_ew',
+    width: 6.8,
+    points: [
+      { x: -72, z: -46 },
+      { x: 0, z: -46 },
+      { x: 60, z: -46 },
+    ],
+  },
+];
+
+// Surface road network (outer coastal ring + inner valley ring + Via delle Fontanelle + Pond Blvd + Branches)
 export const ROAD_PATHS: { id: string; width: number; closed: boolean; points: Point2D[] }[] = [
   {
-    id: 'perimeter',
-    width: 7.4,
+    id: 'coastal_ring',
+    width: 7.6,
     closed: true,
     points: [
-      { x: 0, z: 96 },
-      { x: 52, z: 92 },
-      { x: 94, z: 68 },
-      { x: 94, z: 24 },
-      { x: 96, z: -55 },
-      { x: 52, z: -96 },
-      { x: -42, z: -98 },
-      { x: -94, z: -55 },
-      { x: -96, z: 14 },
-      { x: -86, z: 68 },
-      { x: -45, z: 94 },
+      { x: 0, z: 142 },
+      { x: 76, z: 134 },
+      { x: 138, z: 96 },
+      { x: 138, z: 32 },
+      { x: 144, z: -72 },
+      { x: 74, z: -136 },
+      { x: -58, z: -138 },
+      { x: -138, z: -78 },
+      { x: -146, z: 16 },
+      { x: -126, z: 98 },
+      { x: -64, z: 136 },
+    ],
+  },
+  {
+    id: 'valley_ring',
+    width: 6.6,
+    closed: true,
+    points: [
+      { x: 0, z: 10 },
+      { x: 56, z: 12 },
+      { x: 60, z: -46 },
+      { x: 46, z: -96 },
+      { x: 0, z: -102 },
+      { x: -58, z: -94 },
+      { x: -72, z: -46 },
+      { x: -72, z: 16 },
+      { x: -46, z: 42 },
     ],
   },
   {
@@ -49,32 +102,35 @@ export const ROAD_PATHS: { id: string; width: number; closed: boolean; points: P
     width: 6.4,
     closed: false,
     points: [
-      { x: 52, z: -38 },
-      { x: 42, z: -56 },
-      { x: 24, z: -76 },
-      { x: -6, z: -74 },
-      { x: -30, z: -64 },
+      { x: 60, z: -46 },
+      { x: 52, z: -68 },
+      { x: 26, z: -84 },
+      { x: -8, z: -76 },
+      { x: -30, z: -68 },
       { x: -30, z: -46 },
     ],
   },
   {
-    id: 'fontanelle_east_link',
-    width: 6.4,
+    id: 'pond_boulevard',
+    width: 6.2,
     closed: false,
     points: [
-      { x: 94, z: 24 },
-      { x: 64, z: 4 },
-      { x: 52, z: -38 },
+      { x: 60, z: -46 },
+      { x: 72, z: -10 },
+      { x: 112, z: -4 },
+      { x: 128, z: -34 },
+      { x: 110, z: -62 },
+      { x: 66, z: -60 },
     ],
   },
   {
     id: 'lunapark_branch',
-    width: 6.6,
+    width: 6.8,
     closed: false,
     points: [
-      { x: 94, z: 24 },
-      { x: 84, z: 48 },
-      { x: 74, z: 64 },
+      { x: 138, z: 32 },
+      { x: 122, z: 66 },
+      { x: 102, z: 92 },
     ],
   },
   {
@@ -82,9 +138,29 @@ export const ROAD_PATHS: { id: string; width: number; closed: boolean; points: P
     width: 6.6,
     closed: false,
     points: [
-      { x: -96, z: 14 },
-      { x: -84, z: 14 },
-      { x: -68, z: 14 },
+      { x: -146, z: 16 },
+      { x: -116, z: 14 },
+      { x: -72, z: 16 },
+    ],
+  },
+  {
+    id: 'south_spokes',
+    width: 6.8,
+    closed: false,
+    points: [
+      { x: 0, z: 142 },
+      { x: 0, z: 78 },
+      { x: 0, z: 10 },
+    ],
+  },
+  {
+    id: 'piano_branch',
+    width: 6.4,
+    closed: false,
+    points: [
+      { x: -64, z: 136 },
+      { x: -58, z: 106 },
+      { x: -46, z: 42 },
     ],
   },
 ];
@@ -99,13 +175,13 @@ function lerp(a: number, b: number, t: number): number {
 }
 
 /**
- * Computes irregular organic coastline radius at angle theta around center.
+ * Irregular organic coastline radius for the 460x460m island.
  */
 export function islandCoastRadius(angle: number): number {
   return (
-    144 +
-    15 * Math.cos(angle * 2 - 0.5) +
-    11 * Math.sin(angle * 3 + 0.8) +
+    184 +
+    16 * Math.cos(angle * 2 - 0.5) +
+    12 * Math.sin(angle * 3 + 0.8) +
     8 * Math.cos(angle * 5 + 1.4) +
     5 * Math.sin(angle * 7 - 0.3)
   );
@@ -190,38 +266,91 @@ export function distanceToRoadNetwork(x: number, z: number): { dist: number; wid
 }
 
 /**
- * Pure deterministic terrain height at (x, z).
+ * Returns [0..1] carve weight for the open portal apron cuts right outside the 4 tunnel mouths,
+ * so the hillside slopes cleanly down to TUNNEL_FLOOR_Y right in front of each tunnel entrance.
+ */
+function portalApproachMask(x: number, z: number): number {
+  let w = 0;
+  // South portal cut (around x=0, z in [-14, +6])
+  if (Math.abs(x) < 12 && z >= -14 && z <= 6) {
+    const lat = 1 - smoothstep(4.5, 11.5, Math.abs(x));
+    const lon = 1 - smoothstep(-2, 6, z);
+    w = Math.max(w, lat * (z < -6 ? 1 : lon));
+  }
+  // North portal cut (around x=0, z in [-100, -80])
+  if (Math.abs(x) < 12 && z >= -100 && z <= -80) {
+    const lat = 1 - smoothstep(4.5, 11.5, Math.abs(x));
+    const lon = smoothstep(-100, -90, z);
+    w = Math.max(w, lat * (z > -88 ? 1 : lon));
+  }
+  // East portal cut (around z=-46, x in [40, 58])
+  if (Math.abs(z - TUNNEL_EW.z) < 12 && x >= 40 && x <= 58) {
+    const lat = 1 - smoothstep(4.5, 11.5, Math.abs(z - TUNNEL_EW.z));
+    const lon = 1 - smoothstep(48, 58, x);
+    w = Math.max(w, lat * (x < 48 ? 1 : lon));
+  }
+  // West portal cut (around z=-46, x in [-70, -52])
+  if (Math.abs(z - TUNNEL_EW.z) < 12 && x >= -70 && x <= -52) {
+    const lat = 1 - smoothstep(4.5, 11.5, Math.abs(z - TUNNEL_EW.z));
+    const lon = smoothstep(-70, -60, x);
+    w = Math.max(w, lat * (x > -58 ? 1 : lon));
+  }
+  return w;
+}
+
+/**
+ * Computes [0..1] tunnel corridor floor mask (inside the hill underneath the School & Parking).
+ */
+export function tunnelCorridorMask(x: number, z: number): number {
+  let m = 0;
+  // North-South corridor (x = 0, z in [-86, -6])
+  if (Math.abs(x) < 6.8 && z >= -86 && z <= -6) {
+    const lat = 1 - smoothstep(4.8, 6.8, Math.abs(x));
+    m = Math.max(m, lat);
+  }
+  // East-West corridor (z = -46, x in [-58, +48])
+  if (Math.abs(z - TUNNEL_EW.z) < 6.8 && x >= -58 && x <= 48) {
+    const lat = 1 - smoothstep(4.8, 6.8, Math.abs(z - TUNNEL_EW.z));
+    m = Math.max(m, lat);
+  }
+  // Central subterranean intersection hall (16m x 16m at (0, -46))
+  if (Math.abs(x) < 10 && Math.abs(z - TUNNEL_EW.z) < 10) {
+    const hall = (1 - smoothstep(7.2, 10, Math.abs(x))) * (1 - smoothstep(7.2, 10, Math.abs(z - TUNNEL_EW.z)));
+    m = Math.max(m, hall);
+  }
+  return m;
+}
+
+/**
+ * Pure deterministic surface terrain height at (x, z).
  * Ensures school hill at 11.5m, flat parking lot, eastern pond depression,
- * flat Luna Park & Risograph plazas, and natural irregular coastline.
+ * flat plazas, smooth tunnel portal approaches, and natural irregular coastline.
  */
 export function groundHeightAt(x: number, z: number): number {
   const r = Math.hypot(x, z);
   const angle = Math.atan2(z, x);
   const coastR = islandCoastRadius(angle);
 
-  // Coastline drop-off into sea (-2.6m outside irregular coast, crosses 0m near coastR - 2.6)
-  const coastT = smoothstep(coastR - 10, coastR + 6, r);
-  const baseElevation = lerp(2.2, -2.6, coastT);
+  const coastT = smoothstep(coastR - 12, coastR + 7, r);
+  const baseElevation = lerp(2.3, -2.8, coastT);
 
-  // Gentle organic Tuscan rolling hills (never drops below base ground inside land)
   const rolling =
-    0.55 * Math.sin(x * 0.032 + 0.4) * Math.cos(z * 0.028 - 0.3) +
-    0.35 * Math.sin((x + z) * 0.05) +
+    0.58 * Math.sin(x * 0.026 + 0.4) * Math.cos(z * 0.024 - 0.3) +
+    0.35 * Math.sin((x + z) * 0.04) +
     0.45;
 
   // School Hill (11.5m plateau at (0, -46) + parking at (-30, -46))
-  const dSchool = Math.hypot((x - SCHOOL_POS.x) * 0.95, (z - SCHOOL_POS.z) * 1.05);
-  const dParking = Math.hypot((x - PARKING_POS.x) * 1.15, (z - PARKING_POS.z) * 1.05);
-  const schoolPlateFactor = 1 - smoothstep(22, 62, dSchool);
-  const parkingPlateFactor = 1 - smoothstep(14, 38, dParking);
+  const dSchool = Math.hypot((x - SCHOOL_POS.x) * 0.92, (z - SCHOOL_POS.z) * 1.05);
+  const dParking = Math.hypot((x - PARKING_POS.x) * 1.12, (z - PARKING_POS.z) * 1.05);
+  const schoolPlateFactor = 1 - smoothstep(22, 58, dSchool);
+  const parkingPlateFactor = 1 - smoothstep(14, 34, dParking);
   const hillMask = Math.max(schoolPlateFactor, parkingPlateFactor);
 
-  // Combine base + hill
   let h = baseElevation + rolling * (1 - coastT) * (1 - hillMask * 0.9);
   h = lerp(h, SCHOOL_HEIGHT, hillMask);
 
-  // Via delle Fontanelle smooth climb ramp so the road winds cleanly up to 11.5m
-  const fontanelle = SAMPLED_ROADS[1].samples;
+  // Via delle Fontanelle smooth climb ramp up to 11.5m
+  const fontanelle = SAMPLED_ROADS[2].samples;
   let minFontDist = Infinity;
   let fontProgress = 0;
   for (let i = 0; i < fontanelle.length; i++) {
@@ -233,46 +362,82 @@ export function groundHeightAt(x: number, z: number): number {
   }
   if (minFontDist < 12) {
     const roadBlend = 1 - smoothstep(3.5, 12, minFontDist);
-    const targetRoadH = lerp(2.4, SCHOOL_HEIGHT, smoothstep(0.05, 0.88, fontProgress));
+    const targetRoadH = lerp(TUNNEL_FLOOR_Y, SCHOOL_HEIGHT, smoothstep(0.05, 0.88, fontProgress));
     h = lerp(h, targetRoadH, roadBlend * 0.92);
+  }
+
+  // Open portal approach cuts right outside the 4 tunnel mouths
+  const portalCut = portalApproachMask(x, z);
+  if (portalCut > 0) {
+    h = lerp(h, TUNNEL_FLOOR_Y, portalCut);
   }
 
   // Flatten Luna Park (South-East)
   const dLuna = Math.hypot(x - LUNA_PARK_POS.x, z - LUNA_PARK_POS.z);
-  if (dLuna < 36) {
-    const w = 1 - smoothstep(22, 36, dLuna);
-    h = lerp(h, 2.2, w);
+  if (dLuna < 38) {
+    const w = 1 - smoothstep(24, 38, dLuna);
+    h = lerp(h, 2.3, w);
   }
 
-  // Flatten Risograph Zone (West)
+  // Flatten Risograph / Studio Zone (West)
   const dRiso = Math.hypot(x - RISO_ZONE_POS.x, z - RISO_ZONE_POS.z);
-  if (dRiso < 32) {
-    const w = 1 - smoothstep(18, 32, dRiso);
-    h = lerp(h, 3.0, w);
+  if (dRiso < 34) {
+    const w = 1 - smoothstep(20, 34, dRiso);
+    h = lerp(h, 2.8, w);
   }
 
-  // Flatten Roundabout pads so discs sit flush with zero clipping
+  // Flatten Piano / Omnichord Zone (South-West)
+  const dPiano = Math.hypot(x - PIANO_ZONE_POS.x, z - PIANO_ZONE_POS.z);
+  if (dPiano < 24) {
+    const w = 1 - smoothstep(14, 24, dPiano);
+    h = lerp(h, 2.35, w);
+  }
+
+  // Flatten Roundabout pads
   for (const rb of ROUNDABOUTS) {
     const dRb = Math.hypot(x - rb.x, z - rb.z);
     if (dRb < rb.radius + 7) {
       const w = 1 - smoothstep(rb.radius, rb.radius + 7, dRb);
-      h = lerp(h, 2.15, w);
+      h = lerp(h, TUNNEL_FLOOR_Y, w);
     }
   }
 
   // Strictly guarantee dry land inside coastline (outside the pond) never dips below 0
   const dPond = Math.hypot(x - POND_CENTER.x, z - POND_CENTER.z);
-  if (r < coastR - 3.5 && dPond >= POND_RADIUS) {
+  if (r < coastR - 4 && dPond >= POND_RADIUS) {
     h = Math.max(h, 0.35);
   }
 
-  // Eastern Pond basin (only below-zero pocket inside the island)
+  // Eastern Pond basin
   if (dPond < POND_RADIUS + 6) {
-    const pondDepth = (1 - smoothstep(POND_RADIUS - 7, POND_RADIUS + 5, dPond)) * 4.4;
+    const pondDepth = (1 - smoothstep(POND_RADIUS - 7, POND_RADIUS + 5, dPond)) * 4.5;
     h -= pondDepth;
   }
 
   return h;
+}
+
+/**
+ * Heightfield / lower terrain floor height that carves out the subterranean tunnel corridors
+ * at TUNNEL_FLOOR_Y = 2.4m so cars can drive seamlessly underneath the School Hill & Parking Lot.
+ * (The hill roof above is capped separately by solid overpass meshes and static physics slabs.)
+ */
+export function tunnelFloorHeightAt(x: number, z: number): number {
+  const surfH = groundHeightAt(x, z);
+  const tMask = tunnelCorridorMask(x, z);
+  if (tMask <= 0) return surfH;
+  return lerp(surfH, TUNNEL_FLOOR_Y, tMask);
+}
+
+/**
+ * Checks whether a 3D position (x, y, z) is physically inside one of the two intersecting tunnels.
+ */
+export function isPointInTunnel(x: number, y: number, z: number): boolean {
+  if (y > TUNNEL_CEILING_Y + 0.4) return false;
+  const inNS = Math.abs(x) < TUNNEL_HALF_W + 0.6 && z >= TUNNEL_NS.zMin && z <= TUNNEL_NS.zMax;
+  const inEW =
+    Math.abs(z - TUNNEL_EW.z) < TUNNEL_HALF_W + 0.6 && x >= TUNNEL_EW.xMin && x <= TUNNEL_EW.xMax;
+  return inNS || inEW;
 }
 
 export function isPointInPond(x: number, z: number): boolean {
@@ -301,31 +466,29 @@ export function getSurfaceType(x: number, z: number): SurfaceType {
   if (h < 0.95) return 'sand';
 
   // Wheat fields (South-West & North-East)
-  const inSWWheat = x < -25 && x > -88 && z > 35 && z < 88 && h > 1.0;
-  const inNEWheat = x > 28 && x < 85 && z < -48 && z > -92 && h > 1.0;
+  const inSWWheat = x < -35 && x > -128 && z > 42 && z < 118 && h > 1.0;
+  const inNEWheat = x > 42 && x < 126 && z < -68 && z > -128 && h > 1.0;
   if (inSWWheat || inNEWheat) return 'wheat';
 
   return 'grass';
 }
 
-/**
- * Finds nearest dry shore / road point for Helicopter rescue.
- */
 export function getNearestSafeShore(x: number, z: number): { x: number; y: number; z: number } {
   if (isPointInPond(x, z)) {
     const angle = Math.atan2(z - POND_CENTER.z, x - POND_CENTER.x);
-    const sx = POND_CENTER.x + Math.cos(angle) * (POND_RADIUS + 6);
-    const sz = POND_CENTER.z + Math.sin(angle) * (POND_RADIUS + 6);
+    const sx = POND_CENTER.x + Math.cos(angle) * (POND_RADIUS + 7);
+    const sz = POND_CENTER.z + Math.sin(angle) * (POND_RADIUS + 7);
     return { x: sx, y: groundHeightAt(sx, sz) + 1.5, z: sz };
   }
   const angle = Math.atan2(z, x);
   const coastR = islandCoastRadius(angle);
-  const safeR = Math.min(Math.hypot(x, z), coastR - 22);
+  const safeR = Math.min(Math.hypot(x, z), coastR - 26);
   const sx = Math.cos(angle) * Math.max(0, safeR);
   const sz = Math.sin(angle) * Math.max(0, safeR);
   return { x: sx, y: groundHeightAt(sx, sz) + 1.5, z: sz };
 }
 
-export function isNearSchoolParking(x: number, z: number): boolean {
-  return Math.hypot(x - PARKING_POS.x, z - PARKING_POS.z) < 18 || Math.hypot(x - -12, z - -26) < 15;
+export function isNearSchoolParking(x: number, z: number, y = SCHOOL_HEIGHT): boolean {
+  if (y < SCHOOL_HEIGHT - 3.2) return false; // underground tunnel traffic is not on top of parking!
+  return Math.hypot(x - PARKING_POS.x, z - PARKING_POS.z) < 18 || Math.hypot(x + 12, z + 26) < 15;
 }
