@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   groundHeightAt,
+  islandCoastRadius,
   isPointInPond,
   isPointInWater,
   getSurfaceType,
@@ -11,6 +12,7 @@ import {
   SCHOOL_HEIGHT,
   PARKING_POS,
   POND_CENTER,
+  POND_RADIUS,
 } from './terrainMath';
 
 test('school plateau sits accurately at 11.5m', () => {
@@ -40,4 +42,19 @@ test('far ocean is water and rescue shore returns dry point', () => {
 test('south spawn roundabout is on road surface and dry', () => {
   assert.equal(isPointInWater(0, 96), false);
   assert.equal(getSurfaceType(0, 96), 'road');
+});
+
+test('inland hills and terrain waves never drop below zero outside the pond and coastline', () => {
+  for (let x = -150; x <= 150; x += 6) {
+    for (let z = -150; z <= 150; z += 6) {
+      const r = Math.hypot(x, z);
+      const coastR = islandCoastRadius(Math.atan2(z, x));
+      const dPond = Math.hypot(x - POND_CENTER.x, z - POND_CENTER.z);
+      if (r < coastR - 4 && dPond > POND_RADIUS + 2) {
+        const h = groundHeightAt(x, z);
+        assert.ok(h > 0, `Inland point (${x}, ${z}) dipped below zero: ${h}`);
+        assert.equal(isPointInWater(x, z), false);
+      }
+    }
+  }
 });

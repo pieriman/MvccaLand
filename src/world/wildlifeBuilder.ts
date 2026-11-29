@@ -13,9 +13,13 @@ interface WalkingCow {
 
 interface SwimmingDuck {
   group: THREE.Group;
-  angle: number;
-  radius: number;
+  x: number;
+  z: number;
+  yaw: number;
+  targetX: number;
+  targetZ: number;
   speed: number;
+  turnRate: number;
   wobblePhase: number;
 }
 
@@ -33,6 +37,23 @@ interface PaperBird {
 export interface WildlifeSystem {
   group: THREE.Group;
   update: (dt: number, elapsed: number) => void;
+}
+
+function pickPondTarget(margin = 4.2): { x: number; z: number } {
+  const maxR = 14.5 - margin * 0.25;
+  const r = Math.sqrt(Math.random()) * maxR;
+  const a = Math.random() * Math.PI * 2;
+  return {
+    x: POND_CENTER.x + Math.cos(a) * r,
+    z: POND_CENTER.z + Math.sin(a) * r,
+  };
+}
+
+function normalizeAngle(rad: number): number {
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
 }
 
 export function buildWildlifeSystem(): WildlifeSystem {
@@ -65,22 +86,27 @@ export function buildWildlifeSystem(): WildlifeSystem {
     });
   });
 
-  // 2. 4 Ducks swimming forward along natural wandering paths in the East Pond
+  // 2. 4 Ducks swimming forward along fluid random wandering paths in the East Pond
   for (let i = 0; i < 4; i++) {
     const duck = buildPaperDuck();
-    const angle = (i / 4) * Math.PI * 2;
-    const radius = 5.5 + i * 2.4;
-    duck.position.set(
-      POND_CENTER.x + Math.cos(angle) * radius,
-      POND_WATER_LEVEL + 0.08,
-      POND_CENTER.z + Math.sin(angle) * radius
-    );
+    const angle = (i / 4) * Math.PI * 2 + 0.3;
+    const radius = 4.5 + i * 2.1;
+    const startX = POND_CENTER.x + Math.cos(angle) * radius;
+    const startZ = POND_CENTER.z + Math.sin(angle) * radius;
+    const firstTarget = pickPondTarget();
+    const initialYaw = Math.atan2(firstTarget.x - startX, firstTarget.z - startZ);
+    duck.position.set(startX, POND_WATER_LEVEL + 0.06, startZ);
+    duck.rotation.y = initialYaw;
     group.add(duck);
     ducks.push({
       group: duck,
-      angle,
-      radius,
-      speed: 0.35 + i * 0.06,
+      x: startX,
+      z: startZ,
+      yaw: initialYaw,
+      targetX: firstTarget.x,
+      targetZ: firstTarget.z,
+      speed: 1.55 + i * 0.22,
+      turnRate: 1.45 + i * 0.15,
       wobblePhase: i * 1.4,
     });
   }
@@ -122,18 +148,41 @@ export function buildWildlifeSystem(): WildlifeSystem {
       c.group.lookAt(tx, ny, tz);
     }
 
-    // Ducks swim forward along undulating pond trajectories
+    // Ducks swim forward smoothly toward fluid randomized pond waypoints
     for (const d of ducks) {
-      d.angle += d.speed * dt;
-      const rMod = d.radius + Math.sin(elapsed * 0.7 + d.wobblePhase) * 2.2;
-      const nx = POND_CENTER.x + Math.cos(d.angle) * rMod;
-      const nz = POND_CENTER.z + Math.sin(d.angle) * rMod;
-      const aheadAngle = d.angle + 0.08;
-      const rAhead = d.radius + Math.sin((elapsed + 0.15) * 0.7 + d.wobblePhase) * 2.2;
-      const tx = POND_CENTER.x + Math.cos(aheadAngle) * rAhead;
-      const tz = POND_CENTER.z + Math.sin(aheadAngle) * rAhead;
-      d.group.position.set(nx, POND_WATER_LEVEL + 0.05 + Math.sin(elapsed * 3 + d.wobblePhase) * 0.03, nz);
-      d.group.lookAt(tx, POND_WATER_LEVEL + 0.05, tz);
+      const dx = d.targetX - d.x;
+      const dz = d.targetZ - d.z;
+      if (Math.hypot(dx, dz) < 2.2) {
+        const next = pickPondTarget();
+        d.targetX = next.x;
+        d.targetZ = next.z;
+      }
+
+      const desiredYaw = Math.atan2(d.targetX - d.x, d.targetZ - d.z);
+      const diff = normalizeAngle(desiredYaw - d.yaw);
+      const maxStep = d.turnRate * dt;
+      d.yaw = normalizeAngle(d.yaw + Math.max(-maxStep, Math.min(maxStep, diff)));
+
+      // Subtle natural glide speed modulation + forward displacement along beak (+Z)
+      const curSpeed = d.speed * (0.85 + 0.15 * Math.sin(elapsed * 1.8 + d.wobblePhase));
+      d.x += Math.sin(d.yaw) * curSpeed * dt;
+      d.z += Math.cos(d.yaw) * curSpeed * dt;
+
+      // Soft containment inside pond basin
+      const distFromCenter = Math.hypot(d.x - POND_CENTER.x, d.z - POND_CENTER.z);
+      if (distFromCenter > 15.2) {
+        const next = pickPondTarget(5);
+        d.targetX = next.x;
+        d.targetZ = next.z;
+        const pull = 15.2 / distFromCenter;
+        d.x = POND_CENTER.x + (d.x - POND_CENTER.x) * pull;
+        d.z = POND_CENTER.z + (d.z - POND_CENTER.z) * pull;
+      }
+
+      const bob = Math.sin(elapsed * 3.4 + d.wobblePhase) * 0.03;
+      const pitch = Math.sin(elapsed * 2.8 + d.wobblePhase) * 0.05;
+      d.group.position.set(d.x, POND_WATER_LEVEL + 0.05 + bob, d.z);
+      d.group.rotation.set(pitch, d.yaw, Math.sin(elapsed * 2.2 + d.wobblePhase) * 0.04);
     }
 
     // Paper birds circle & flap wings over the school

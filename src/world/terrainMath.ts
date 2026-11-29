@@ -199,14 +199,15 @@ export function groundHeightAt(x: number, z: number): number {
   const angle = Math.atan2(z, x);
   const coastR = islandCoastRadius(angle);
 
-  // Coastline drop-off into sea (-2.5m outside coast)
-  const coastT = smoothstep(coastR - 18, coastR + 6, r);
-  const baseElevation = lerp(2.1, -2.8, coastT);
+  // Coastline drop-off into sea (-2.6m outside irregular coast, crosses 0m near coastR - 2.6)
+  const coastT = smoothstep(coastR - 10, coastR + 6, r);
+  const baseElevation = lerp(2.2, -2.6, coastT);
 
-  // Gentle organic Tuscan rolling hills
+  // Gentle organic Tuscan rolling hills (never drops below base ground inside land)
   const rolling =
     0.55 * Math.sin(x * 0.032 + 0.4) * Math.cos(z * 0.028 - 0.3) +
-    0.35 * Math.sin((x + z) * 0.05);
+    0.35 * Math.sin((x + z) * 0.05) +
+    0.45;
 
   // School Hill (11.5m plateau at (0, -46) + parking at (-30, -46))
   const dSchool = Math.hypot((x - SCHOOL_POS.x) * 0.95, (z - SCHOOL_POS.z) * 1.05);
@@ -220,7 +221,6 @@ export function groundHeightAt(x: number, z: number): number {
   h = lerp(h, SCHOOL_HEIGHT, hillMask);
 
   // Via delle Fontanelle smooth climb ramp so the road winds cleanly up to 11.5m
-  // Sample along fontanelle spline from z=-38 (base) to z=-46 (parking)
   const fontanelle = SAMPLED_ROADS[1].samples;
   let minFontDist = Infinity;
   let fontProgress = 0;
@@ -260,10 +260,15 @@ export function groundHeightAt(x: number, z: number): number {
     }
   }
 
-  // Eastern Pond basin
+  // Strictly guarantee dry land inside coastline (outside the pond) never dips below 0
   const dPond = Math.hypot(x - POND_CENTER.x, z - POND_CENTER.z);
-  if (dPond < POND_RADIUS + 8) {
-    const pondDepth = (1 - smoothstep(POND_RADIUS - 7, POND_RADIUS + 6, dPond)) * 4.2;
+  if (r < coastR - 3.5 && dPond >= POND_RADIUS) {
+    h = Math.max(h, 0.35);
+  }
+
+  // Eastern Pond basin (only below-zero pocket inside the island)
+  if (dPond < POND_RADIUS + 6) {
+    const pondDepth = (1 - smoothstep(POND_RADIUS - 7, POND_RADIUS + 5, dPond)) * 4.4;
     h -= pondDepth;
   }
 

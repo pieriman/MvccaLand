@@ -1,11 +1,16 @@
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   CrystalState,
   GameId,
   GarageConfig,
   MvccaConfig,
+  ThemeStyle,
   TimeMode,
   WorldHudSnapshot,
 } from '../types/config';
@@ -19,7 +24,7 @@ import {
   SCHOOL_HEIGHT,
   WATER_LEVEL,
 } from './terrainMath';
-import { RISO_HEX } from './materials';
+import { RALLY_HEX, RISO_HEX, setInkEdgesVisible } from './materials';
 import { buildTerrainAndNature, TerrainBuildResult } from './terrainBuilder';
 import { buildSchoolComplex, SchoolBuildResult } from './schoolBuilder';
 import { buildLandmarksAndProps, LandmarksBuildResult } from './landmarksBuilder';
@@ -43,6 +48,8 @@ export class MvccaWorldEngine {
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
   private world: CANNON.World;
 
   private hemiLight: THREE.HemisphereLight;
@@ -60,11 +67,18 @@ export class MvccaWorldEngine {
   private vehicle!: CANNON.RaycastVehicle;
   private wheelBodies: CANNON.Body[] = [];
 
-  // Ink Trail Ring Buffer
+  // Ink Trail Ring Buffer (RISO mode)
   private trailMesh!: THREE.InstancedMesh;
   private trailIndex = 0;
   private readonly TRAIL_CAP = 220;
   private lastTrailPos = new THREE.Vector3();
+
+  // Drift Dust Puff Pool (RALLY mode)
+  private dustMesh!: THREE.InstancedMesh;
+  private dustState: { x: number; y: number; z: number; vx: number; vy: number; vz: number; life: number; maxLife: number }[] = [];
+  private dustCursor = 0;
+  private dustCooldown = 0;
+  private lastSteerInput = 0;
 
   // Splash & Thrown Ball Pool
   private splashParticles!: THREE.InstancedMesh;
@@ -90,6 +104,7 @@ export class MvccaWorldEngine {
   // State Flags
   private mode: 'title' | 'playing' | 'modal' = 'title';
   private timeMode: TimeMode = 'day';
+  private themeStyle: ThemeStyle = 'riso';
   private garage: GarageConfig;
   private collectedCrystals = new Set<number>();
 
@@ -103,6 +118,7 @@ export class MvccaWorldEngine {
   // Loop & Scratch Math
   private frameId = 0;
   private disposed = false;
+  private paused = false;
   private lastTime = performance.now();
   private elapsed = 0;
   private hudEmitAccum = 0;
@@ -117,6 +133,7 @@ export class MvccaWorldEngine {
     config: MvccaConfig,
     initialGarage: GarageConfig,
     initialTimeMode: TimeMode,
+    initialThemeStyle: ThemeStyle,
     initialCrystals: CrystalState,
     callbacks: EngineCallbacks
   ) {
@@ -124,6 +141,7 @@ export class MvccaWorldEngine {
     this.config = config;
     this.garage = initialGarage;
     this.timeMode = initialTimeMode;
+    this.themeStyle = initialThemeStyle;
     this.callbacks = callbacks;
     initialCrystals.collectedIds.forEach((id) => this.collectedCrystals.add(id));
 
@@ -144,7 +162,7 @@ export class MvccaWorldEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
@@ -210,6 +228,7 @@ export class MvccaWorldEngine {
     this.landmarks.staticColliders.forEach((b) => this.world.addBody(b));
     this.landmarks.bowlingPins.forEach((p) => this.world.addBody(p.body));
     this.landmarks.cans.forEach((c) => this.world.addBody(c.body));
+    this.landmarks.rallyPhysicsProps.forEach((rp) => this.world.addBody(rp.body));
     this.world.addBody(this.landmarks.giantBall.body);
 
     // Hide already-collected crystals
@@ -226,9 +245,20 @@ export class MvccaWorldEngine {
     this.initVehiclePhysics();
     this.rebuildVehicleVisual();
     this.initInkTrails();
+    this.initDustPool();
     this.initSplashPool();
 
-    this.applyTimeMode(this.timeMode);
+    if (!this.isSoftwareGl) {
+      const w = container.clientWidth || window.innerWidth;
+      const h = container.clientHeight || window.innerHeight;
+      this.composer = new EffectComposer(this.renderer);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.22, 0.35, 0.98);
+      this.composer.addPass(this.bloomPass);
+      this.composer.addPass(new OutputPass());
+    }
+
+    this.applyThemeStyle(this.themeStyle);
     this.bindEvents();
 
     // Set initial camera to Title Flyover framing IIS Valdichiana & render immediately
@@ -240,7 +270,7 @@ export class MvccaWorldEngine {
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
-    this.renderer.render(this.scene, this.camera);
+    this.renderCurrentFrame();
 
     this.startLoop();
   }
@@ -375,12 +405,51 @@ export class MvccaWorldEngine {
     }
   }
 
+  private initDustPool(): void {
+    const geo = new THREE.SphereGeometry(0.32, 8, 8);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xefe3cb,
+      transparent: true,
+      opacity: 0.65,
+      depthWrite: false,
+    });
+    const CAP = 48;
+    this.dustMesh = new THREE.InstancedMesh(geo, mat, CAP);
+    this.dustMesh.frustumCulled = false;
+    for (let i = 0; i < CAP; i++) {
+      this.dustState.push({ x: 0, y: -50, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.65 });
+      this._dummy.position.set(0, -50, 0);
+      this._dummy.scale.setScalar(0.001);
+      this._dummy.updateMatrix();
+      this.dustMesh.setMatrixAt(i, this._dummy.matrix);
+    }
+    this.dustMesh.visible = this.themeStyle === 'rally';
+    this.scene.add(this.dustMesh);
+  }
+
+  private spawnDustPuff(x: number, y: number, z: number): void {
+    const p = this.dustState[this.dustCursor];
+    this.dustCursor = (this.dustCursor + 1) % this.dustState.length;
+    p.x = x + (Math.random() - 0.5) * 0.35;
+    p.y = y + 0.18;
+    p.z = z + (Math.random() - 0.5) * 0.35;
+    p.vx = (Math.random() - 0.5) * 1.4;
+    p.vy = 0.8 + Math.random() * 1.1;
+    p.vz = (Math.random() - 0.5) * 1.4;
+    p.maxLife = 0.55 + Math.random() * 0.25;
+    p.life = p.maxLife;
+  }
+
   public rebuildVehicleVisual(): void {
     if (this.vehicleVisual) {
       this.scene.remove(this.vehicleVisual.root);
       this.vehicleVisual.wheelMeshes.forEach((w) => this.scene.remove(w));
     }
     this.vehicleVisual = buildVehicleVisual(this.garage.vehicle, this.garage.color, this.garage.hat);
+    setInkEdgesVisible(this.vehicleVisual.root, this.themeStyle === 'riso');
+    this.vehicleVisual.wheelMeshes.forEach((w) =>
+      setInkEdgesVisible(w, this.themeStyle === 'riso')
+    );
     this.scene.add(this.vehicleVisual.root);
     this.vehicleVisual.wheelMeshes.forEach((w) => this.scene.add(w));
     this.updateHeadlightsForTime();
@@ -389,6 +458,13 @@ export class MvccaWorldEngine {
   public setGarageConfig(next: GarageConfig): void {
     this.garage = next;
     this.rebuildVehicleVisual();
+  }
+
+  public setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (!paused) {
+      this.lastTime = performance.now();
+    }
   }
 
   public setMode(next: 'title' | 'playing' | 'modal'): void {
@@ -436,56 +512,104 @@ export class MvccaWorldEngine {
     this.gyroSteer = steer;
   }
 
+  public applyThemeStyle(theme: ThemeStyle): void {
+    this.themeStyle = theme;
+    const isRiso = theme === 'riso';
+
+    setInkEdgesVisible(this.scene, isRiso);
+    this.terrain.applyTheme(theme);
+    this.school.applyTheme(theme);
+    this.landmarks.applyTheme(theme);
+    this.helicopter.applyTheme(theme);
+
+    for (const rp of this.landmarks.rallyPhysicsProps) {
+      rp.body.collisionResponse = !isRiso;
+      if (isRiso) {
+        rp.body.sleep();
+      } else {
+        rp.body.wakeUp();
+      }
+    }
+
+    if (this.trailMesh) this.trailMesh.visible = isRiso;
+    if (this.dustMesh) this.dustMesh.visible = !isRiso;
+
+    if (!this.isSoftwareGl) {
+      this.renderer.shadowMap.enabled = true;
+      this.sunLight.castShadow = true;
+    }
+
+    this.applyTimeMode(this.timeMode);
+  }
+
   public applyTimeMode(mode: TimeMode): void {
     this.timeMode = mode;
+    const isRiso = this.themeStyle === 'riso';
+
     if (mode === 'day') {
-      this.scene.background = new THREE.Color(0xeaf4fa);
-      (this.scene.fog as THREE.FogExp2).color.setHex(0xeaf4fa);
-      (this.scene.fog as THREE.FogExp2).density = 0.0024;
-      this.hemiLight.color.setHex(0xdaf0ff);
-      this.hemiLight.groundColor.setHex(0xe8d9b5);
-      this.hemiLight.intensity = 0.9;
-      this.sunLight.color.setHex(0xfff6e5);
-      this.sunLight.intensity = 1.35;
+      const skyHex = isRiso ? RISO_HEX.paper : RALLY_HEX.skyDay;
+      this.scene.background = new THREE.Color(skyHex);
+      (this.scene.fog as THREE.FogExp2).color.setHex(skyHex);
+      (this.scene.fog as THREE.FogExp2).density = isRiso ? 0.0014 : 0.0022;
+      this.hemiLight.color.setHex(isRiso ? 0xffffff : 0xdaf0ff);
+      this.hemiLight.groundColor.setHex(isRiso ? RISO_HEX.paper : 0xd9c79b);
+      this.hemiLight.intensity = isRiso ? 1.12 : 0.78;
+      this.sunLight.color.setHex(isRiso ? 0xffffff : 0xfff3d8);
+      this.sunLight.intensity = isRiso ? 0.98 : 1.32;
       this.sunLight.position.set(80, 110, 65);
-      this.terrain.oceanMaterial.color.setHex(RISO_HEX.sea);
+      this.terrain.oceanMaterial.color.setHex(isRiso ? RISO_HEX.paper : RALLY_HEX.water);
       this.starField.visible = false;
     } else if (mode === 'sunset') {
-      this.scene.background = new THREE.Color(0xf4b68c);
-      (this.scene.fog as THREE.FogExp2).color.setHex(0xf4b68c);
-      (this.scene.fog as THREE.FogExp2).density = 0.003;
-      this.hemiLight.color.setHex(0xffc99e);
-      this.hemiLight.groundColor.setHex(0x885c48);
-      this.hemiLight.intensity = 0.75;
-      this.sunLight.color.setHex(0xff924c);
-      this.sunLight.intensity = 1.45;
-      this.sunLight.position.set(-120, 42, -55);
-      this.terrain.oceanMaterial.color.setHex(0x46799b);
+      const skyHex = isRiso ? 0xfbe5d6 : RALLY_HEX.skySunset;
+      this.scene.background = new THREE.Color(skyHex);
+      (this.scene.fog as THREE.FogExp2).color.setHex(skyHex);
+      (this.scene.fog as THREE.FogExp2).density = isRiso ? 0.0019 : 0.0029;
+      this.hemiLight.color.setHex(0xffcca4);
+      this.hemiLight.groundColor.setHex(isRiso ? 0xe5b89e : 0x8a5b46);
+      this.hemiLight.intensity = isRiso ? 0.9 : 0.7;
+      this.sunLight.color.setHex(0xff8e42);
+      this.sunLight.intensity = 1.4;
+      this.sunLight.position.set(-120, 40, -55);
+      this.terrain.oceanMaterial.color.setHex(isRiso ? 0xf7e8dc : 0x3b8ea1);
       this.starField.visible = false;
     } else {
       // Night Mode
       this.scene.background = new THREE.Color(0x0d101c);
       (this.scene.fog as THREE.FogExp2).color.setHex(0x0d101c);
-      (this.scene.fog as THREE.FogExp2).density = 0.0042;
+      (this.scene.fog as THREE.FogExp2).density = 0.004;
       this.hemiLight.color.setHex(0x2d3c66);
       this.hemiLight.groundColor.setHex(0x141824);
-      this.hemiLight.intensity = 0.25;
+      this.hemiLight.intensity = 0.28;
       this.sunLight.color.setHex(0x88a8ff);
-      this.sunLight.intensity = 0.22;
+      this.sunLight.intensity = 0.24;
       this.sunLight.position.set(-60, 95, 70);
       this.terrain.oceanMaterial.color.setHex(0x11253c);
       this.starField.visible = true;
     }
 
-    this.scene.environmentIntensity = mode === 'night' ? 0.16 : mode === 'sunset' ? 0.65 : 0.85;
+    if (this.bloomPass) {
+      this.bloomPass.enabled = mode !== 'day';
+      this.bloomPass.threshold = 0.98;
+      this.bloomPass.strength = mode === 'night' ? 0.22 : mode === 'sunset' ? 0.16 : 0;
+    }
+
+    this.scene.environmentIntensity = isRiso
+      ? mode === 'night'
+        ? 0.2
+        : 0.38
+      : mode === 'night'
+        ? 0.18
+        : mode === 'sunset'
+          ? 0.52
+          : 0.58;
 
     const isNight = mode === 'night';
     const isSunsetOrNight = mode !== 'day';
     this.landmarks.streetLampLights.forEach((l) => {
-      l.intensity = isNight ? 32 : isSunsetOrNight ? 10 : 0;
+      l.intensity = isNight ? 34 : isSunsetOrNight ? 12 : 0;
     });
     this.landmarks.streetLampBulbs.forEach((m) => {
-      m.emissiveIntensity = isNight ? 2.5 : isSunsetOrNight ? 1.0 : 0.1;
+      m.emissiveIntensity = isNight ? 2.6 : isSunsetOrNight ? 1.2 : 0.05;
     });
     this.updateHeadlightsForTime();
   }
@@ -494,10 +618,10 @@ export class MvccaWorldEngine {
     if (!this.vehicleVisual) return;
     const isNight = this.timeMode === 'night';
     const isLowLight = this.timeMode !== 'day';
-    this.vehicleVisual.headlightSpotLeft.intensity = isNight ? 70 : isLowLight ? 18 : 0;
-    this.vehicleVisual.headlightSpotRight.intensity = isNight ? 70 : isLowLight ? 18 : 0;
+    this.vehicleVisual.headlightSpotLeft.intensity = isNight ? 75 : isLowLight ? 20 : 0;
+    this.vehicleVisual.headlightSpotRight.intensity = isNight ? 75 : isLowLight ? 20 : 0;
     this.vehicleVisual.headlightMats.forEach((m) => {
-      m.emissiveIntensity = isNight ? 2.8 : isLowLight ? 1.1 : 0.25;
+      m.emissiveIntensity = isNight ? 3.4 : isLowLight ? 1.5 : 0.35;
     });
   }
 
@@ -671,7 +795,16 @@ export class MvccaWorldEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.composer?.setSize(w, h);
   };
+
+  private renderCurrentFrame(): void {
+    if (!this.isSoftwareGl && this.themeStyle === 'rally' && this.timeMode !== 'day' && this.composer) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
+  }
 
   private findNearbyStation() {
     const px = this.chassisBody.position.x;
@@ -694,8 +827,10 @@ export class MvccaWorldEngine {
       const dt = Math.min(rawDt, 0.05);
       this.elapsed += dt;
 
-      this.stepSimulation(dt);
-      this.renderer.render(this.scene, this.camera);
+      if (!this.paused) {
+        this.stepSimulation(dt);
+        this.renderCurrentFrame();
+      }
 
       if (this.isSoftwareGl) {
         this.afterDraw(tick);
@@ -732,10 +867,13 @@ export class MvccaWorldEngine {
   }
 
   private stepSimulation(dt: number): void {
-    // 1. World animations (sea waves, ferris wheel, riso drum, wildlife, crystals)
+    // 1. World animations (sea waves, ferris wheel, riso drum, wireframes, wildlife, crystals)
     this.terrain.oceanUniforms.uTime.value = this.elapsed;
     this.landmarks.ferrisWheel.rotation.x = this.elapsed * 0.28;
     this.landmarks.risoDrum.rotation.y = this.elapsed * 1.8;
+    for (const wf of this.landmarks.wireframes) {
+      wf.rotation.y = this.elapsed * 0.22;
+    }
     this.wildlife.update(dt, this.elapsed);
 
     for (const c of this.landmarks.crystals) {
@@ -777,7 +915,7 @@ export class MvccaWorldEngine {
       }
     }
 
-    // 4. Sync Dynamic Physics Props (Bowling Pins, Cans, Giant Ball, Thrown Balls)
+    // 4. Sync Dynamic Physics Props (Bowling Pins, Cans, Rally Props, Giant Ball, Thrown Balls)
     for (const p of this.landmarks.bowlingPins) {
       p.mesh.position.set(p.body.position.x, p.body.position.y, p.body.position.z);
       p.mesh.quaternion.set(p.body.quaternion.x, p.body.quaternion.y, p.body.quaternion.z, p.body.quaternion.w);
@@ -785,6 +923,12 @@ export class MvccaWorldEngine {
     for (const c of this.landmarks.cans) {
       c.mesh.position.set(c.body.position.x, c.body.position.y, c.body.position.z);
       c.mesh.quaternion.set(c.body.quaternion.x, c.body.quaternion.y, c.body.quaternion.z, c.body.quaternion.w);
+    }
+    if (this.themeStyle === 'rally') {
+      for (const rp of this.landmarks.rallyPhysicsProps) {
+        rp.mesh.position.set(rp.body.position.x, rp.body.position.y, rp.body.position.z);
+        rp.mesh.quaternion.set(rp.body.quaternion.x, rp.body.quaternion.y, rp.body.quaternion.z, rp.body.quaternion.w);
+      }
     }
     const gb = this.landmarks.giantBall;
     gb.mesh.position.set(gb.body.position.x, gb.body.position.y, gb.body.position.z);
@@ -802,9 +946,13 @@ export class MvccaWorldEngine {
       }
     }
 
-    // 5. Bend Grass/Flowers under vehicle + Ink Trails + Splash Particles
+    // 5. Bend Grass/Flowers under vehicle + Ink Trails (Riso) + Drift Dust (Rally) + Splash
     this.updateGrassBending(dt);
-    this.updateInkTrails();
+    if (this.themeStyle === 'riso') {
+      this.updateInkTrails();
+    } else {
+      this.updateDustPuffs(dt);
+    }
     this.updateSplashParticles(dt);
 
     // 6. Crystal pickup check
@@ -895,6 +1043,7 @@ export class MvccaWorldEngine {
 
     const maxForce = 1250 * this.config.driveSpeed;
     const maxSteer = 0.52;
+    this.lastSteerInput = steerInput;
     // Note: in cannon-es RaycastVehicle with indexRightAxis=0 & indexUpAxis=1,
     // forwardWS points along local -Z; negate engineForce so +accel pushes along local +Z.
     const engineForce = -accelInput * maxForce;
@@ -916,7 +1065,7 @@ export class MvccaWorldEngine {
 
     if (this.vehicleVisual) {
       const isBrakingVisual = braking || accelInput < -0.1;
-      this.vehicleVisual.brakelightMat.emissiveIntensity = isBrakingVisual ? 2.2 : 0.15;
+      this.vehicleVisual.brakelightMat.emissiveIntensity = isBrakingVisual ? 2.6 : 0.25;
     }
 
     // Gentle uprighting assist if car tips too steeply
@@ -1072,6 +1221,40 @@ export class MvccaWorldEngine {
       this.trailIndex = (this.trailIndex + 1) % this.TRAIL_CAP;
     }
     this.trailMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private updateDustPuffs(dt: number): void {
+    this.dustCooldown = Math.max(0, this.dustCooldown - dt);
+    const speed = this.chassisBody.velocity.length();
+    const p = this.chassisBody.position;
+    const nearGround = p.y - groundHeightAt(p.x, p.z) < 1.6;
+    const drifting = Math.abs(this.lastSteerInput) > 0.15 || speed > 8.0;
+
+    if (this.heliPhase === 'idle' && nearGround && speed > 4.2 && drifting && this.dustCooldown <= 0) {
+      this.dustCooldown = 0.045;
+      for (const rearIdx of [2, 3]) {
+        const wt = this.vehicle.wheelInfos[rearIdx].worldTransform;
+        this.spawnDustPuff(wt.position.x, wt.position.y - 0.25, wt.position.z);
+      }
+    }
+
+    let anyActive = false;
+    for (let i = 0; i < this.dustState.length; i++) {
+      const d = this.dustState[i];
+      if (d.life <= 0) continue;
+      anyActive = true;
+      d.life -= dt;
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      d.z += d.vz * dt;
+      const t = Math.max(0, d.life / d.maxLife);
+      const scale = d.life > 0 ? (1.4 - t * 0.7) * t * 1.5 : 0.001;
+      this._dummy.position.set(d.x, d.life > 0 ? d.y : -50, d.z);
+      this._dummy.scale.setScalar(Math.max(0.001, scale));
+      this._dummy.updateMatrix();
+      this.dustMesh.setMatrixAt(i, this._dummy.matrix);
+    }
+    if (anyActive) this.dustMesh.instanceMatrix.needsUpdate = true;
   }
 
   private updateSplashParticles(dt: number): void {

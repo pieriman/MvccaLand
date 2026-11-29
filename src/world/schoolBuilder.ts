@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
+import { ThemeStyle } from '../types/config';
 import { PARKING_POS, SCHOOL_HEIGHT, SCHOOL_POS } from './terrainMath';
 import {
   RISO_HEX,
   addInkEdges,
   createMvccaLogoTexture,
+  createRisoColorDensityBarTexture,
   createSchoolFacadeTexture,
 } from './materials';
 import { buildSoftTree } from './terrainBuilder';
@@ -13,6 +15,7 @@ export interface SchoolBuildResult {
   group: THREE.Group;
   colliders: CANNON.Body[];
   neonBannerMesh: THREE.Mesh;
+  applyTheme: (theme: ThemeStyle) => void;
 }
 
 /**
@@ -36,6 +39,7 @@ export function buildSchoolComplex(
   const facadeTexSide = createSchoolFacadeTexture(3, 4, maxAniso);
   const facadeTexTower = createSchoolFacadeTexture(4, 3, maxAniso);
   const logoTex = createMvccaLogoTexture(maxAniso);
+  const densityBarTex = createRisoColorDensityBarTexture(maxAniso);
 
   const wallMatLong = new THREE.MeshStandardMaterial({
     map: facadeTex3Story,
@@ -78,13 +82,9 @@ export function buildSchoolComplex(
   const halfSpan = (wingLen - wingThick) / 2; // 12.25
 
   const wings: [number, number, number, number, THREE.Material][] = [
-    // North wing (front facing Via delle Fontanelle)
     [baseX, baseZ - halfSpan, wingLen, wingThick, wallMatLong],
-    // South wing
     [baseX, baseZ + halfSpan, wingLen, wingThick, wallMatLong],
-    // West wing (facing parking lot)
     [baseX - halfSpan, baseZ, wingThick, wingLen - wingThick * 2, wallMatSide],
-    // East wing
     [baseX + halfSpan, baseZ, wingThick, wingLen - wingThick * 2, wallMatSide],
   ];
 
@@ -96,7 +96,6 @@ export function buildSchoolComplex(
     addInkEdges(mesh);
     group.add(mesh);
 
-    // Physics box collider for each wing
     const body = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
     body.addShape(new CANNON.Box(new CANNON.Vec3(sx / 2, wingH / 2, sz / 2)));
     body.position.set(wx, baseY + wingH / 2, wz);
@@ -170,48 +169,39 @@ export function buildSchoolComplex(
 
   const pavilion = new THREE.Mesh(
     new THREE.BoxGeometry(pavW, pavH, pavD),
-    new THREE.MeshStandardMaterial({ color: RISO_HEX.paper, roughness: 0.6 })
+    new THREE.MeshStandardMaterial({ color: 0xf6f3ec, roughness: 0.72 })
   );
   pavilion.position.set(pavX, pavY, pavZ);
   addInkEdges(pavilion);
   group.add(pavilion);
 
   // Off-register Pink & Blue Risograph stripes on the MVCCA Pavilion
-  const pinkBand = new THREE.Mesh(
-    new THREE.BoxGeometry(pavW + 0.3, 0.55, pavD + 0.3),
-    new THREE.MeshStandardMaterial({
-      color: RISO_HEX.pink,
-      emissive: RISO_HEX.pink,
-      emissiveIntensity: 0.2,
-      roughness: 0.4,
-    })
-  );
+  const pinkBandMat = new THREE.MeshStandardMaterial({
+    color: RISO_HEX.pink,
+    emissive: RISO_HEX.pink,
+    emissiveIntensity: 0.12,
+    roughness: 0.45,
+  });
+  const pinkBand = new THREE.Mesh(new THREE.BoxGeometry(pavW + 0.3, 0.55, pavD + 0.3), pinkBandMat);
   pinkBand.position.set(pavX - 0.15, pavY + 0.6, pavZ + 0.15);
   group.add(pinkBand);
 
-  const blueBand = new THREE.Mesh(
-    new THREE.BoxGeometry(pavW + 0.3, 0.45, pavD + 0.3),
-    new THREE.MeshStandardMaterial({
-      color: RISO_HEX.blue,
-      emissive: RISO_HEX.blue,
-      emissiveIntensity: 0.2,
-      roughness: 0.4,
-    })
-  );
+  const blueBandMat = new THREE.MeshStandardMaterial({
+    color: RISO_HEX.blue,
+    emissive: RISO_HEX.blue,
+    emissiveIntensity: 0.12,
+    roughness: 0.45,
+  });
+  const blueBand = new THREE.Mesh(new THREE.BoxGeometry(pavW + 0.3, 0.45, pavD + 0.3), blueBandMat);
   blueBand.position.set(pavX + 0.15, pavY - 0.5, pavZ - 0.15);
   group.add(blueBand);
 
-  // MVCCA Logo mounted prominently on the parking-facing (-X) school wall
-  const logoSign = new THREE.Mesh(
-    new THREE.BoxGeometry(0.3, 4.6, 9.2),
-    new THREE.MeshStandardMaterial({
-      map: logoTex,
-      roughness: 0.5,
-      emissive: 0xffffff,
-      emissiveMap: logoTex,
-      emissiveIntensity: 0.15,
-    })
-  );
+  // MVCCA Logo mounted prominently on the parking-facing (-X) school wall (no emissive white washout!)
+  const logoMat = new THREE.MeshStandardMaterial({
+    map: logoTex,
+    roughness: 0.62,
+  });
+  const logoSign = new THREE.Mesh(new THREE.BoxGeometry(0.3, 4.6, 9.2), logoMat);
   logoSign.position.set(baseX - wingLen / 2 - 0.25, baseY + 5.6, baseZ - 2);
   addInkEdges(logoSign);
   group.add(logoSign);
@@ -236,14 +226,46 @@ export function buildSchoolComplex(
     group.add(line);
   }
 
+  // RISO-Only Color Density Scale Bars (100% -> 20%) on school roof & parking perimeter!
+  const risoSpecimenGroup = new THREE.Group();
+  const densityMat = new THREE.MeshStandardMaterial({
+    map: densityBarTex,
+    roughness: 0.72,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+
+  // School roof density chart banner facing North
+  const roofDensity = new THREE.Mesh(new THREE.BoxGeometry(9.2, 2.2, 0.22), densityMat);
+  roofDensity.position.set(baseX + 4.5, baseY + wingH + 2.4, baseZ - halfSpan - 0.15);
+  addInkEdges(roofDensity);
+  risoSpecimenGroup.add(roofDensity);
+
+  // Parking lot floor color density strip along South & West edge
+  const lotDensityStrip = new THREE.Mesh(new THREE.PlaneGeometry(18, 4.2), densityMat);
+  lotDensityStrip.rotation.x = -Math.PI / 2;
+  lotDensityStrip.position.set(PARKING_POS.x, baseY + 0.18, PARKING_POS.z + lotD / 2 - 2.4);
+  risoSpecimenGroup.add(lotDensityStrip);
+
+  group.add(risoSpecimenGroup);
+
   // Glowing parking-zone archway / totem "ULTIMO PIANO MVCCA"
   const totem = new THREE.Mesh(
     new THREE.BoxGeometry(0.6, 3.8, 2.2),
-    new THREE.MeshStandardMaterial({ color: RISO_HEX.pink, roughness: 0.4 })
+    new THREE.MeshStandardMaterial({ color: RISO_HEX.pink, roughness: 0.45 })
   );
   totem.position.set(baseX - wingLen / 2 - 2.2, baseY + 1.9, baseZ + 8);
   addInkEdges(totem);
   group.add(totem);
 
-  return { group, colliders, neonBannerMesh: pinkBand };
+  const applyTheme = (theme: ThemeStyle) => {
+    const isRiso = theme === 'riso';
+    risoSpecimenGroup.visible = isRiso;
+    pinkBandMat.emissiveIntensity = isRiso ? 0.15 : 0.0;
+    blueBandMat.emissiveIntensity = isRiso ? 0.15 : 0.0;
+    roofMat.color.setHex(isRiso ? RISO_HEX.terracotta : 0xc65a44);
+  };
+
+  return { group, colliders, neonBannerMesh: pinkBand, applyTheme };
 }

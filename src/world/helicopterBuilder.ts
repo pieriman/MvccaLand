@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ThemeStyle } from '../types/config';
 import { RISO_HEX, addInkEdges } from './materials';
 
 export interface HelicopterRig {
@@ -6,26 +7,27 @@ export interface HelicopterRig {
   mainRotor: THREE.Group;
   tailRotor: THREE.Mesh;
   cableLine: THREE.Mesh;
+  applyTheme: (theme: ThemeStyle) => void;
 }
 
 export function buildMvccaHelicopter(): HelicopterRig {
   const group = new THREE.Group();
   group.visible = false;
 
-  const paperMat = new THREE.MeshStandardMaterial({ color: RISO_HEX.paper, roughness: 0.5 });
-  const pinkMat = new THREE.MeshStandardMaterial({ color: RISO_HEX.pink, roughness: 0.4 });
-  const blueMat = new THREE.MeshStandardMaterial({ color: RISO_HEX.blue, roughness: 0.4 });
+  const bodyMat = new THREE.MeshStandardMaterial({ color: RISO_HEX.paper, roughness: 0.55 });
+  const stripeMat = new THREE.MeshStandardMaterial({ color: RISO_HEX.pink, roughness: 0.42 });
+  const tailMat = new THREE.MeshStandardMaterial({ color: RISO_HEX.blue, roughness: 0.45 });
   const inkMat = new THREE.MeshStandardMaterial({ color: RISO_HEX.ink, roughness: 0.6 });
-  const glassMat = new THREE.MeshStandardMaterial({ color: 0x203546, roughness: 0.2, metalness: 0.35 });
+  const glassMat = new THREE.MeshStandardMaterial({ color: 0x203546, roughness: 0.18, metalness: 0.45 });
 
   // Fuselage
-  const body = new THREE.Mesh(new THREE.BoxGeometry(2.1, 1.7, 3.6), paperMat);
+  const body = new THREE.Mesh(new THREE.BoxGeometry(2.1, 1.7, 3.6), bodyMat);
   body.position.y = 1.4;
   addInkEdges(body);
   group.add(body);
 
-  // Off-register Risograph stripes
-  const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.18, 0.42, 3.66), pinkMat);
+  // Off-register Risograph stripes / Rally rescue livery band
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.18, 0.42, 3.66), stripeMat);
   stripe.position.y = 1.15;
   group.add(stripe);
 
@@ -36,7 +38,7 @@ export function buildMvccaHelicopter(): HelicopterRig {
   group.add(nose);
 
   // Tail boom
-  const tail = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.55, 3.5), blueMat);
+  const tail = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.55, 3.5), tailMat);
   tail.position.set(0, 1.6, -3.4);
   addInkEdges(tail);
   group.add(tail);
@@ -63,7 +65,7 @@ export function buildMvccaHelicopter(): HelicopterRig {
   group.add(mainRotor);
 
   // Tail Rotor
-  const tailRotor = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.6, 0.24), pinkMat);
+  const tailRotor = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.6, 0.24), stripeMat);
   tailRotor.position.set(0.35, 1.75, -5.0);
   group.add(tailRotor);
 
@@ -75,5 +77,22 @@ export function buildMvccaHelicopter(): HelicopterRig {
   cableLine.position.set(0, -2.5, 0);
   group.add(cableLine);
 
-  return { group, mainRotor, tailRotor, cableLine };
+  const applyTheme = (theme: ThemeStyle) => {
+    if (theme === 'riso') {
+      bodyMat.color.setHex(RISO_HEX.paper);
+      bodyMat.roughness = 0.65;
+      bodyMat.metalness = 0.0;
+      stripeMat.color.setHex(RISO_HEX.pink);
+      tailMat.color.setHex(RISO_HEX.blue);
+    } else {
+      // Warm photographic Rally Rescue Helicopter (cream/white + rescue terracotta red + charcoal tail)
+      bodyMat.color.setHex(0xf4efe3);
+      bodyMat.roughness = 0.34;
+      bodyMat.metalness = 0.15;
+      stripeMat.color.setHex(0xd94238);
+      tailMat.color.setHex(0x3a404a);
+    }
+  };
+
+  return { group, mainRotor, tailRotor, cableLine, applyTheme };
 }

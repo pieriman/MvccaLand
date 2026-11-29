@@ -1,0 +1,95 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseMvccaConfig } from './configService';
+import { parseMvccaMuseumData, parseWpMuseumData } from './museumService';
+
+test('parseMvccaConfig extracts default_theme, museum_ink_url, and museum_rally_url', () => {
+  const cfg = parseMvccaConfig({
+    default_theme: 'rally',
+    museum_ink_url: 'https://mvcca.altervista.org/museo-ink/',
+    museum_rally_url: '',
+    driveSpeed: 1.4,
+    timeMode: 'sunset',
+  });
+  assert.equal(cfg.defaultTheme, 'rally');
+  assert.equal(cfg.museumInkUrl, 'https://mvcca.altervista.org/museo-ink/');
+  assert.equal(cfg.museumRallyUrl, '');
+  assert.equal(cfg.driveSpeed, 1.4);
+  assert.equal(cfg.timeMode, 'sunset');
+
+  const fallback = parseMvccaConfig({ default_theme: 'unknown' });
+  assert.equal(fallback.defaultTheme, 'riso');
+  assert.equal(fallback.museumInkUrl, 'https://mvcca.altervista.org/museo-3/');
+});
+
+test('parseWpMuseumData extracts categories, featured images, autori-opera, tags, and acf', () => {
+  const cats = [
+    { id: 10, name: 'POSTER', slug: 'poster', count: 1 },
+    { id: 1, name: 'Senza categoria', slug: 'uncategorized', count: 0 },
+  ];
+  const posts = [
+    {
+      id: 42,
+      date: '2026-04-01T10:00:00',
+      link: 'https://mvcca.altervista.org/opera-42/',
+      title: { rendered: 'Esperimento &amp; Inchiostro' },
+      excerpt: { rendered: '<p>Descrizione breve dell&rsquo;opera</p>' },
+      content: { rendered: '<p>Testo completo</p>' },
+      categories: [10],
+      acf: { tecnica: 'Risograph 2 colori', formato: 'A3' },
+      _embedded: {
+        'wp:featuredmedia': [{ source_url: 'https://mvcca.altervista.org/img.jpg' }],
+        'wp:term': [
+          [{ id: 10, taxonomy: 'category', name: 'POSTER', slug: 'poster' }],
+          [{ id: 99, taxonomy: 'post_tag', name: 'Rosa' }],
+          [{ id: 77, taxonomy: 'autori-opera', name: 'Quinta 25-26' }],
+        ],
+      },
+    },
+  ];
+
+  const data = parseWpMuseumData(cats, posts);
+  assert.equal(data.source, 'wordpress');
+  assert.equal(data.categories.length, 1);
+  assert.equal(data.categories[0].name, 'POSTER');
+  assert.equal(data.artworks.length, 1);
+
+  const art = data.artworks[0];
+  assert.equal(art.title, 'Esperimento & Inchiostro');
+  assert.equal(art.excerpt, "Descrizione breve dell'opera");
+  assert.equal(art.featuredImageUrl, 'https://mvcca.altervista.org/img.jpg');
+  assert.deepEqual(art.authors, ['Quinta 25-26']);
+  assert.deepEqual(art.tags, ['Rosa']);
+  assert.deepEqual(art.acfEntries, [
+    { key: 'tecnica', value: 'Risograph 2 colori' },
+    { key: 'formato', value: 'A3' },
+  ]);
+});
+
+test('parseMvccaMuseumData parses img3d, imgFull, ratio, categories, authors, and acf', () => {
+  const data = parseMvccaMuseumData({
+    categories: [{ id: 5, name: 'POSTER', slug: 'poster', count: 1 }],
+    posts: [
+      {
+        id: 99,
+        title: 'Manifesto &rsquo;80',
+        img3d: 'https://mvcca.altervista.org/wp-content/uploads/cors-3d.jpg',
+        imgFull: 'https://mvcca.altervista.org/wp-content/uploads/full.jpg',
+        ratio: 0.71,
+        categories: ['POSTER'],
+        authors: ['Quarta 25-26'],
+        tags: ['Risograph'],
+        content: '<p>Esperimento grafico</p>',
+        acf: { tecnica: 'Stampa Riso' },
+      },
+    ],
+  });
+  assert.equal(data.source, 'wordpress');
+  assert.equal(data.artworks.length, 1);
+  assert.equal(data.artworks[0].title, "Manifesto '80");
+  assert.equal(data.artworks[0].img3d, 'https://mvcca.altervista.org/wp-content/uploads/cors-3d.jpg');
+  assert.equal(data.artworks[0].imgFull, 'https://mvcca.altervista.org/wp-content/uploads/full.jpg');
+  assert.equal(data.artworks[0].ratio, 0.71);
+  assert.deepEqual(data.artworks[0].authors, ['Quarta 25-26']);
+  assert.deepEqual(data.artworks[0].categoryNames, ['POSTER']);
+});

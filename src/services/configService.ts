@@ -1,4 +1,4 @@
-import { GameId, MvccaConfig, TimeMode } from '../types/config';
+import { GameId, MvccaConfig, ThemeStyle, TimeMode } from '../types/config';
 
 export const RISO_PALETTE = {
   paper: '#FAF7F0',
@@ -35,6 +35,9 @@ export const DEFAULT_CONFIG: MvccaConfig = {
   driveSpeed: 1.0,
   trailsEnabled: true,
   timeMode: 'auto',
+  defaultTheme: 'riso',
+  museumInkUrl: 'https://mvcca.altervista.org/museo-3/',
+  museumRallyUrl: '',
   ghigliottinaRounds: [
     {
       id: 'round-1',
@@ -108,6 +111,61 @@ export function resolveTimeModeFromClock(hour: number): TimeMode {
   return 'night';
 }
 
+export function parseMvccaConfig(raw: Record<string, unknown>): MvccaConfig {
+  const gamesRaw = (raw.games || raw.gamesEnabled || {}) as Partial<Record<GameId, boolean>>;
+  const timeRaw = typeof raw.timeMode === 'string' ? raw.timeMode : 'auto';
+  const validTime: TimeMode | 'auto' =
+    timeRaw === 'day' || timeRaw === 'sunset' || timeRaw === 'night' || timeRaw === 'auto'
+      ? timeRaw
+      : 'auto';
+
+  const themeRaw = raw.default_theme ?? raw.defaultTheme;
+  const defaultTheme: ThemeStyle = themeRaw === 'rally' ? 'rally' : 'riso';
+
+  const inkUrlRaw = raw.museum_ink_url ?? raw.museumInkUrl;
+  const rallyUrlRaw = raw.museum_rally_url ?? raw.museumRallyUrl;
+
+  return {
+    gamesEnabled: {
+      ...DEFAULT_CONFIG.gamesEnabled,
+      ...gamesRaw,
+    },
+    driveSpeed:
+      typeof raw.driveSpeed === 'number' && raw.driveSpeed > 0.3 && raw.driveSpeed <= 2.5
+        ? raw.driveSpeed
+        : DEFAULT_CONFIG.driveSpeed,
+    trailsEnabled:
+      typeof raw.trailsEnabled === 'boolean' ? raw.trailsEnabled : DEFAULT_CONFIG.trailsEnabled,
+    timeMode: validTime,
+    defaultTheme,
+    museumInkUrl:
+      typeof inkUrlRaw === 'string' && inkUrlRaw.trim().length > 0
+        ? inkUrlRaw.trim()
+        : DEFAULT_CONFIG.museumInkUrl,
+    museumRallyUrl: typeof rallyUrlRaw === 'string' ? rallyUrlRaw.trim() : DEFAULT_CONFIG.museumRallyUrl,
+    ghigliottinaRounds:
+      Array.isArray(raw.ghigliottinaRounds) && raw.ghigliottinaRounds.length > 0
+        ? (raw.ghigliottinaRounds as MvccaConfig['ghigliottinaRounds'])
+        : DEFAULT_CONFIG.ghigliottinaRounds,
+    ruotaPhrases:
+      Array.isArray(raw.ruotaPhrases) && raw.ruotaPhrases.length > 0
+        ? (raw.ruotaPhrases as MvccaConfig['ruotaPhrases'])
+        : DEFAULT_CONFIG.ruotaPhrases,
+    enigmaClues:
+      Array.isArray(raw.enigmaClues) && raw.enigmaClues.length >= 3
+        ? (raw.enigmaClues as string[])
+        : DEFAULT_CONFIG.enigmaClues,
+    signs:
+      Array.isArray(raw.signs) && raw.signs.length > 0
+        ? (raw.signs as string[])
+        : DEFAULT_CONFIG.signs,
+    logoUrl:
+      typeof raw.logoUrl === 'string' && raw.logoUrl.length > 0
+        ? raw.logoUrl
+        : DEFAULT_CONFIG.logoUrl,
+  };
+}
+
 export async function fetchMvccaConfig(): Promise<MvccaConfig> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 3200);
@@ -119,46 +177,7 @@ export async function fetchMvccaConfig(): Promise<MvccaConfig> {
     window.clearTimeout(timeout);
     if (!res.ok) return DEFAULT_CONFIG;
     const raw = (await res.json()) as Record<string, unknown>;
-    const gamesRaw = (raw.games || raw.gamesEnabled || {}) as Partial<Record<GameId, boolean>>;
-    const timeRaw = typeof raw.timeMode === 'string' ? raw.timeMode : 'auto';
-    const validTime: TimeMode | 'auto' =
-      timeRaw === 'day' || timeRaw === 'sunset' || timeRaw === 'night' || timeRaw === 'auto'
-        ? timeRaw
-        : 'auto';
-
-    return {
-      gamesEnabled: {
-        ...DEFAULT_CONFIG.gamesEnabled,
-        ...gamesRaw,
-      },
-      driveSpeed:
-        typeof raw.driveSpeed === 'number' && raw.driveSpeed > 0.3 && raw.driveSpeed <= 2.5
-          ? raw.driveSpeed
-          : DEFAULT_CONFIG.driveSpeed,
-      trailsEnabled:
-        typeof raw.trailsEnabled === 'boolean' ? raw.trailsEnabled : DEFAULT_CONFIG.trailsEnabled,
-      timeMode: validTime,
-      ghigliottinaRounds:
-        Array.isArray(raw.ghigliottinaRounds) && raw.ghigliottinaRounds.length > 0
-          ? (raw.ghigliottinaRounds as MvccaConfig['ghigliottinaRounds'])
-          : DEFAULT_CONFIG.ghigliottinaRounds,
-      ruotaPhrases:
-        Array.isArray(raw.ruotaPhrases) && raw.ruotaPhrases.length > 0
-          ? (raw.ruotaPhrases as MvccaConfig['ruotaPhrases'])
-          : DEFAULT_CONFIG.ruotaPhrases,
-      enigmaClues:
-        Array.isArray(raw.enigmaClues) && raw.enigmaClues.length >= 3
-          ? (raw.enigmaClues as string[])
-          : DEFAULT_CONFIG.enigmaClues,
-      signs:
-        Array.isArray(raw.signs) && raw.signs.length > 0
-          ? (raw.signs as string[])
-          : DEFAULT_CONFIG.signs,
-      logoUrl:
-        typeof raw.logoUrl === 'string' && raw.logoUrl.length > 0
-          ? raw.logoUrl
-          : DEFAULT_CONFIG.logoUrl,
-    };
+    return parseMvccaConfig(raw);
   } catch {
     window.clearTimeout(timeout);
     return DEFAULT_CONFIG;

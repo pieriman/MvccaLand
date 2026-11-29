@@ -1,4 +1,5 @@
 export type TimeMode = 'day' | 'sunset' | 'night';
+export type ThemeStyle = 'riso' | 'rally';
 
 export type VehicleId = 'rally80' | 'apecar' | 'wacom' | 'muukart';
 export type HatId = 'none' | 'clown' | 'beret' | 'crown' | 'antenna';
@@ -35,6 +36,9 @@ export interface MvccaConfig {
   driveSpeed: number;
   trailsEnabled: boolean;
   timeMode: TimeMode | 'auto';
+  defaultTheme: ThemeStyle;
+  museumInkUrl: string;
+  museumRallyUrl: string;
   ghigliottinaRounds: GhigliottinaRound[];
   ruotaPhrases: RuotaPhrase[];
   enigmaClues: string[];
