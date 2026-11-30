@@ -750,13 +750,30 @@ function buildRoofHat(hatId: HatId, isRiso: boolean): THREE.Group {
     stem.position.y = 0.26;
     g.add(stem);
   } else if (hatId === 'crown') {
-    const crown = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.45, 0.35, 0.42, 6),
-      new THREE.MeshStandardMaterial({ color: RISO_HEX.yellow, roughness: 0.28, metalness: 0.25 })
+    const goldMat = new THREE.MeshStandardMaterial({
+      color: 0xffd24c,
+      roughness: 0.22,
+      metalness: 0.62,
+    });
+    const crownBand = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.36, 0.24, 12), goldMat);
+    crownBand.position.y = 0.14;
+    maybeEdge(crownBand);
+    g.add(crownBand);
+
+    for (let i = 0; i < 6; i++) {
+      const ang = (i / 6) * Math.PI * 2;
+      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.28, 6), goldMat);
+      spike.position.set(Math.sin(ang) * 0.34, 0.34, Math.cos(ang) * 0.34);
+      maybeEdge(spike);
+      g.add(spike);
+    }
+
+    const gem = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.09, 0),
+      new THREE.MeshStandardMaterial({ color: RISO_HEX.pink, emissive: RISO_HEX.pink, emissiveIntensity: 0.35 })
     );
-    crown.position.y = 0.21;
-    maybeEdge(crown);
-    g.add(crown);
+    gem.position.set(0, 0.16, 0.42);
+    g.add(gem);
   } else if (hatId === 'antenna') {
     const pole = new THREE.Mesh(
       new THREE.CylinderGeometry(0.03, 0.04, 0.95, 8),

@@ -6,7 +6,9 @@ import { VEHICLE_COLORS } from '../services/configService';
 interface Props {
   themeStyle: ThemeStyle;
   garage: GarageConfig;
+  hatUnlocked: boolean;
   onChange: (next: GarageConfig) => void;
+  onOpenRewards?: () => void;
   onClose: () => void;
 }
 
@@ -26,7 +28,7 @@ const VEHICLES_RALLY: { id: VehicleId; name: string; tag: string }[] = [
   { id: 'applemouse', name: '🖱️ Mouse Apple', tag: 'Aerodinamica ergonomica' },
 ];
 
-const HATS: { id: HatId; name: string }[] = [
+const HATS: { id: HatId; name: string; requiresReward?: boolean }[] = [
   { id: 'none', name: 'Nessuno' },
   { id: 'apple', name: '🍏 Mela Morsicata' },
   { id: 'chameleon', name: '🦎 Coda Camaleonte' },
@@ -34,11 +36,18 @@ const HATS: { id: HatId; name: string }[] = [
   { id: 'horns', name: '🐂 Corna Chianina' },
   { id: 'stylus', name: '✏️ Pennino Grafico' },
   { id: 'beret', name: '🎨 Basco Artista' },
-  { id: 'crown', name: '👑 Corona Carta' },
+  { id: 'crown', name: '👑 Corona Art Director', requiresReward: true },
   { id: 'antenna', name: '🚩 Bandierina MVCCA' },
 ];
 
-export const GarageModal: React.FC<Props> = ({ themeStyle, garage, onChange, onClose }) => {
+export const GarageModal: React.FC<Props> = ({
+  themeStyle,
+  garage,
+  hatUnlocked,
+  onChange,
+  onOpenRewards,
+  onClose,
+}) => {
   const isRiso = themeStyle === 'riso';
   const vehicles = isRiso ? VEHICLES_RISO : VEHICLES_RALLY;
 
@@ -159,32 +168,54 @@ export const GarageModal: React.FC<Props> = ({ themeStyle, garage, onChange, onC
 
         {/* 9 Roof Hats / Accessories */}
         <div className="mt-5">
-          <h3 className="text-xs font-extrabold uppercase tracking-wider mb-2">
-            3. Cappello / Accessorio Tetto
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <h3 className="text-xs font-extrabold uppercase tracking-wider">
+              3. Cappello / Accessorio Tetto
+            </h3>
+            {!hatUnlocked && onOpenRewards && (
+              <button
+                type="button"
+                onClick={onOpenRewards}
+                className="text-[11px] font-extrabold text-[#FF48B0] hover:underline cursor-pointer"
+              >
+                🏆 Sblocca la Corona da Art Director in Premi →
+              </button>
+            )}
+          </div>
           <div className="flex flex-wrap gap-2">
             {HATS.map((h) => {
               const active = garage.hat === h.id;
+              const locked = Boolean(h.requiresReward && !hatUnlocked);
               return (
                 <button
                   key={h.id}
                   type="button"
-                  onClick={() => onChange({ ...garage, hat: h.id })}
-                  className={`px-3 py-1.5 text-xs font-extrabold cursor-pointer ${
-                    isRiso
+                  disabled={locked}
+                  title={locked ? 'Acquista la Corona da Art Director nel Negozio Premi' : h.name}
+                  onClick={() => {
+                    if (!locked) onChange({ ...garage, hat: h.id });
+                  }}
+                  className={`px-3 py-1.5 text-xs font-extrabold ${
+                    locked
+                      ? 'opacity-50 cursor-not-allowed border-2 border-dashed border-[#181818]/40 dark:border-white/30'
+                      : 'cursor-pointer'
+                  } ${
+                    !locked && isRiso
                       ? `border-2 border-[#181818] dark:border-[#FAF7F0] ${
                           active
                             ? 'bg-[#0078BF] text-[#FAF7F0] shadow-[3px_3px_0_#FF48B0]'
                             : 'bg-[#FAF7F0] text-[#181818] dark:bg-[#222638] dark:text-[#FAF7F0]'
                         }`
-                      : `rounded-xl border ${
-                          active
-                            ? 'bg-[#3B8BC4] text-white border-[#3B8BC4] shadow-md'
-                            : 'bg-white/80 text-[#1E242E] border-black/10 hover:bg-white dark:bg-white/10 dark:text-white'
-                        }`
+                      : !locked
+                        ? `rounded-xl border ${
+                            active
+                              ? 'bg-[#3B8BC4] text-white border-[#3B8BC4] shadow-md'
+                              : 'bg-white/80 text-[#1E242E] border-black/10 hover:bg-white dark:bg-white/10 dark:text-white'
+                          }`
+                        : ''
                   }`}
                 >
-                  {h.name}
+                  {locked ? `🔒 ${h.name}` : h.name}
                 </button>
               );
             })}

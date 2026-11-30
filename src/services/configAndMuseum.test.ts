@@ -3,22 +3,41 @@ import assert from 'node:assert/strict';
 import { parseMvccaConfig } from './configService';
 import { parseMvccaMuseumData, parseWpMuseumData } from './museumService';
 
-test('parseMvccaConfig extracts default_theme, museum_ink_url, and museum_rally_url', () => {
+test('parseMvccaConfig extracts theme, urls, start_coins, rewards_list, ghigliottina_rounds, and ruota_phrases', () => {
   const cfg = parseMvccaConfig({
     default_theme: 'rally',
     museum_ink_url: 'https://mvcca.altervista.org/museo-ink/',
     museum_rally_url: '',
+    start_coins: 75,
+    rewards_list: [
+      'turbo1 | Turbo Extra | 30 | boost',
+      'hat1 | Corona Doro | 50 | hat',
+    ],
+    ghigliottina_rounds: [
+      'CARTA/PIETRA, INCHIOSTRO/ACQUA, RULLO/PALLA, ROSA/VERDE, STAMPA/FORNO = RISOGRAPH',
+    ],
+    ruota_phrases: ['GRAFICA | W LA STAMPA RISO'],
     driveSpeed: 1.4,
     timeMode: 'sunset',
   });
   assert.equal(cfg.defaultTheme, 'rally');
   assert.equal(cfg.museumInkUrl, 'https://mvcca.altervista.org/museo-ink/');
   assert.equal(cfg.museumRallyUrl, '');
+  assert.equal(cfg.startCoins, 75);
+  assert.equal(cfg.rewardsList.length, 2);
+  assert.equal(cfg.rewardsList[0].type, 'boost');
+  assert.equal(cfg.rewardsList[0].cost, 30);
+  assert.equal(cfg.ghigliottinaRounds[0].solution, 'RISOGRAPH');
+  assert.deepEqual(cfg.ghigliottinaRounds[0].pairs[0], ['CARTA', 'PIETRA']);
+  assert.equal(cfg.ruotaPhrases[0].category, 'GRAFICA');
+  assert.equal(cfg.ruotaPhrases[0].phrase, 'W LA STAMPA RISO');
   assert.equal(cfg.driveSpeed, 1.4);
   assert.equal(cfg.timeMode, 'sunset');
 
   const fallback = parseMvccaConfig({ default_theme: 'unknown' });
   assert.equal(fallback.defaultTheme, 'riso');
+  assert.equal(fallback.startCoins, 50);
+  assert.equal(fallback.rewardsList.length, 5);
   assert.equal(fallback.museumInkUrl, 'https://mvcca.altervista.org/museo/');
 });
 

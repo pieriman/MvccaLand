@@ -92,6 +92,13 @@ export class MvccaWorldEngine {
   private dustCooldown = 0;
   private lastSteerInput = 0;
 
+  // Gentle acceleration & Reward perks
+  private throttleRamp = 0;
+  private boostUnlocked = false;
+  private confettiTrailUnlocked = false;
+  private turboActiveTimer = 0;
+  private turboCooldownTimer = 0;
+
   // Splash & Thrown Ball Pool
   private splashParticles!: THREE.InstancedMesh;
   private splashState: { x: number; y: number; z: number; vx: number; vy: number; vz: number; life: number }[] = [];
@@ -825,6 +832,29 @@ export class MvccaWorldEngine {
     this.gyroSteer = steer;
   }
 
+  public setRewardPerks(perks: {
+    boostUnlocked: boolean;
+    confettiTrailUnlocked: boolean;
+    goldHeliUnlocked: boolean;
+  }): void {
+    this.boostUnlocked = perks.boostUnlocked;
+    this.confettiTrailUnlocked = perks.confettiTrailUnlocked;
+    this.helicopter.setGoldMode(perks.goldHeliUnlocked);
+    if (this.trailMesh) {
+      this.trailMesh.visible = this.themeStyle === 'riso' || this.confettiTrailUnlocked;
+    }
+  }
+
+  public triggerTurbo(): boolean {
+    if (!this.boostUnlocked || this.turboCooldownTimer > 0 || this.mode !== 'playing') {
+      return false;
+    }
+    this.turboActiveTimer = 1.65;
+    this.turboCooldownTimer = 4.2;
+    audioSynth.playTurboWhoosh();
+    return true;
+  }
+
   public applyThemeStyle(theme: ThemeStyle): void {
     this.themeStyle = theme;
     const isRiso = theme === 'riso';
@@ -858,7 +888,7 @@ export class MvccaWorldEngine {
       pr.collider.collisionResponse = visible;
     }
 
-    if (this.trailMesh) this.trailMesh.visible = isRiso;
+    if (this.trailMesh) this.trailMesh.visible = isRiso || this.confettiTrailUnlocked;
     if (this.dustMesh) this.dustMesh.visible = !isRiso;
 
     if (!this.isSoftwareGl) {
@@ -1058,7 +1088,7 @@ export class MvccaWorldEngine {
   }
 
   public summonHelicopterAirlift(targetX: number, targetZ: number): void {
-    if (this.heliPhase !== 'idle') return;
+    if (this.heliPhase === 'approach' || this.heliPhase === 'carry') return;
     const cur = this.chassisBody.position;
     this.heliStartPos.set(cur.x, cur.y, cur.z);
     const ty = groundHeightAt(targetX, targetZ) + 1.6;
@@ -1178,6 +1208,10 @@ export class MvccaWorldEngine {
     if (k === 'escape' && this.ridingFerris) {
       this.exitFerrisWheel();
       return;
+    }
+
+    if (k === 'shift') {
+      this.triggerTurbo();
     }
 
     if (k === 'e') {
@@ -1348,11 +1382,13 @@ export class MvccaWorldEngine {
     this.boingCooldown = Math.max(0, this.boingCooldown - dt);
     this.cowCooldown = Math.max(0, this.cowCooldown - dt);
     this.duckCooldown = Math.max(0, this.duckCooldown - dt);
+    this.turboActiveTimer = Math.max(0, this.turboActiveTimer - dt);
+    this.turboCooldownTimer = Math.max(0, this.turboCooldownTimer - dt);
     if (this.heliPhase !== 'idle') {
       this.stepHelicopterAirlift(dt);
       this.visualChassisY = this.chassisBody.position.y;
     } else {
-      this.applyVehicleControls();
+      this.applyVehicleControls(dt);
       this.world.step(1 / 60, dt, 3);
       this.checkWaterHazard();
       this.visualChassisY +=
@@ -1417,9 +1453,10 @@ export class MvccaWorldEngine {
     this.stepTreeAnimationsAndEffects(dt);
     this.stepPoleAnimations(dt);
     this.updateGrassBending(dt);
-    if (this.themeStyle === 'riso') {
+    if (this.themeStyle === 'riso' || this.confettiTrailUnlocked) {
       this.updateInkTrails();
-    } else {
+    }
+    if (this.themeStyle === 'rally') {
       this.updateDustPuffs(dt);
     }
     this.updateSplashParticles(dt);
@@ -1535,14 +1572,16 @@ export class MvccaWorldEngine {
         nearbyCrystalId: nearCrystal ? nearCrystal.id : null,
         isInWater: !inTunnel && isPointInWater(px, pz),
         inTunnel,
-        helicopterActive: this.heliPhase !== 'idle',
+        helicopterActive: this.heliPhase === 'approach' || this.heliPhase === 'carry',
+        turboActive: this.turboActiveTimer > 0,
+        turboCooldown01: this.turboCooldownTimer > 0 ? Math.min(1, this.turboCooldownTimer / 4.2) : 0,
         bowlingKnocked,
         cansKnocked,
       });
     }
   }
 
-  private applyVehicleControls(): void {
+  private applyVehicleControls(dt = 0.016): void {
     const canDrive = this.mode === 'playing' && !this.ridingFerris;
     let accelInput = 0;
     let steerInput = 0;
@@ -1567,15 +1606,27 @@ export class MvccaWorldEngine {
       braking = handbrake;
     }
 
-    const maxForce = 1250 * this.config.driveSpeed;
+    // Progressive gentle throttle ramp for easy low-speed maneuvering while keeping top speed
+    const rampRate = accelInput === 0 ? 7.5 : 2.25;
+    this.throttleRamp += (accelInput - this.throttleRamp) * Math.min(1, dt * rampRate);
+    if (Math.abs(accelInput) < 0.02 && Math.abs(this.throttleRamp) < 0.02) {
+      this.throttleRamp = 0;
+    }
+
+    const speed = this.chassisBody.velocity.length();
+    const turboMult = this.turboActiveTimer > 0 ? 1.72 : 1.0;
+    // Gentle initial push below 7 m/s, ramping up cleanly for hills & cruising speed
+    const progressiveForceScale = 0.56 + 0.44 * Math.min(1, speed / 9.0);
+    const maxForce = 1080 * this.config.driveSpeed * progressiveForceScale * turboMult;
     const maxSteer = 0.52;
     this.lastSteerInput = steerInput;
     // Note: in cannon-es RaycastVehicle with indexRightAxis=0 & indexUpAxis=1,
     // forwardWS points along local -Z; negate engineForce so +accel pushes along local +Z.
-    const engineForce = -accelInput * maxForce;
+    const effectiveAccel = this.turboActiveTimer > 0 && Math.abs(this.throttleRamp) < 0.4 ? 1.0 : this.throttleRamp;
+    const engineForce = -effectiveAccel * maxForce;
     const steerVal = steerInput * maxSteer;
 
-    // 4WD agile climb up Via delle Fontanelle (11.5m hill!)
+    // 4WD progressive climb up Via delle Fontanelle (11.5m hill!)
     this.vehicle.applyEngineForce(engineForce, 2);
     this.vehicle.applyEngineForce(engineForce, 3);
     this.vehicle.applyEngineForce(engineForce * 0.5, 0);
@@ -1659,6 +1710,9 @@ export class MvccaWorldEngine {
       if (t >= 1) {
         this.heliPhase = 'depart';
         this.heliTimer = 0;
+        this.chassisBody.velocity.setZero();
+        this.chassisBody.angularVelocity.setZero();
+        this.throttleRamp = 0;
         const euler = new THREE.Euler().setFromQuaternion(
           this._q1.set(
             this.chassisBody.quaternion.x,
@@ -1721,16 +1775,19 @@ export class MvccaWorldEngine {
   }
 
   private updateInkTrails(): void {
-    if (!this.config.trailsEnabled || this.heliPhase !== 'idle') return;
+    if ((!this.config.trailsEnabled && !this.confettiTrailUnlocked) || this.heliPhase !== 'idle') return;
+    if (this.themeStyle !== 'riso' && !this.confettiTrailUnlocked) return;
     const p = this.chassisBody.position;
-    if (this.lastTrailPos.distanceToSquared(this._v1.set(p.x, p.y, p.z)) < 1.3) return;
+    if (this.lastTrailPos.distanceToSquared(this._v1.set(p.x, p.y, p.z)) < (this.confettiTrailUnlocked ? 0.9 : 1.3)) return;
     const speed = this.chassisBody.velocity.length();
-    if (speed < 2.2) return;
+    if (speed < 2.0) return;
 
     this.lastTrailPos.set(p.x, p.y, p.z);
     const inTun = isPointInTunnel(p.x, p.y, p.z);
     const gh = inTun ? TUNNEL_FLOOR_Y : groundHeightAt(p.x, p.z);
     if (p.y - gh > 1.7) return;
+
+    const confettiPalette = [RISO_HEX.pink, RISO_HEX.blue, RISO_HEX.yellow, RISO_HEX.green, RISO_HEX.terracotta];
 
     for (const rearIdx of [2, 3]) {
       const wt = this.vehicle.wheelInfos[rearIdx].worldTransform;
@@ -1742,12 +1799,27 @@ export class MvccaWorldEngine {
         this.chassisBody.quaternion.z,
         this.chassisBody.quaternion.w
       );
-      this._dummy.scale.set(1, 1, 1);
+      if (this.confettiTrailUnlocked) {
+        this._dummy.rotateY((Math.random() - 0.5) * 1.1);
+        this._dummy.scale.set(1.25, 1, 0.58);
+      } else {
+        this._dummy.scale.set(1, 1, 1);
+      }
       this._dummy.updateMatrix();
       this.trailMesh.setMatrixAt(this.trailIndex, this._dummy.matrix);
+      if (this.confettiTrailUnlocked) {
+        const hex = confettiPalette[(this.trailIndex + rearIdx) % confettiPalette.length];
+        this.trailMesh.setColorAt(this.trailIndex, new THREE.Color(hex));
+      } else {
+        this.trailMesh.setColorAt(
+          this.trailIndex,
+          new THREE.Color(this.trailIndex % 2 === 0 ? RISO_HEX.pink : RISO_HEX.blue)
+        );
+      }
       this.trailIndex = (this.trailIndex + 1) % this.TRAIL_CAP;
     }
     this.trailMesh.instanceMatrix.needsUpdate = true;
+    if (this.trailMesh.instanceColor) this.trailMesh.instanceColor.needsUpdate = true;
   }
 
   private updateDustPuffs(dt: number): void {

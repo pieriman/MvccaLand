@@ -1,4 +1,13 @@
-import { GameId, MvccaConfig, ThemeStyle, TimeMode } from '../types/config';
+import {
+  GameId,
+  GhigliottinaRound,
+  MvccaConfig,
+  RewardItem,
+  RewardType,
+  RuotaPhrase,
+  ThemeStyle,
+  TimeMode,
+} from '../types/config';
 
 export const RISO_PALETTE = {
   paper: '#FAF7F0',
@@ -22,6 +31,229 @@ export const VEHICLE_COLORS: { id: string; name: string; hex: string }[] = [
   { id: 'green', name: 'Verde Menta', hex: '#4DB870' },
 ];
 
+export const DEFAULT_REWARDS_LIST: RewardItem[] = [
+  {
+    id: 'boost-turbo',
+    name: '⚡ Turbo Creativo',
+    cost: 35,
+    type: 'boost',
+    description: 'Sblocca il pulsante ⚡ Turbo (o tasto Shift) per scattare sulle salite di Chiusi.',
+  },
+  {
+    id: 'trail-confetti',
+    name: '🎊 Scia Coriandoli Multicolore',
+    cost: 45,
+    type: 'trail',
+    description: 'Trasforma le tracce dietro alle ruote in coriandoli Risograph multicolore.',
+  },
+  {
+    id: 'hat-crown',
+    name: '👑 Corona da Art Director',
+    cost: 60,
+    type: 'hat',
+    description: 'Sblocca la Corona da Art Director equipaggiabile sul tetto nel Garage.',
+  },
+  {
+    id: 'heli-gold',
+    name: '🚁 Elicottero Dorato MVCCA',
+    cost: 90,
+    type: 'heli',
+    description: 'Vernicia l’elicottero di salvataggio e volo rapido in oro lucente.',
+  },
+  {
+    id: 'badge-attestato',
+    name: '📜 Attestato Creativo MVCCA',
+    cost: 75,
+    type: 'badge',
+    description: 'Personalizza col tuo nome e scarica il diploma ufficiale PNG di MVCCA Land.',
+  },
+];
+
+const FALLBACK_DISTRACTORS = [
+  'PIETRA',
+  'VETRO',
+  'NEBBIA',
+  'SABBIA',
+  'FERRO',
+  'NUVOLA',
+  'SETA',
+  'OMBRA',
+  'VENTO',
+  'CENERE',
+];
+
+function pickDistractor(correctWord: string, seedIdx: number): string {
+  const upper = correctWord.trim().toUpperCase();
+  for (let i = 0; i < FALLBACK_DISTRACTORS.length; i++) {
+    const candidate = FALLBACK_DISTRACTORS[(seedIdx + i) % FALLBACK_DISTRACTORS.length];
+    if (candidate !== upper) return candidate;
+  }
+  return 'ALTRO';
+}
+
+function normalizeRewardType(raw: string): RewardType {
+  const t = raw.trim().toLowerCase();
+  if (t === 'boost' || t === 'turbo') return 'boost';
+  if (t === 'trail' || t === 'confetti' || t === 'scia') return 'trail';
+  if (t === 'heli' || t === 'helicopter' || t === 'elicottero') return 'heli';
+  if (t === 'hat' || t === 'crown' || t === 'corona' || t === 'cappello') return 'hat';
+  return 'badge';
+}
+
+export function parseRewardsList(raw: unknown): RewardItem[] {
+  const items: RewardItem[] = [];
+  const lines: unknown[] = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? raw
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+      : [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const entry = lines[i];
+    if (typeof entry === 'string') {
+      const parts = entry.split('|').map((s) => s.trim());
+      if (parts.length >= 4) {
+        const id = parts[0] || `reward-${i + 1}`;
+        const name = parts[1] || `Premio ${i + 1}`;
+        const cost = Math.max(0, Number.parseInt(parts[2], 10) || 30);
+        const type = normalizeRewardType(parts[3]);
+        const description = parts[4];
+        items.push({ id, name, cost, type, description });
+      }
+    } else if (entry && typeof entry === 'object') {
+      const obj = entry as Record<string, unknown>;
+      const id = String(obj.id ?? `reward-${i + 1}`).trim();
+      const name = String(obj.name ?? obj.nome ?? `Premio ${i + 1}`).trim();
+      const cost = Math.max(0, Number(obj.cost ?? obj.costo ?? 30) || 0);
+      const type = normalizeRewardType(String(obj.type ?? obj.tipo ?? 'badge'));
+      const description = typeof obj.description === 'string' ? obj.description : undefined;
+      if (id && name) {
+        items.push({ id, name, cost, type, description });
+      }
+    }
+  }
+
+  return items.length > 0 ? items : DEFAULT_REWARDS_LIST;
+}
+
+export function parseGhigliottinaRounds(raw: unknown): GhigliottinaRound[] {
+  const out: GhigliottinaRound[] = [];
+  const entries: unknown[] = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? raw
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+      : [];
+
+  entries.forEach((entry, idx) => {
+    if (typeof entry === 'string') {
+      const eqIdx = entry.indexOf('=');
+      if (eqIdx === -1) return;
+      const leftPart = entry.slice(0, eqIdx).trim();
+      const rightPart = entry.slice(eqIdx + 1).trim();
+      const [solRaw, hintRaw] = rightPart.split('|').map((s) => s.trim());
+      const solution = (solRaw || '').toUpperCase();
+      if (!solution) return;
+
+      const tokens = leftPart
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean)
+        .slice(0, 5);
+      if (tokens.length === 0) return;
+
+      const pairs: [string, string][] = tokens.map((tok, pIdx) => {
+        if (tok.includes('/')) {
+          const [good, bad] = tok.split('/').map((s) => s.trim().toUpperCase());
+          return [good || 'CARTA', bad || pickDistractor(good || 'CARTA', pIdx)];
+        }
+        const good = tok.toUpperCase();
+        return [good, pickDistractor(good, pIdx + idx)];
+      });
+
+      out.push({
+        id: `wp-round-${idx + 1}`,
+        pairs,
+        solution,
+        hint: hintRaw || 'Trova il filo conduttore creativo tra i 5 indizi.',
+      });
+    } else if (entry && typeof entry === 'object') {
+      const obj = entry as Record<string, unknown>;
+      if (Array.isArray(obj.pairs) && typeof obj.solution === 'string') {
+        const pairs: [string, string][] = (obj.pairs as unknown[])
+          .slice(0, 5)
+          .map((p, pIdx) => {
+            if (Array.isArray(p) && p.length >= 2) {
+              return [String(p[0]).toUpperCase(), String(p[1]).toUpperCase()];
+            }
+            const word = String(p).toUpperCase();
+            return [word, pickDistractor(word, pIdx)];
+          });
+        if (pairs.length > 0) {
+          out.push({
+            id: typeof obj.id === 'string' ? obj.id : `round-${idx + 1}`,
+            pairs,
+            solution: obj.solution.trim().toUpperCase(),
+            hint:
+              typeof obj.hint === 'string' && obj.hint.trim().length > 0
+                ? obj.hint.trim()
+                : 'Trova il concetto che lega le 5 parole.',
+          });
+        }
+      }
+    }
+  });
+
+  return out.length > 0 ? out : DEFAULT_CONFIG.ghigliottinaRounds;
+}
+
+export function parseRuotaPhrases(raw: unknown): RuotaPhrase[] {
+  const out: RuotaPhrase[] = [];
+  const entries: unknown[] = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? raw
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+      : [];
+
+  for (const entry of entries) {
+    if (typeof entry === 'string') {
+      if (entry.includes('|')) {
+        const [cat, phr] = entry.split('|').map((s) => s.trim());
+        if (phr) {
+          out.push({
+            category: (cat || 'MANIFESTO MVCCA').toUpperCase(),
+            phrase: phr.toUpperCase(),
+          });
+        }
+      } else if (entry.trim().length > 2) {
+        out.push({
+          category: 'MANIFESTO MVCCA',
+          phrase: entry.trim().toUpperCase(),
+        });
+      }
+    } else if (entry && typeof entry === 'object') {
+      const obj = entry as Record<string, unknown>;
+      const phrase = String(obj.phrase ?? obj.frase ?? '').trim().toUpperCase();
+      if (phrase.length > 1) {
+        const category = String(obj.category ?? obj.categoria ?? 'MANIFESTO MVCCA')
+          .trim()
+          .toUpperCase();
+        out.push({ category, phrase });
+      }
+    }
+  }
+
+  return out.length > 0 ? out : DEFAULT_CONFIG.ruotaPhrases;
+}
+
 export const DEFAULT_CONFIG: MvccaConfig = {
   gamesEnabled: {
     bowling: true,
@@ -39,15 +271,17 @@ export const DEFAULT_CONFIG: MvccaConfig = {
   defaultTheme: 'riso',
   museumInkUrl: 'https://mvcca.altervista.org/museo/',
   museumRallyUrl: '',
+  startCoins: 50,
+  rewardsList: DEFAULT_REWARDS_LIST,
   ghigliottinaRounds: [
     {
       id: 'round-1',
       pairs: [
         ['STAMPA', 'DIGITALE'],
-        ['ROSA', 'BLU'],
-        ['INDEPENDENT', 'MAGAZINE'],
-        ['CARTA', 'AVIORA'],
-        ['DUPLICATORE', 'INCHIOSTRO'],
+        ['ROSA', 'VIOLA'],
+        ['CARTA', 'PIETRA'],
+        ['INCHIOSTRO', 'SABBIA'],
+        ['DUPLICATORE', 'STAMPANTE'],
       ],
       solution: 'RISOGRAPH',
       hint: 'La macchina stampa preferita del laboratorio MVCCA',
@@ -55,26 +289,26 @@ export const DEFAULT_CONFIG: MvccaConfig = {
     {
       id: 'round-2',
       pairs: [
-        ['CAPPELLO', 'CLOWN'],
-        ['VALDICHIANA', 'BISTECCA'],
-        ['OCCHI', 'CAMALEONTE'],
-        ['PRATO', 'PASCOLO'],
-        ['SUONO', 'MUU'],
+        ['CAPPELLO', 'SCIARPA'],
+        ['VALDICHIANA', 'MAREMMA'],
+        ['CAMALEONTE', 'VOLPE'],
+        ['PASCOLO', 'DESERTO'],
+        ['MUU', 'BAU'],
       ],
       solution: 'CHIANINA',
-      hint: 'Non chiamatela mucca o vacca davanti a una MVCCA',
+      hint: 'Non chiamatela vacca davanti a una MVCCA',
     },
     {
       id: 'round-3',
       pairs: [
-        ['ULTIMO', 'PIANO'],
-        ['TAVOLETTA', 'GRAFICA'],
-        ['CAFFÈ', 'OCCHIAIE'],
-        ['BRIEF', 'AGENZIA'],
-        ['CHIUSI', 'SCUOLA'],
+        ['ULTIMO', 'PRIMO'],
+        ['TAVOLETTA', 'PIETRA'],
+        ['CAFFÈ', 'CAMOMILLA'],
+        ['BRIEF', 'ROMANZO'],
+        ['CHIUSI', 'MILANO'],
       ],
       solution: 'LABORATORIO',
-      hint: 'Il luogo di culto laico in fondo al corridoio',
+      hint: 'Il luogo creativo in fondo al corridoio',
     },
   ],
   ruotaPhrases: [
@@ -122,10 +356,6 @@ const CHIUSI_SOLAR_BY_MONTH: { sunriseMin: number; sunsetMin: number }[] = [
   { sunriseMin: 7 * 60 + 38, sunsetMin: 16 * 60 + 36 }, // Dicembre
 ];
 
-/**
- * Seasonal Live lighting calculation from local date/time & month of year for Chiusi (SI).
- * Differentiates crisp dawn, full day, warm golden sunset, and starry night.
- */
 export function resolveSeasonalLightingFromDate(date: Date): TimeMode {
   const month = Math.max(0, Math.min(11, date.getMonth()));
   const mins = date.getHours() * 60 + date.getMinutes();
@@ -157,6 +387,18 @@ export function parseMvccaConfig(raw: Record<string, unknown>): MvccaConfig {
   const inkUrlRaw = raw.museum_ink_url ?? raw.museumInkUrl;
   const rallyUrlRaw = raw.museum_rally_url ?? raw.museumRallyUrl;
 
+  const startCoinsRaw = raw.start_coins ?? raw.startCoins;
+  const parsedStartCoins =
+    typeof startCoinsRaw === 'number'
+      ? Math.max(0, Math.round(startCoinsRaw))
+      : typeof startCoinsRaw === 'string' && !Number.isNaN(Number(startCoinsRaw))
+        ? Math.max(0, Math.round(Number(startCoinsRaw)))
+        : DEFAULT_CONFIG.startCoins;
+
+  const rewardsRaw = raw.rewards_list ?? raw.rewardsList;
+  const ghigliottinaRaw = raw.ghigliottina_rounds ?? raw.ghigliottinaRounds;
+  const ruotaRaw = raw.ruota_phrases ?? raw.ruotaPhrases;
+
   return {
     gamesEnabled: {
       ...DEFAULT_CONFIG.gamesEnabled,
@@ -175,14 +417,10 @@ export function parseMvccaConfig(raw: Record<string, unknown>): MvccaConfig {
         ? inkUrlRaw.trim()
         : DEFAULT_CONFIG.museumInkUrl,
     museumRallyUrl: typeof rallyUrlRaw === 'string' ? rallyUrlRaw.trim() : DEFAULT_CONFIG.museumRallyUrl,
-    ghigliottinaRounds:
-      Array.isArray(raw.ghigliottinaRounds) && raw.ghigliottinaRounds.length > 0
-        ? (raw.ghigliottinaRounds as MvccaConfig['ghigliottinaRounds'])
-        : DEFAULT_CONFIG.ghigliottinaRounds,
-    ruotaPhrases:
-      Array.isArray(raw.ruotaPhrases) && raw.ruotaPhrases.length > 0
-        ? (raw.ruotaPhrases as MvccaConfig['ruotaPhrases'])
-        : DEFAULT_CONFIG.ruotaPhrases,
+    startCoins: parsedStartCoins,
+    rewardsList: parseRewardsList(rewardsRaw),
+    ghigliottinaRounds: parseGhigliottinaRounds(ghigliottinaRaw),
+    ruotaPhrases: parseRuotaPhrases(ruotaRaw),
     enigmaClues:
       Array.isArray(raw.enigmaClues) && raw.enigmaClues.length >= 3
         ? (raw.enigmaClues as string[])

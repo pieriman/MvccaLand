@@ -42,6 +42,16 @@ export interface RuotaPhrase {
   phrase: string;
 }
 
+export type RewardType = 'boost' | 'trail' | 'heli' | 'hat' | 'badge';
+
+export interface RewardItem {
+  id: string;
+  name: string;
+  cost: number;
+  type: RewardType;
+  description?: string;
+}
+
 export interface MvccaConfig {
   gamesEnabled: Record<GameId, boolean>;
   driveSpeed: number;
@@ -50,6 +60,8 @@ export interface MvccaConfig {
   defaultTheme: ThemeStyle;
   museumInkUrl: string;
   museumRallyUrl: string;
+  startCoins: number;
+  rewardsList: RewardItem[];
   ghigliottinaRounds: GhigliottinaRound[];
   ruotaPhrases: RuotaPhrase[];
   enigmaClues: string[];
@@ -76,6 +88,8 @@ export interface WorldHudSnapshot {
   nearbyCrystalId: number | null;
   isInWater: boolean;
   helicopterActive: boolean;
+  turboActive: boolean;
+  turboCooldown01: number;
   bowlingKnocked: number;
   cansKnocked: number;
 }

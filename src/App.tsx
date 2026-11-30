@@ -10,8 +10,6 @@ import {
   Compass,
   Maximize,
   Minimize,
-  RotateCcw,
-  Target,
   Gem,
   Eye,
   Music,
@@ -21,6 +19,9 @@ import {
   CloudRain,
   Snowflake,
   Wind,
+  Coins,
+  Trophy,
+  Zap,
 } from 'lucide-react';
 import {
   ChiusiWeather,
@@ -33,6 +34,8 @@ import {
   GameId,
   GarageConfig,
   MvccaConfig,
+  RewardItem,
+  RewardType,
   ThemeStyle,
   TimeMode,
   TimeSetting,
@@ -58,6 +61,7 @@ import { Joypad } from './components/Joypad';
 import { Minimap } from './components/Minimap';
 import { GarageModal } from './components/GarageModal';
 import { MapModal } from './components/MapModal';
+import { RewardsModal } from './components/RewardsModal';
 import { ArtworkModal } from './components/ArtworkModal';
 import { OmnichordModal } from './components/OmnichordModal';
 import { GhigliottinaModal } from './games/components/GhigliottinaModal';
@@ -65,20 +69,56 @@ import { RuotaBriefModal } from './games/components/RuotaBriefModal';
 import { CorsaChianineModal } from './games/components/CorsaChianineModal';
 import { SlotCreativaModal } from './games/components/SlotCreativaModal';
 import { EnigmaModal } from './games/components/EnigmaModal';
+import { BowlingModal } from './games/components/BowlingModal';
+import { CansModal } from './games/components/CansModal';
 
 const GARAGE_STORAGE_KEY = 'mvcca_garage_v1';
 const CRYSTALS_STORAGE_KEY = 'mvcca_crystals_v1';
+const COINS_STORAGE_KEY = 'mvcca_coins_v1';
+const REWARDS_STORAGE_KEY = 'mvcca_rewards_v1';
+
+function loadInitialCoins(defaultStart: number): { value: number; hasSaved: boolean } {
+  try {
+    const raw = localStorage.getItem(COINS_STORAGE_KEY);
+    if (raw !== null) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        return { value: Math.round(parsed), hasSaved: true };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { value: defaultStart, hasSaved: false };
+}
+
+function loadUnlockedRewardIds(): string[] {
+  try {
+    const raw = localStorage.getItem(REWARDS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((x): x is string => typeof x === 'string');
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
 
 function loadGarage(): GarageConfig {
   try {
     const raw = localStorage.getItem(GARAGE_STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<GarageConfig>;
-      return {
-        vehicle: parsed.vehicle || 'rally80',
-        color: parsed.color || VEHICLE_COLORS[0].hex,
-        hat: parsed.hat || 'clown',
-      };
+      const parsed = JSON.parse(raw) as Partial<GarageConfig> | null;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return {
+          vehicle: parsed.vehicle || 'rally80',
+          color: parsed.color || VEHICLE_COLORS[0].hex,
+          hat: parsed.hat || 'clown',
+        };
+      }
     }
   } catch {
     // ignore storage errors
@@ -90,11 +130,13 @@ function loadCrystals(): CrystalState {
   try {
     const raw = localStorage.getItem(CRYSTALS_STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<CrystalState>;
-      return {
-        collectedIds: Array.isArray(parsed.collectedIds) ? parsed.collectedIds : [],
-        secretUnlocked: Boolean(parsed.secretUnlocked),
-      };
+      const parsed = JSON.parse(raw) as Partial<CrystalState> | null;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return {
+          collectedIds: Array.isArray(parsed.collectedIds) ? parsed.collectedIds : [],
+          secretUnlocked: Boolean(parsed.secretUnlocked),
+        };
+      }
     }
   } catch {
     // ignore
@@ -141,6 +183,11 @@ export default function App() {
 
   const [garage, setGarage] = useState<GarageConfig>(() => loadGarage());
   const [crystals, setCrystals] = useState<CrystalState>(() => loadCrystals());
+  const initialCoinsMeta = useRef(loadInitialCoins(DEFAULT_CONFIG.startCoins));
+  const [coins, setCoins] = useState<number>(initialCoinsMeta.current.value);
+  const coinsRef = useRef<number>(initialCoinsMeta.current.value);
+  const [unlockedRewardIds, setUnlockedRewardIds] = useState<string[]>(() => loadUnlockedRewardIds());
+
   const [timeSetting, setTimeSetting] = useState<TimeSetting>('live');
   const [timeMode, setTimeMode] = useState<TimeMode>(() =>
     resolveSeasonalLightingFromDate(new Date())
@@ -154,6 +201,9 @@ export default function App() {
     | null
     | 'garage'
     | 'map'
+    | 'rewards'
+    | 'bowling'
+    | 'cans'
     | 'ghigliottina'
     | 'ruota'
     | 'chianine'
@@ -183,12 +233,75 @@ export default function App() {
     isInWater: false,
     inTunnel: false,
     helicopterActive: false,
+    turboActive: false,
+    turboCooldown01: 0,
     bowlingKnocked: 0,
     cansKnocked: 0,
   });
 
   const [crystalToast, setCrystalToast] = useState<string | null>(null);
+  const [engineError, setEngineError] = useState<string | null>(null);
   const isRiso = themeStyle === 'riso';
+
+  const hasRewardType = useCallback(
+    (type: RewardType): boolean => {
+      const list = Array.isArray(config?.rewardsList) ? config.rewardsList : [];
+      return list.some(
+        (item) => item.type === type && unlockedRewardIds.includes(item.id)
+      );
+    },
+    [config?.rewardsList, unlockedRewardIds]
+  );
+
+  const boostUnlocked = hasRewardType('boost');
+  const trailUnlocked = hasRewardType('trail');
+  const heliUnlocked = hasRewardType('heli');
+  const hatUnlocked = hasRewardType('hat');
+
+  const addCoins = useCallback((amount: number) => {
+    const delta = Math.max(0, Math.round(amount));
+    if (delta === 0) return;
+    const next = coinsRef.current + delta;
+    coinsRef.current = next;
+    setCoins(next);
+    try {
+      localStorage.setItem(COINS_STORAGE_KEY, String(next));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const spendCoins = useCallback((amount: number): boolean => {
+    const cost = Math.max(0, Math.round(amount));
+    if (coinsRef.current < cost) return false;
+    const next = coinsRef.current - cost;
+    coinsRef.current = next;
+    setCoins(next);
+    try {
+      localStorage.setItem(COINS_STORAGE_KEY, String(next));
+    } catch {
+      // ignore
+    }
+    return true;
+  }, []);
+
+  const handleUnlockReward = useCallback(
+    (item: RewardItem): boolean => {
+      if (unlockedRewardIds.includes(item.id)) return true;
+      if (!spendCoins(item.cost)) return false;
+      setUnlockedRewardIds((prev) => {
+        const next = [...prev, item.id];
+        try {
+          localStorage.setItem(REWARDS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      return true;
+    },
+    [unlockedRewardIds, spendCoins]
+  );
 
   // Keep body.dataset.state & engine mode synced
   useEffect(() => {
@@ -202,7 +315,9 @@ export default function App() {
       : 'title';
     document.body.dataset.theme = themeStyle;
     if (engineRef.current) {
-      engineRef.current.setPaused(viewMode === 'museum');
+      engineRef.current.setPaused(
+        viewMode === 'museum' || activeModal === 'bowling' || activeModal === 'cans'
+      );
       engineRef.current.setMode(started ? (isModalOrMuseum ? 'modal' : 'playing') : 'title');
     }
   }, [started, activeModal, viewMode, themeStyle]);
@@ -220,6 +335,14 @@ export default function App() {
   useEffect(() => {
     engineRef.current?.applyThemeStyle(themeStyle);
   }, [themeStyle]);
+
+  useEffect(() => {
+    engineRef.current?.setRewardPerks({
+      boostUnlocked,
+      confettiTrailUnlocked: trailUnlocked,
+      goldHeliUnlocked: heliUnlocked,
+    });
+  }, [boostUnlocked, trailUnlocked, heliUnlocked]);
 
   useEffect(() => {
     engineRef.current?.applyWeather(weather);
@@ -275,6 +398,16 @@ export default function App() {
       if (!userToggledThemeRef.current) {
         setThemeStyle(cfg.defaultTheme);
       }
+      if (!initialCoinsMeta.current.hasSaved) {
+        initialCoinsMeta.current.hasSaved = true;
+        coinsRef.current = cfg.startCoins;
+        setCoins(cfg.startCoins);
+        try {
+          localStorage.setItem(COINS_STORAGE_KEY, String(cfg.startCoins));
+        } catch {
+          // ignore
+        }
+      }
       setConfigReady(true);
     });
     return () => {
@@ -302,21 +435,27 @@ export default function App() {
     if (!el) return;
 
     const data = museumData ?? FALLBACK_MUSEUM_DATA;
-    const museumEngine = new MuseumInteriorEngine(el, data, timeMode, {
-      onSelectArtwork: (art) => setSelectedArtwork(art),
-      onNearArtwork: (art) => setNearArtwork(art),
-      onExitMuseum: () => {
-        setSelectedArtwork(null);
-        setViewMode('island');
-        engineRef.current?.teleportTo(PARKING_POS.x, PARKING_POS.z + 10, Math.PI);
-      },
-    });
-    museumEngine.applyWeather(weather);
-    museumEngineRef.current = museumEngine;
-    setMuseumCategories(museumEngine.getCategoryAnchorNames());
+    let museumEngine: MuseumInteriorEngine | null = null;
+    try {
+      museumEngine = new MuseumInteriorEngine(el, data, timeMode, {
+        onSelectArtwork: (art) => setSelectedArtwork(art),
+        onNearArtwork: (art) => setNearArtwork(art),
+        onExitMuseum: () => {
+          setSelectedArtwork(null);
+          setViewMode('island');
+          engineRef.current?.teleportTo(PARKING_POS.x, PARKING_POS.z + 10, Math.PI);
+        },
+      });
+      museumEngine.applyWeather(weather);
+      museumEngineRef.current = museumEngine;
+      setMuseumCategories(museumEngine.getCategoryAnchorNames());
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Errore inizializzazione Museo 3D';
+      setEngineError(msg);
+    }
 
     return () => {
-      museumEngine.dispose();
+      museumEngine?.dispose();
       museumEngineRef.current = null;
       setNearArtwork(null);
     };
@@ -330,13 +469,7 @@ export default function App() {
   // Stable refs for engine callbacks
   const handleTriggerGameRef = useRef<(gameId: GameId) => void>(() => {});
   handleTriggerGameRef.current = (gameId: GameId) => {
-    if (gameId === 'bowling') {
-      engineRef.current?.throwBallAtActiveGame('bowling');
-    } else if (gameId === 'cans') {
-      engineRef.current?.throwBallAtActiveGame('cans');
-    } else {
-      setActiveModal(gameId);
-    }
+    setActiveModal(gameId);
   };
 
   const handleCollectCrystalRef = useRef<(id: number) => void>(() => {});
@@ -352,7 +485,8 @@ export default function App() {
       } catch {
         // ignore
       }
-      setCrystalToast(`Cristallo Blu #${id} raccolto! (${next.collectedIds.length}/3)`);
+      setCrystalToast(`Cristallo Blu #${id} raccolto! (${next.collectedIds.length}/3 · +15 🪙)`);
+      addCoins(15);
       window.setTimeout(() => setCrystalToast(null), 3500);
       return next;
     });
@@ -363,16 +497,27 @@ export default function App() {
     const el = canvasMountRef.current;
     if (!el) return;
 
-    const engine = new MvccaWorldEngine(el, config, garage, timeMode, themeStyle, crystals, {
-      onHudUpdate: (snap) => setHud(snap),
-      onTriggerGame: (gid) => handleTriggerGameRef.current(gid),
-      onCollectCrystal: (cid) => handleCollectCrystalRef.current(cid),
-    });
-    engine.setMode(autostart ? 'playing' : 'title');
-    engineRef.current = engine;
+    let engine: MvccaWorldEngine | null = null;
+    try {
+      engine = new MvccaWorldEngine(el, config, garage, timeMode, themeStyle, crystals, {
+        onHudUpdate: (snap) => setHud(snap),
+        onTriggerGame: (gid) => handleTriggerGameRef.current(gid),
+        onCollectCrystal: (cid) => handleCollectCrystalRef.current(cid),
+      });
+      engine.setRewardPerks({
+        boostUnlocked,
+        confettiTrailUnlocked: trailUnlocked,
+        goldHeliUnlocked: heliUnlocked,
+      });
+      engine.setMode(autostart ? 'playing' : 'title');
+      engineRef.current = engine;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Contesto WebGL non disponibile';
+      setEngineError(msg);
+    }
 
     return () => {
-      engine.dispose();
+      engine?.dispose();
       engineRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -553,6 +698,32 @@ export default function App() {
           aria-hidden="true"
           className="riso-paper-grain fixed inset-0 z-10 pointer-events-none"
         />
+      )}
+
+      {/* WebGL Engine Fallback Notice if browser blocks WebGL */}
+      {engineError && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 riso-box px-4 py-2 text-xs font-extrabold text-[#181818] pointer-events-auto">
+          ⚠️ Vista 3D non disponibile ({engineError}) · Le attrazioni interattive restano attive.
+        </div>
+      )}
+
+      {/* Brief Startup Loading Card while WordPress config initializes */}
+      {!started && !configReady && (
+        <div
+          data-testid="loading-splash"
+          className="fixed inset-0 z-40 flex items-center justify-center sm:justify-start p-5 sm:p-12 pointer-events-none"
+        >
+          <div className="riso-box px-6 py-5 pointer-events-auto">
+            <div className="flex items-center gap-3">
+              <span className="px-2.5 py-1 text-base font-extrabold bg-[#181818] text-[#FAF7F0]">
+                MVCCA
+              </span>
+              <span className="text-xs font-extrabold uppercase tracking-wider text-[#FF48B0]">
+                Caricamento isola di Chiusi...
+              </span>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* INITIAL WELCOME CHOICE POPUP */}
@@ -770,6 +941,34 @@ export default function App() {
 
             {/* Top-Right Utility Controls */}
             <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto">
+              {/* Persistent Coin Wallet + Rewards Shop */}
+              <div
+                data-testid="coins-badge"
+                title="Portafoglio Monete MVCCA"
+                className={`px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 tabular-nums ${
+                  isRiso
+                    ? 'border-2 border-[#181818] bg-[#FFB511] text-[#181818] shadow-[3px_3px_0_#181818]'
+                    : 'rounded-xl bg-[#FFB511] text-[#1E242E] shadow-sm'
+                }`}
+              >
+                <Coins className="h-3.5 w-3.5" />
+                <span>{coins} Monete</span>
+              </div>
+
+              <button
+                type="button"
+                data-testid="btn-open-rewards"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setActiveModal('rewards');
+                }}
+                aria-label="Apri Negozio Premi"
+                className="riso-btn px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Trophy className="h-3.5 w-3.5 text-[#FF48B0]" />
+                <span>Premi</span>
+              </button>
+
               {weather && seaState && (
                 <div
                   data-testid="weather-badge"
@@ -972,6 +1171,34 @@ export default function App() {
                     <span className="tabular-nums">{crystals.collectedIds.length}/3 Cristalli</span>
                   </div>
                 </div>
+
+                {boostUnlocked && (
+                  <button
+                    type="button"
+                    data-testid="btn-turbo"
+                    disabled={hud.turboCooldown01 > 0}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      engineRef.current?.triggerTurbo();
+                    }}
+                    className={`pointer-events-auto px-3.5 py-2.5 text-xs font-extrabold flex items-center gap-1.5 ${
+                      hud.turboActive
+                        ? 'riso-btn-pink animate-pulse'
+                        : hud.turboCooldown01 > 0
+                          ? 'riso-btn opacity-55 cursor-not-allowed'
+                          : 'riso-btn-pink'
+                    }`}
+                  >
+                    <Zap className="h-4 w-4" />
+                    <span>
+                      {hud.turboActive
+                        ? 'TURBO ATTIVO!'
+                        : hud.turboCooldown01 > 0
+                          ? `Ricarica ${Math.ceil(hud.turboCooldown01 * 4.2)}s`
+                          : 'Turbo [Shift]'}
+                    </span>
+                  </button>
+                )}
               </div>
 
               {/* Contextual Interactive Prompt */}
@@ -988,54 +1215,6 @@ export default function App() {
                   >
                     <span>🏫 Parcheggiato all’IIS Valdichiana · Entra nel Museo (Ultimo Piano)</span>
                   </button>
-                )}
-
-                {nearbyGame && nearbyGame.id === 'bowling' && (
-                  <div className="riso-box px-4 py-2.5 flex flex-wrap items-center gap-3">
-                    <div className="text-xs font-extrabold">
-                      🎳 {nearbyGameLabel} · Abbattuti:{' '}
-                      <span className={`tabular-nums ${isRiso ? 'text-[#FF48B0]' : 'text-[#E85D4A]'}`}>
-                        {hud.bowlingKnocked}/10
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => engineRef.current?.throwBallAtActiveGame('bowling')}
-                      className="riso-btn-pink px-3 py-1 text-xs font-extrabold flex items-center gap-1"
-                    >
-                      <Target className="h-3.5 w-3.5" /> Lancia Palla [E]
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => engineRef.current?.resetBowlingPins()}
-                      className="riso-btn px-3 py-1 text-xs font-extrabold flex items-center gap-1"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" /> Reset Birilli
-                    </button>
-                  </div>
-                )}
-
-                {nearbyGame && nearbyGame.id === 'cans' && (
-                  <div className="riso-box-blue px-4 py-2.5 flex flex-wrap items-center gap-3">
-                    <div className="text-xs font-extrabold">
-                      🥫 {nearbyGameLabel} · Abbattuti:{' '}
-                      <span className="tabular-nums text-[#0078BF]">{hud.cansKnocked}/6</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => engineRef.current?.throwBallAtActiveGame('cans')}
-                      className="riso-btn-pink px-3 py-1 text-xs font-extrabold flex items-center gap-1"
-                    >
-                      <Target className="h-3.5 w-3.5" /> Lancia Palla 3D [E]
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => engineRef.current?.resetCansPyramid()}
-                      className="riso-btn px-3 py-1 text-xs font-extrabold flex items-center gap-1"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" /> Reset Barattoli
-                    </button>
-                  </div>
                 )}
 
                 {nearbyGame && nearbyGame.id === 'omnichord' && (
@@ -1080,6 +1259,7 @@ export default function App() {
                 {nearbyGame && nearbyGame.mode === 'modal' && nearbyGame.id !== 'omnichord' && (
                   <button
                     type="button"
+                    data-testid={`btn-play-${nearbyGame.id}`}
                     onClick={() => setActiveModal(nearbyGame.id as typeof activeModal)}
                     className="riso-btn-pink px-5 py-2.5 text-sm font-extrabold"
                   >
@@ -1165,7 +1345,20 @@ export default function App() {
         <GarageModal
           themeStyle={themeStyle}
           garage={garage}
+          hatUnlocked={hatUnlocked}
           onChange={handleGarageChange}
+          onOpenRewards={() => setActiveModal('rewards')}
+          onClose={() => setActiveModal(null)}
+        />
+      )}
+
+      {activeModal === 'rewards' && (
+        <RewardsModal
+          themeStyle={themeStyle}
+          coins={coins}
+          rewardsList={config.rewardsList}
+          unlockedIds={unlockedRewardIds}
+          onUnlockReward={handleUnlockReward}
           onClose={() => setActiveModal(null)}
         />
       )}
@@ -1188,24 +1381,62 @@ export default function App() {
 
       {activeModal === 'ghigliottina' && (
         <GhigliottinaModal
+          themeStyle={themeStyle}
           rounds={config.ghigliottinaRounds}
+          onAddCoins={addCoins}
           onClose={() => setActiveModal(null)}
         />
       )}
 
       {activeModal === 'ruota' && (
         <RuotaBriefModal
+          themeStyle={themeStyle}
           phrases={config.ruotaPhrases}
+          coins={coins}
+          onSpendCoins={spendCoins}
+          onAddCoins={addCoins}
           onClose={() => setActiveModal(null)}
         />
       )}
 
       {activeModal === 'chianine' && (
-        <CorsaChianineModal onClose={() => setActiveModal(null)} />
+        <CorsaChianineModal
+          themeStyle={themeStyle}
+          coins={coins}
+          onSpendCoins={spendCoins}
+          onAddCoins={addCoins}
+          onClose={() => setActiveModal(null)}
+        />
       )}
 
       {activeModal === 'slot' && (
-        <SlotCreativaModal onClose={() => setActiveModal(null)} />
+        <SlotCreativaModal
+          themeStyle={themeStyle}
+          coins={coins}
+          onSpendCoins={spendCoins}
+          onAddCoins={addCoins}
+          onClose={() => setActiveModal(null)}
+        />
+      )}
+
+      {activeModal === 'bowling' && (
+        <BowlingModal
+          themeStyle={themeStyle}
+          coins={coins}
+          onSpendCoins={spendCoins}
+          onAddCoins={addCoins}
+          onClose={() => setActiveModal(null)}
+        />
+      )}
+
+      {activeModal === 'cans' && (
+        <CansModal
+          themeStyle={themeStyle}
+          coins={coins}
+          onSpendCoins={spendCoins}
+          onAddCoins={addCoins}
+          onClose={() => setActiveModal(null)}
+        />
       )}
 
       {activeModal === 'enigma' && (

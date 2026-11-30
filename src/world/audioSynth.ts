@@ -673,6 +673,132 @@ class MvccaAudioSynth {
       setTimeout(() => this.playTone(n, 0.22, 'triangle', 0.09), idx * 90);
     });
   }
+
+  /**
+   * Dramatic downward buzzer/chord when Ghigliottina prize halves.
+   */
+  public playGhigliottinaHalf(): void {
+    this.enableIfDisabled();
+    this.ensureContext();
+    if (this.ctx?.state === 'suspended') void this.ctx.resume();
+    if (!this.enabled || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    [330, 247, 175].forEach((freq, idx) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, t + idx * 0.07);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.78, t + idx * 0.07 + 0.14);
+      g.gain.setValueAtTime(0.08, t + idx * 0.07);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + idx * 0.07 + 0.16);
+      osc.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(t + idx * 0.07);
+      osc.stop(t + idx * 0.07 + 0.18);
+    });
+  }
+
+  /**
+   * Crisp wooden/brass peg tick-clang as Ruota del Brief pegs pass under the top flapper.
+   */
+  public playWheelClang(speedNorm = 1): void {
+    this.enableIfDisabled();
+    this.ensureContext();
+    if (this.ctx?.state === 'suspended') void this.ctx.resume();
+    if (!this.enabled || !this.ctx) return;
+    const t = this.ctx.currentTime;
+
+    const osc = this.ctx.createOscillator();
+    const overtone = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    const pitch = 780 + Math.min(280, speedNorm * 240);
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(pitch, t);
+    osc.frequency.exponentialRampToValueAtTime(340, t + 0.045);
+    overtone.type = 'sine';
+    overtone.frequency.setValueAtTime(pitch * 2.15, t);
+    overtone.frequency.exponentialRampToValueAtTime(880, t + 0.035);
+
+    g.gain.setValueAtTime(0.085, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.052);
+    osc.connect(g);
+    overtone.connect(g);
+    g.connect(this.ctx.destination);
+    osc.start(t);
+    overtone.start(t);
+    osc.stop(t + 0.06);
+    overtone.stop(t + 0.06);
+  }
+
+  /**
+   * Mechanical slot lever ratchet sound.
+   */
+  public playLeverPull(): void {
+    this.enableIfDisabled();
+    this.ensureContext();
+    if (this.ctx?.state === 'suspended') void this.ctx.resume();
+    if (!this.enabled || !this.ctx) return;
+    [0, 0.055, 0.11].forEach((offset, i) => {
+      setTimeout(() => this.playTone(220 + i * 75, 0.045, 'square', 0.065), offset * 1000);
+    });
+  }
+
+  public playReelTick(): void {
+    if (!this.enabled || !this.ctx) return;
+    this.playTone(620 + Math.random() * 90, 0.028, 'triangle', 0.045);
+  }
+
+  public playReelLock(reelIndex = 0): void {
+    if (!this.enabled || !this.ctx) return;
+    this.playTone(240 + reelIndex * 70, 0.08, 'square', 0.08);
+    setTimeout(() => this.playTone(480 + reelIndex * 110, 0.06, 'triangle', 0.07), 22);
+  }
+
+  /**
+   * Metallic coin clink chime for coin rain & rewards.
+   */
+  public playCoinClink(intensity = 1): void {
+    this.enableIfDisabled();
+    this.ensureContext();
+    if (this.ctx?.state === 'suspended') void this.ctx.resume();
+    if (!this.enabled || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    const base = 1750 + Math.random() * 480;
+    [1, 1.48].forEach((mult, idx) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(base * mult, t + idx * 0.025);
+      g.gain.setValueAtTime(Math.min(0.11, 0.055 * intensity), t + idx * 0.025);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + idx * 0.025 + 0.16);
+      osc.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(t + idx * 0.025);
+      osc.stop(t + idx * 0.025 + 0.18);
+    });
+  }
+
+  /**
+   * Rising turbo exhaust whoosh when boost reward is triggered.
+   */
+  public playTurboWhoosh(): void {
+    if (!this.enabled || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(140, t);
+    osc.frequency.exponentialRampToValueAtTime(620, t + 0.25);
+    osc.frequency.exponentialRampToValueAtTime(280, t + 0.65);
+    g.gain.setValueAtTime(0.09, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.68);
+    osc.connect(g);
+    g.connect(this.ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.7);
+  }
 }
 
 export const audioSynth = new MvccaAudioSynth();

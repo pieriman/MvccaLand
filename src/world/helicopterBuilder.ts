@@ -8,6 +8,7 @@ export interface HelicopterRig {
   tailRotor: THREE.Mesh;
   cableLine: THREE.Mesh;
   applyTheme: (theme: ThemeStyle) => void;
+  setGoldMode: (gold: boolean) => void;
 }
 
 export function buildMvccaHelicopter(): HelicopterRig {
@@ -134,12 +135,54 @@ export function buildMvccaHelicopter(): HelicopterRig {
   cableLine.position.set(0, -2.5, 0);
   group.add(cableLine);
 
-  const applyTheme = (theme: ThemeStyle) => {
-    const isRiso = theme === 'riso';
+  let isGoldMode = false;
+  let currentTheme: ThemeStyle = 'riso';
+
+  const syncMaterials = () => {
+    const isRiso = currentTheme === 'riso';
     risoVisual.visible = isRiso;
     rallyVisual.visible = !isRiso;
-    tailRotor.material = isRiso ? risoStripeMat : rallyRedMat;
+
+    if (isGoldMode) {
+      risoBodyMat.color.setHex(0xffd24c);
+      risoBodyMat.metalness = 0.72;
+      risoBodyMat.roughness = 0.24;
+      risoStripeMat.color.setHex(0xfff1a8);
+      risoTailMat.color.setHex(0xd49b1a);
+      risoTailMat.metalness = 0.65;
+
+      rallyCreamMat.color.setHex(0xffd24c);
+      rallyCreamMat.metalness = 0.78;
+      rallyCreamMat.roughness = 0.18;
+      rallyRedMat.color.setHex(0xb8760b);
+      rallyRedMat.metalness = 0.65;
+      tailRotor.material = risoStripeMat;
+    } else {
+      risoBodyMat.color.setHex(RISO_HEX.paper);
+      risoBodyMat.metalness = 0.0;
+      risoBodyMat.roughness = 0.65;
+      risoStripeMat.color.setHex(RISO_HEX.pink);
+      risoTailMat.color.setHex(RISO_HEX.blue);
+      risoTailMat.metalness = 0.0;
+
+      rallyCreamMat.color.setHex(0xf4efe3);
+      rallyCreamMat.metalness = 0.18;
+      rallyCreamMat.roughness = 0.28;
+      rallyRedMat.color.setHex(0xd94238);
+      rallyRedMat.metalness = 0.15;
+      tailRotor.material = isRiso ? risoStripeMat : rallyRedMat;
+    }
   };
 
-  return { group, mainRotor, tailRotor, cableLine, applyTheme };
+  const applyTheme = (theme: ThemeStyle) => {
+    currentTheme = theme;
+    syncMaterials();
+  };
+
+  const setGoldMode = (gold: boolean) => {
+    isGoldMode = gold;
+    syncMaterials();
+  };
+
+  return { group, mainRotor, tailRotor, cableLine, applyTheme, setGoldMode };
 }
