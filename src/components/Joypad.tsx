@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { ThemeStyle } from '../types/config';
+import { applySoftJoypadCurve } from '../world/controlCurves';
 
 interface Props {
   themeStyle: ThemeStyle;
@@ -11,7 +12,7 @@ export const Joypad: React.FC<Props> = ({ themeStyle, onChange }) => {
   const [knob, setKnob] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
   const activePointerId = useRef<number | null>(null);
-  const maxR = 36;
+  const maxR = 40;
   const isRiso = themeStyle === 'riso';
 
   const updateFromClient = (clientX: number, clientY: number) => {
@@ -28,7 +29,8 @@ export const Joypad: React.FC<Props> = ({ themeStyle, onChange }) => {
       dy = (dy / dist) * maxR;
     }
     setKnob({ x: dx, y: dy });
-    onChange(dx / maxR, -dy / maxR);
+    const curved = applySoftJoypadCurve(dx / maxR, -dy / maxR);
+    onChange(curved.steer, curved.throttle);
   };
 
   const handlePointerDown = (e: React.PointerEvent) => {

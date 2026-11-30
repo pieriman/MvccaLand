@@ -28,6 +28,13 @@ import {
   tunnelFloorHeightAt,
 } from './terrainMath';
 import {
+  GOKART_CONTROL_POINTS,
+  GOKART_START_GATE,
+  GOKART_TRACK_WIDTH,
+  GOKART_TRACK_Y,
+  distanceToGokartTrack,
+} from './gokartTrack';
+import {
   RALLY_HEX,
   RISO_HEX,
   addInkEdges,
@@ -165,8 +172,8 @@ export function buildTerrainAndNature(
     rallyOut[idx * 3 + 2] = tmp.b;
   };
 
-  // 1. 460x460m Irregular Island Terrain Mesh (carved cleanly along tunnel corridors!)
-  const segs = 144;
+  // 1. Irregular Island Terrain Mesh (matched 1:1 with cannon-es Heightfield!)
+  const segs = 192;
   const geo = new THREE.PlaneGeometry(ISLAND_SIZE, ISLAND_SIZE, segs, segs);
   geo.rotateX(-Math.PI / 2);
 
@@ -195,10 +202,10 @@ export function buildTerrainAndNature(
   terrainMesh.receiveShadow = !isSoftwareGl;
   group.add(terrainMesh);
 
-  // 1b. Hill Overpass Roof Cap Mesh (bridges over the carved subterranean cross-tunnels seamlessly)
+  // 1b. Hill Overpass Roof Cap Mesh (strictly inside inner portal spans so tunnel entrances stay 100% open!)
   const capW = 104;
   const capD = 76;
-  const capGeo = new THREE.PlaneGeometry(capW, capD, 64, 48);
+  const capGeo = new THREE.PlaneGeometry(capW, capD, 96, 72);
   capGeo.rotateX(-Math.PI / 2);
   const capPos = capGeo.attributes.position;
   const capRisoColors = new Float32Array(capPos.count * 3);
@@ -211,8 +218,12 @@ export function buildTerrainAndNature(
     const wz = capPos.getZ(i) + capCenterZ;
     const surfH = groundHeightAt(wx, wz);
     const tMask = tunnelCorridorMask(wx, wz);
-    // Where over the carved tunnel corridor and hill is well above tunnel ceiling, match surfH seamlessly; else tuck below terrain
-    const wy = tMask > 0.01 && surfH > TUNNEL_CEILING_Y + 0.35 ? surfH : surfH - 0.55;
+    const insideNS = Math.abs(wx) <= 10.5 && wz <= -16.5 && wz >= -79.5;
+    const insideEW = Math.abs(wz - TUNNEL_EW.z) <= 10.5 && wx >= -51.5 && wx <= 41.5;
+    const wy =
+      (insideNS || insideEW) && tMask > 0.01 && surfH > TUNNEL_CEILING_Y + 0.45
+        ? surfH
+        : surfH - 4.0;
     capPos.setY(i, wy);
     computeVertexThemeColors(wx, wz, surfH, capRisoColors, capRallyColors, i);
   }
@@ -224,8 +235,8 @@ export function buildTerrainAndNature(
   capMesh.receiveShadow = !isSoftwareGl;
   group.add(capMesh);
 
-  // 2. Cannon-es Heightfield matching tunnelFloorHeightAt (lower surface inside tunnels)
-  const hfSegs = 110;
+  // 2. Cannon-es Heightfield matching visual terrain grid 1:1
+  const hfSegs = 192;
   const elementSize = ISLAND_SIZE / hfSegs;
   const matrix: number[][] = [];
   for (let ix = 0; ix <= hfSegs; ix++) {
@@ -328,6 +339,71 @@ export function buildTerrainAndNature(
     group.add(centerIsland);
   }
 
+  // 3a. ~1000m GO-KART PENINSULA CIRCUIT + RED/WHITE RACING CURBS ("Cordoli") + CHECKERED LINE
+  const gkPts3 = GOKART_CONTROL_POINTS.map((p) => new THREE.Vector3(p.x, GOKART_TRACK_Y + 0.13, p.z));
+  const gkCurve = new THREE.CatmullRomCurve3(gkPts3, true, 'catmullrom', 0.5);
+  const gkDivisions = 324;
+
+  const gokartTrackMat = new THREE.MeshStandardMaterial({
+    color: 0x2f333b,
+    roughness: 0.78,
+    metalness: 0.04,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const gkRibbonGeo = buildRoadRibbonGeometry(gkCurve, gkDivisions, GOKART_TRACK_WIDTH, 0.0, GOKART_TRACK_Y + 0.13);
+  const gkTrackMesh = new THREE.Mesh(gkRibbonGeo, gokartTrackMat);
+  gkTrackMesh.receiveShadow = !isSoftwareGl;
+  group.add(gkTrackMesh);
+
+  const curbMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.65,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  group.add(buildAlternatingCurbGeometry(gkCurve, gkDivisions, GOKART_TRACK_WIDTH * 0.5, 0.85, GOKART_TRACK_Y + 0.145, 1, curbMat));
+  group.add(buildAlternatingCurbGeometry(gkCurve, gkDivisions, GOKART_TRACK_WIDTH * 0.5, 0.85, GOKART_TRACK_Y + 0.145, -1, curbMat));
+
+  const gkWhiteLineMat = new THREE.MeshBasicMaterial({
+    color: 0xfaf7f0,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  const gkLeftLine = buildRoadSideStripGeometry(gkCurve, gkDivisions, GOKART_TRACK_WIDTH * 0.48, 0.22, 0.15, 1, GOKART_TRACK_Y);
+  const gkRightLine = buildRoadSideStripGeometry(gkCurve, gkDivisions, GOKART_TRACK_WIDTH * 0.48, 0.22, 0.15, -1, GOKART_TRACK_Y);
+  group.add(new THREE.Mesh(gkLeftLine, gkWhiteLineMat), new THREE.Mesh(gkRightLine, gkWhiteLineMat));
+
+  // Checkered Start / Finish Line across the straight at GOKART_START_GATE
+  const checkCanvas = document.createElement('canvas');
+  checkCanvas.width = 256;
+  checkCanvas.height = 64;
+  const cCtx = checkCanvas.getContext('2d')!;
+  for (let row = 0; row < 2; row++) {
+    for (let col = 0; col < 12; col++) {
+      cCtx.fillStyle = (row + col) % 2 === 0 ? '#181818' : '#FAF7F0';
+      cCtx.fillRect(col * (256 / 12), row * 32, Math.ceil(256 / 12), 32);
+    }
+  }
+  const checkTex = new THREE.CanvasTexture(checkCanvas);
+  checkTex.colorSpace = THREE.SRGBColorSpace;
+  const startStripe = new THREE.Mesh(
+    new THREE.PlaneGeometry(GOKART_TRACK_WIDTH - 0.6, 2.2),
+    new THREE.MeshBasicMaterial({
+      map: checkTex,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    })
+  );
+  startStripe.rotation.x = -Math.PI / 2;
+  startStripe.rotation.z = GOKART_START_GATE.rotY;
+  startStripe.position.set(GOKART_START_GATE.x, GOKART_TRACK_Y + 0.18, GOKART_START_GATE.z);
+  group.add(startStripe);
+
   // 3b. TWO INTERSECTING UNDERGROUND TUNNELS UNDER SCHOOL HILL (N-S & E-W crossing at (0, -46))
   const tunnelWallMat = new THREE.MeshStandardMaterial({
     color: 0xeae3d3,
@@ -423,74 +499,104 @@ export function buildTerrainAndNature(
     group.add(bar);
   }
 
-  // Segmented Physics Overpass Slabs above the tunnels (bottom at TUNNEL_CEILING_Y = 7.4, top aligned to groundHeightAt!)
+  // Segmented Flat Tunnel Floor Static Physics Slabs (guarantee smooth tunnel floor with zero seam bumps!)
+  const addTunnelFloorSlab = (cx: number, cz: number, w: number, d: number) => {
+    const b = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+    b.addShape(new CANNON.Box(new CANNON.Vec3(w / 2, 0.25, d / 2)));
+    b.position.set(cx, TUNNEL_FLOOR_Y - 0.25, cz);
+    tunnelColliders.push(b);
+  };
+  addTunnelFloorSlab(0, -47, 11.4, 82); // N-S corridor (-88..-6)
+  addTunnelFloorSlab(-5, TUNNEL_EW.z, 108, 11.4); // E-W corridor (-59..+49)
+
+  // Segmented Physics Overpass Slabs above the tunnels (strictly inside portal bounds so mouths stay open!)
   const addOverpassSlab = (cx: number, cz: number, w: number, d: number) => {
-    const topY = Math.max(TUNNEL_CEILING_Y + 0.35, groundHeightAt(cx, cz));
+    const topY = Math.max(TUNNEL_CEILING_Y + 0.4, groundHeightAt(cx, cz));
     const h = topY - TUNNEL_CEILING_Y;
     const b = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
     b.addShape(new CANNON.Box(new CANNON.Vec3(w / 2, h / 2, d / 2)));
     b.position.set(cx, TUNNEL_CEILING_Y + h / 2, cz);
     tunnelColliders.push(b);
   };
-  for (let z = -77; z <= -17; z += 8) {
-    addOverpassSlab(0, z, 11.6, 8.2);
+  for (let z = -75; z <= -21; z += 7.5) {
+    addOverpassSlab(0, z, 11.6, 7.6);
   }
-  for (let x = -49; x <= 37; x += 8) {
-    if (Math.abs(x) < 4) continue; // covered by N-S center slab
-    addOverpassSlab(x, TUNNEL_EW.z, 8.2, 11.6);
+  for (let x = -47; x <= 37; x += 7.5) {
+    if (Math.abs(x) < 4) continue;
+    addOverpassSlab(x, TUNNEL_EW.z, 7.6, 11.6);
   }
-  // Extra hillside flank slabs near central school plateau
   addOverpassSlab(0, SCHOOL_POS.z, 18, 18);
 
-  // 4 Concrete Portal Arches + Directional Signs (positioned flush with hill cut slope)
+  // 4 Prominent Protruding Vaulted Concrete Portal Arches + Flared Wing Walls (unmistakably open from afar!)
   const signTexNS = createTunnelSignTexture('GALLERIA CHIUSI · N-S', 'CENTRO / SCUOLA SOPRA', '#FF48B0');
   const signTexEW = createTunnelSignTexture('GALLERIA FONTANELLE · E-O', 'PARCHEGGIO / LAGHETTO', '#0078BF');
+  const archNeonMat = new THREE.MeshStandardMaterial({
+    color: 0xffd56b,
+    emissive: 0xffc642,
+    emissiveIntensity: 0.85,
+    roughness: 0.25,
+  });
 
   const buildPortalArch = (px: number, pz: number, rotY: number, signTex: THREE.CanvasTexture) => {
     const arch = new THREE.Group();
     arch.position.set(px, TUNNEL_FLOOR_Y, pz);
     arch.rotation.y = rotY;
 
-    const pL = new THREE.Mesh(new THREE.BoxGeometry(1.7, 6.2, 3.4), tunnelPortalMat);
-    pL.position.set(-TUNNEL_HALF_W - 0.75, 3.1, 0);
+    const pL = new THREE.Mesh(new THREE.BoxGeometry(1.9, 6.4, 5.2), tunnelPortalMat);
+    pL.position.set(-TUNNEL_HALF_W - 0.85, 3.2, 0);
     addInkEdges(pL);
-    const pR = new THREE.Mesh(new THREE.BoxGeometry(1.7, 6.2, 3.4), tunnelPortalMat);
-    pR.position.set(TUNNEL_HALF_W + 0.75, 3.1, 0);
+    const pR = new THREE.Mesh(new THREE.BoxGeometry(1.9, 6.4, 5.2), tunnelPortalMat);
+    pR.position.set(TUNNEL_HALF_W + 0.85, 3.2, 0);
     addInkEdges(pR);
-    const lintel = new THREE.Mesh(new THREE.BoxGeometry(TUNNEL_HALF_W * 2 + 3.2, 1.5, 3.6), tunnelPortalMat);
-    lintel.position.set(0, 5.55, 0);
+
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(TUNNEL_HALF_W * 2 + 3.8, 1.75, 5.4), tunnelPortalMat);
+    lintel.position.set(0, 5.8, 0);
     addInkEdges(lintel);
 
+    // Flared concrete retaining wing walls flanking the open road approach
+    for (const sgn of [-1, 1]) {
+      const wing = new THREE.Mesh(new THREE.BoxGeometry(0.9, 4.4, 5.4), tunnelWallMat);
+      wing.position.set(sgn * (TUNNEL_HALF_W + 2.4), 2.2, 3.8);
+      wing.rotation.y = sgn * -0.34;
+      addInkEdges(wing);
+      arch.add(wing);
+    }
+
+    // Glowing portal rim highlight so opening reads clearly day & night
+    const rimStrip = new THREE.Mesh(new THREE.BoxGeometry(TUNNEL_HALF_W * 2 + 0.6, 0.22, 0.28), archNeonMat);
+    rimStrip.position.set(0, 4.92, 2.72);
+    arch.add(rimStrip);
+
     const sign = new THREE.Mesh(
-      new THREE.PlaneGeometry(6.8, 1.1),
+      new THREE.PlaneGeometry(7.6, 1.2),
       new THREE.MeshBasicMaterial({ map: signTex })
     );
-    sign.position.set(0, 5.55, 1.84);
+    sign.position.set(0, 5.82, 2.74);
 
     const signBack = sign.clone();
     signBack.rotation.y = Math.PI;
-    signBack.position.set(0, 5.55, -1.84);
+    signBack.position.set(0, 5.82, -2.74);
 
     arch.add(pL, pR, lintel, sign, signBack);
     group.add(arch);
   };
 
-  buildPortalArch(0, TUNNEL_NS.zMax - 3.5, 0, signTexNS); // South portal (-13.5)
-  buildPortalArch(0, TUNNEL_NS.zMin + 2.5, Math.PI, signTexNS); // North portal (-79.5)
-  buildPortalArch(TUNNEL_EW.xMax - 3.5, TUNNEL_EW.z, Math.PI / 2, signTexEW); // East portal (+40.5)
-  buildPortalArch(TUNNEL_EW.xMin + 2.5, TUNNEL_EW.z, -Math.PI / 2, signTexEW); // West portal (-51.5)
+  buildPortalArch(0, -15.5, 0, signTexNS); // South portal
+  buildPortalArch(0, -80.5, Math.PI, signTexNS); // North portal
+  buildPortalArch(41.5, TUNNEL_EW.z, Math.PI / 2, signTexEW); // East portal
+  buildPortalArch(-51.5, TUNNEL_EW.z, -Math.PI / 2, signTexEW); // West portal
 
   // 4. Dual-Theme Ocean & Eastern Pond with 4-Level Real-Wind Wave Displacement
   const oceanUniforms: OceanUniforms = {
     uTime: { value: 0 },
     uWavePhase: { value: 0 },
     uTheme: { value: 0 },
-    uWaveAmp: { value: 0.18 },
-    uFoamThreshold: { value: 0.82 },
+    uWaveAmp: { value: 0.22 },
+    uFoamThreshold: { value: 0.78 },
     uWindDirX: { value: 0.7 },
     uWindDirZ: { value: 0.7 },
   };
-  const oceanGeo = new THREE.PlaneGeometry(1300, 1300, 112, 112);
+  const oceanGeo = new THREE.PlaneGeometry(1550, 1550, 144, 144);
   oceanGeo.rotateX(-Math.PI / 2);
   const oceanMaterial = new THREE.MeshStandardMaterial({
     color: RISO_HEX.paper,
@@ -559,7 +665,7 @@ export function buildTerrainAndNature(
       );
   };
   const oceanMesh = new THREE.Mesh(oceanGeo, oceanMaterial);
-  oceanMesh.position.y = WATER_LEVEL;
+  oceanMesh.position.set(0, WATER_LEVEL, -95);
   group.add(oceanMesh);
 
   const pondGeo = new THREE.CircleGeometry(POND_RADIUS + 1.5, 36);
@@ -611,15 +717,16 @@ export function buildTerrainAndNature(
 
   let gPlaced = 0;
   let attempts = 0;
-  while (gPlaced < GRASS_COUNT && attempts < 28000) {
+  while (gPlaced < GRASS_COUNT && attempts < 34000) {
     attempts++;
     const x = (rand() - 0.5) * 380;
-    const z = (rand() - 0.5) * 380;
+    const z = -370 + rand() * 555;
     if (isPointInWater(x, z)) continue;
     const surf = getSurfaceType(x, z);
     if (surf !== 'grass' && surf !== 'wheat') continue;
     if (Math.abs(x) < 20 && Math.abs(z + 46) < 20) continue;
     if (tunnelCorridorMask(x, z) > 0.05) continue;
+    if (z < -160 && distanceToGokartTrack(x, z).dist < 7.2) continue;
 
     const y = groundHeightAt(x, z);
     const scale = 0.72 + rand() * 0.72;
@@ -645,15 +752,16 @@ export function buildTerrainAndNature(
 
   let fPlaced = 0;
   attempts = 0;
-  while (fPlaced < FLOWER_COUNT && attempts < 22000) {
+  while (fPlaced < FLOWER_COUNT && attempts < 26000) {
     attempts++;
     const x = (rand() - 0.5) * 370;
-    const z = (rand() - 0.5) * 370;
+    const z = -365 + rand() * 545;
     if (isPointInWater(x, z)) continue;
     const surf = getSurfaceType(x, z);
     if (surf !== 'grass') continue;
     if (Math.abs(x) < 20 && Math.abs(z + 46) < 20) continue;
     if (tunnelCorridorMask(x, z) > 0.05) continue;
+    if (z < -160 && distanceToGokartTrack(x, z).dist < 7.2) continue;
 
     const roadDist = distanceToRoadNetwork(x, z).dist;
     if (fPlaced < FLOWER_COUNT * 0.65 && (roadDist < 0.7 || roadDist > 4.5)) continue;
@@ -678,14 +786,14 @@ export function buildTerrainAndNature(
   if (flowerMesh.instanceColor) flowerMesh.instanceColor.needsUpdate = true;
   group.add(flowerMesh);
 
-  // 6. Soft Multi-Sphere Trees across the 460m island (STRICTLY NO BLACK INK EDGES on trees!)
+  // 6. Soft Multi-Sphere Trees across the island & North Go-Kart Peninsula (STRICTLY NO BLACK INK EDGES!)
   //    Each tree has a solid cylinder trunk collider & spring shake rig.
   const treeFoliageMats: { mat: THREE.MeshStandardMaterial; risoHex: number; rallyHex: number }[] = [];
   const treeRigs: TreeRig[] = [];
   const treeSpots: { x: number; z: number; scale: number }[] = [];
-  for (let i = 0; i < 94; i++) {
-    const x = (rand() - 0.5) * 340;
-    const z = (rand() - 0.5) * 340;
+  for (let i = 0; i < 160 && treeSpots.length < 124; i++) {
+    const x = (rand() - 0.5) * 350;
+    const z = -370 + rand() * 540;
     if (isPointInWater(x, z)) continue;
     const surf = getSurfaceType(x, z);
     if (surf !== 'grass') continue;
@@ -695,6 +803,8 @@ export function buildTerrainAndNature(
     if (Math.hypot(x - RISO_ZONE_POS.x, z - RISO_ZONE_POS.z) < 28) continue;
     if (Math.hypot(x - PIANO_ZONE_POS.x, z - PIANO_ZONE_POS.z) < 24) continue;
     if (tunnelCorridorMask(x, z) > 0.05) continue;
+    if (z < -158 && distanceToGokartTrack(x, z).dist < 9.5) continue;
+    if (Math.abs(x - GOKART_START_GATE.x) < 24 && Math.abs(z - GOKART_START_GATE.z) < 24) continue;
     treeSpots.push({ x, z, scale: 0.88 + rand() * 0.72 });
   }
 
@@ -885,13 +995,14 @@ export function buildTerrainAndNature(
     terrainMat.roughness = isRiso ? 0.94 : 0.86;
     terrainMat.needsUpdate = true;
 
-    // 2. Roads & Roundabouts & Tunnels
+    // 2. Roads & Roundabouts & Tunnels & Go-Kart Track
     if (isRiso) {
       roadMat.color.setHex(RISO_HEX.paper);
       roadLineMat.color.setHex(RISO_HEX.ink);
       roadBorderLeftMat.color.setHex(RISO_HEX.pink);
       roadBorderRightMat.color.setHex(RISO_HEX.blue);
       rbCenterMat.color.setHex(RISO_HEX.green);
+      gokartTrackMat.color.setHex(0x3a3e48);
       tunnelWallMat.color.setHex(0xf1ece0);
       tunnelPortalMat.color.setHex(0xdfd4bd);
       tunnelCeilingMat.color.setHex(0x282b33);
@@ -901,6 +1012,7 @@ export function buildTerrainAndNature(
       roadBorderLeftMat.color.setHex(RALLY_HEX.dirt);
       roadBorderRightMat.color.setHex(RALLY_HEX.dirt);
       rbCenterMat.color.setHex(RALLY_HEX.green);
+      gokartTrackMat.color.setHex(0x2b2e35);
       tunnelWallMat.color.setHex(0xc8bba4);
       tunnelPortalMat.color.setHex(0xb4a48a);
       tunnelCeilingMat.color.setHex(0x2d3038);
@@ -1061,7 +1173,8 @@ function buildRoadSideStripGeometry(
   innerOffset: number,
   stripWidth: number,
   yOffset: number,
-  side: 1 | -1
+  side: 1 | -1,
+  fixedY?: number
 ): THREE.BufferGeometry {
   const positions: number[] = [];
   const indices: number[] = [];
@@ -1082,8 +1195,8 @@ function buildRoadSideStripGeometry(
     const ox = curr.x + nx * (innerOffset + stripWidth);
     const oz = curr.z + nz * (innerOffset + stripWidth);
 
-    const iy = groundHeightAt(ix, iz) + yOffset;
-    const oy = groundHeightAt(ox, oz) + yOffset;
+    const iy = (fixedY !== undefined ? fixedY : groundHeightAt(ix, iz)) + yOffset;
+    const oy = (fixedY !== undefined ? fixedY : groundHeightAt(ox, oz)) + yOffset;
 
     positions.push(ix, iy, iz, ox, oy, oz);
 
@@ -1102,6 +1215,68 @@ function buildRoadSideStripGeometry(
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
+}
+
+function buildAlternatingCurbGeometry(
+  curve: THREE.CatmullRomCurve3,
+  divisions: number,
+  innerOffset: number,
+  curbWidth: number,
+  fixedY: number,
+  side: 1 | -1,
+  mat: THREE.Material
+): THREE.Mesh {
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  const pts = curve.getSpacedPoints(divisions);
+  const red = new THREE.Color(0xe1392d);
+  const white = new THREE.Color(0xfaf7f0);
+  let vertOffset = 0;
+
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const tx = b.x - a.x;
+    const tz = b.z - a.z;
+    const len = Math.hypot(tx, tz) || 1;
+    const nx = (-tz / len) * side;
+    const nz = (tx / len) * side;
+
+    const axIn = a.x + nx * innerOffset;
+    const azIn = a.z + nz * innerOffset;
+    const axOut = a.x + nx * (innerOffset + curbWidth);
+    const azOut = a.z + nz * (innerOffset + curbWidth);
+
+    const bxIn = b.x + nx * innerOffset;
+    const bzIn = b.z + nz * innerOffset;
+    const bxOut = b.x + nx * (innerOffset + curbWidth);
+    const bzOut = b.z + nz * (innerOffset + curbWidth);
+
+    positions.push(
+      axIn, fixedY, azIn,
+      axOut, fixedY, azOut,
+      bxIn, fixedY, bzIn,
+      bxOut, fixedY, bzOut
+    );
+
+    const c = Math.floor(i / 2) % 2 === 0 ? red : white;
+    for (let k = 0; k < 4; k++) colors.push(c.r, c.g, c.b);
+
+    if (side === 1) {
+      indices.push(vertOffset, vertOffset + 1, vertOffset + 2, vertOffset + 1, vertOffset + 3, vertOffset + 2);
+    } else {
+      indices.push(vertOffset, vertOffset + 2, vertOffset + 1, vertOffset + 1, vertOffset + 2, vertOffset + 3);
+    }
+    vertOffset += 4;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return new THREE.Mesh(geo, mat);
 }
 
 function buildRoadDashedLineGeometry(

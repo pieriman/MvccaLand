@@ -12,6 +12,11 @@ import {
   TUNNEL_PATHS,
   islandCoastRadius,
 } from '../world/terrainMath';
+import {
+  GOKART_CONNECTOR_POINTS,
+  GOKART_START_GATE,
+  GOKART_TRACK_SAMPLES,
+} from '../world/gokartTrack';
 import { CrystalState, ThemeStyle } from '../types/config';
 
 interface Props {
@@ -100,7 +105,7 @@ export const Minimap: React.FC<Props> = ({
     }
     ctx.restore();
 
-    // Surface Roads
+    // Surface Roads + Go-Kart Peninsula Connector & 1000m Track
     ctx.strokeStyle = isRiso ? '#181818' : '#3F3D39';
     ctx.lineWidth = 1.8;
     for (const road of ROAD_PATHS) {
@@ -113,6 +118,33 @@ export const Minimap: React.FC<Props> = ({
       if (road.closed) ctx.closePath();
       ctx.stroke();
     }
+
+    ctx.beginPath();
+    GOKART_CONNECTOR_POINTS.forEach((pt, idx) => {
+      const [rx, ry] = toMap(pt.x, pt.z);
+      if (idx === 0) ctx.moveTo(rx, ry);
+      else ctx.lineTo(rx, ry);
+    });
+    ctx.stroke();
+
+    ctx.strokeStyle = isRiso ? '#FF48B0' : '#E85D4A';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    GOKART_TRACK_SAMPLES.forEach((pt, idx) => {
+      if (idx % 3 !== 0) return;
+      const [rx, ry] = toMap(pt.x, pt.z);
+      if (idx === 0) ctx.moveTo(rx, ry);
+      else ctx.lineTo(rx, ry);
+    });
+    ctx.closePath();
+    ctx.stroke();
+
+    const [gx, gy] = toMap(GOKART_START_GATE.x, GOKART_START_GATE.z);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(gx - 2, gy - 3, 4, 6);
+    ctx.strokeStyle = '#181818';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(gx - 2, gy - 3, 4, 6);
 
     // Landmarks
     const [sx, sy] = toMap(SCHOOL_POS.x, SCHOOL_POS.z);
@@ -170,7 +202,7 @@ export const Minimap: React.FC<Props> = ({
         ref={canvasRef}
         width={132}
         height={132}
-        className={`block ${isRiso ? '' : 'rounded-xl'}`}
+        className={`block w-[108px] h-[108px] sm:w-[132px] sm:h-[132px] ${isRiso ? '' : 'rounded-xl'}`}
       />
       <div className="px-0.5 pt-1 flex items-center justify-between gap-3 text-[10px] font-extrabold uppercase">
         <span>{isRiso ? 'Planimetria' : 'Chiusi'}</span>

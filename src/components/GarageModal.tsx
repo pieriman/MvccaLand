@@ -1,16 +1,24 @@
 import React from 'react';
-import { X, Car, Check } from 'lucide-react';
-import { GarageConfig, HatId, ThemeStyle, VehicleId } from '../types/config';
+import { X, Car, Check, Gamepad2 } from 'lucide-react';
+import { DriveControlMode, GarageConfig, HatId, ThemeStyle, VehicleId } from '../types/config';
 import { VEHICLE_COLORS } from '../services/configService';
 
 interface Props {
   themeStyle: ThemeStyle;
   garage: GarageConfig;
+  driveMode: DriveControlMode;
   hatUnlocked: boolean;
   onChange: (next: GarageConfig) => void;
+  onChangeDriveMode: (mode: DriveControlMode) => void;
   onOpenRewards?: () => void;
   onClose: () => void;
 }
+
+const DRIVE_MODES: { id: DriveControlMode; name: string; tag: string }[] = [
+  { id: 'joypad', name: '🕹️ Joypad Morbido', tag: 'Stick circolare 360° progressivo' },
+  { id: 'pedals_arrows', name: '◀▶ Pedali + Frecce', tag: 'Frecce ◄ ► sterzo + Gas / Freno' },
+  { id: 'pedals_gyro', name: '🧭 Pedali + Giroscopio', tag: 'Inclinazione telefono + Pedali' },
+];
 
 const VEHICLES_RISO: { id: VehicleId; name: string; tag: string }[] = [
   { id: 'rally80', name: 'Rally 80s', tag: 'Fari quad + Alettone' },
@@ -43,8 +51,10 @@ const HATS: { id: HatId; name: string; requiresReward?: boolean }[] = [
 export const GarageModal: React.FC<Props> = ({
   themeStyle,
   garage,
+  driveMode,
   hatUnlocked,
   onChange,
+  onChangeDriveMode,
   onOpenRewards,
   onClose,
 }) => {
@@ -220,6 +230,48 @@ export const GarageModal: React.FC<Props> = ({
               );
             })}
           </div>
+        </div>
+
+        {/* 4. Touch / Smartphone Driving Control Mode */}
+        <div className="mt-5">
+          <h3 className="text-xs font-extrabold uppercase tracking-wider mb-2 flex items-center gap-1.5">
+            <Gamepad2 className="h-3.5 w-3.5" />
+            <span>4. Controlli Guida Touch / Smartphone</span>
+          </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            {DRIVE_MODES.map((dm) => {
+              const active = driveMode === dm.id;
+              return (
+                <button
+                  key={dm.id}
+                  type="button"
+                  data-testid={`garage-drive-${dm.id}`}
+                  onClick={() => onChangeDriveMode(dm.id)}
+                  className={`p-3 text-left cursor-pointer transition-all ${
+                    isRiso
+                      ? `border-2 border-[#181818] dark:border-[#FAF7F0] ${
+                          active
+                            ? 'bg-[#0078BF] text-[#FAF7F0] shadow-[3px_3px_0_#FF48B0]'
+                            : 'bg-[#FAF7F0] text-[#181818] dark:bg-[#222638] dark:text-[#FAF7F0]'
+                        }`
+                      : `rounded-xl border ${
+                          active
+                            ? 'bg-[#2C6B9E] text-white border-[#2C6B9E] shadow-md'
+                            : 'bg-white/80 text-[#1E242E] border-black/10 hover:bg-white dark:bg-white/10 dark:text-white'
+                        }`
+                  }`}
+                >
+                  <div className="text-xs font-extrabold leading-tight">{dm.name}</div>
+                  <div className="text-[11px] opacity-85 mt-1 leading-snug">{dm.tag}</div>
+                </button>
+              );
+            })}
+          </div>
+          {driveMode === 'pedals_gyro' && (
+            <p className="mt-2 text-[11px] font-bold opacity-80">
+              💡 Suggerimento: su strada usa il tasto 🎯 Centra Giro per calibrare subito l’angolo neutro del telefono.
+            </p>
+          )}
         </div>
 
         <div className="mt-6 flex justify-end">

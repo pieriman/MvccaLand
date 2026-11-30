@@ -13,6 +13,12 @@ import {
   groundHeightAt,
 } from './terrainMath';
 import {
+  GOKART_START_GATE,
+  GOKART_TRACK_WIDTH,
+  GOKART_TRACK_Y,
+  GOKART_ZONE_CENTER,
+} from './gokartTrack';
+import {
   RALLY_HEX,
   RISO_HEX,
   addInkEdges,
@@ -84,6 +90,7 @@ export interface PoleRig {
 export interface LandmarksBuildResult {
   group: THREE.Group;
   staticColliders: CANNON.Body[];
+  rubberColliders: CANNON.Body[];
   poleRigs: PoleRig[];
   stations: GameStationMarker[];
   crystals: CrystalMarker[];
@@ -257,6 +264,7 @@ export function buildLandmarksAndProps(
 ): LandmarksBuildResult {
   const group = new THREE.Group();
   const staticColliders: CANNON.Body[] = [];
+  const rubberColliders: CANNON.Body[] = [];
   const poleRigs: PoleRig[] = [];
   const stations: GameStationMarker[] = [];
   const crystals: CrystalMarker[] = [];
@@ -546,29 +554,59 @@ export function buildLandmarksAndProps(
     metalness: 0.25,
   });
 
-  const ferrisBasePos = new THREE.Vector3(lx + 16, ly, lz - 13);
-  const ferrisWheelCenterY = 14.0;
-  const ferrisWheelRadius = 9.5;
+  const ferrisBasePos = new THREE.Vector3(lx + 18, ly, lz - 15);
+  const ferrisWheelCenterY = 26.5;
+  const ferrisWheelRadius = 20.0;
   const ferrisBase = new THREE.Group();
   ferrisBase.position.copy(ferrisBasePos);
-  for (const sx of [-2.4, 2.4]) {
-    const leg1 = new THREE.Mesh(new THREE.BoxGeometry(0.55, 15, 0.55), ferrisLegMat);
-    leg1.position.set(sx, 7.2, 2.6);
-    leg1.rotation.x = 0.22;
+
+  // Boarding platform deck under Cabin #0
+  const ferrisDeck = new THREE.Mesh(
+    new THREE.BoxGeometry(6.8, 0.45, 5.2),
+    new THREE.MeshStandardMaterial({ color: 0xe6dcc6, roughness: 0.78 })
+  );
+  ferrisDeck.position.set(0, 0.25, 0);
+  addInkEdges(ferrisDeck);
+  ferrisBase.add(ferrisDeck);
+
+  // Towering 28m A-Frame support legs on both flanks
+  for (const sx of [-3.1, 3.1]) {
+    const leg1 = new THREE.Mesh(new THREE.BoxGeometry(0.75, 29.0, 0.75), ferrisLegMat);
+    leg1.position.set(sx, 13.5, 6.2);
+    leg1.rotation.x = 0.23;
     addInkEdges(leg1);
     ferrisBase.add(leg1);
 
-    const leg2 = new THREE.Mesh(new THREE.BoxGeometry(0.55, 15, 0.55), ferrisLegMat);
-    leg2.position.set(sx, 7.2, -2.6);
-    leg2.rotation.x = -0.22;
+    const leg2 = new THREE.Mesh(new THREE.BoxGeometry(0.75, 29.0, 0.75), ferrisLegMat);
+    leg2.position.set(sx, 13.5, -6.2);
+    leg2.rotation.x = -0.23;
     addInkEdges(leg2);
     ferrisBase.add(leg2);
   }
+
   const ferrisWheel = new THREE.Group();
   ferrisWheel.position.set(0, ferrisWheelCenterY, 0);
-  const rim = new THREE.Mesh(new THREE.TorusGeometry(ferrisWheelRadius, 0.32, 8, 28), ferrisRimMat);
-  rim.rotation.y = Math.PI / 2;
-  ferrisWheel.add(rim);
+
+  // Twin structural rims (40m diameter!)
+  for (const rxOff of [-1.45, 1.45]) {
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(ferrisWheelRadius, 0.38, 10, 48), ferrisRimMat);
+    rim.rotation.y = Math.PI / 2;
+    rim.position.x = rxOff;
+    ferrisWheel.add(rim);
+  }
+  const innerBraceRim = new THREE.Mesh(
+    new THREE.TorusGeometry(ferrisWheelRadius * 0.62, 0.24, 8, 36),
+    ferrisLegMat
+  );
+  innerBraceRim.rotation.y = Math.PI / 2;
+  ferrisWheel.add(innerBraceRim);
+
+  const hubAxle = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.1, 1.1, 6.8, 16),
+    ferrisLegMat
+  );
+  hubAxle.rotation.z = Math.PI / 2;
+  ferrisWheel.add(hubAxle);
 
   const gondolaColorsRiso = [RISO_HEX.pink, RISO_HEX.blue, RISO_HEX.yellow, RISO_HEX.terracotta];
   const gondolaColorsRally = [0xd94e3b, 0x3f7cac, 0xe8b239, 0x5c904d];
@@ -576,86 +614,118 @@ export function buildLandmarksAndProps(
   const ferrisPods: THREE.Group[] = [];
   let loversHeart!: THREE.Mesh;
 
-  for (let i = 0; i < 8; i++) {
-    const a = (i / 8) * Math.PI * 2;
-    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.22, 19.0, 0.22), ferrisLegMat);
-    spoke.rotation.x = a;
-    if (i < 4) ferrisWheel.add(spoke);
+  const cabinGlowMat = new THREE.MeshStandardMaterial({
+    color: 0xfff5d6,
+    emissive: 0xffd782,
+    emissiveIntensity: 0.95,
+    roughness: 0.2,
+  });
+  const cabinGlassMat = new THREE.MeshStandardMaterial({
+    color: 0xcbeeff,
+    roughness: 0.12,
+    metalness: 0.1,
+    transparent: true,
+    opacity: 0.32,
+  });
+
+  const CABIN_COUNT = 12;
+  for (let i = 0; i < CABIN_COUNT; i++) {
+    const a = (i / CABIN_COUNT) * Math.PI * 2;
+    if (i < CABIN_COUNT / 2) {
+      for (const sx of [-1.45, 1.45]) {
+        const spoke = new THREE.Mesh(
+          new THREE.BoxGeometry(0.24, ferrisWheelRadius * 2, 0.24),
+          ferrisLegMat
+        );
+        spoke.position.x = sx;
+        spoke.rotation.x = a;
+        ferrisWheel.add(spoke);
+      }
+    }
 
     const risoHex = gondolaColorsRiso[i % gondolaColorsRiso.length];
     const rallyHex = gondolaColorsRally[i % gondolaColorsRally.length];
-    const podMat = new THREE.MeshStandardMaterial({ color: risoHex, roughness: 0.45 });
+    const podMat = new THREE.MeshStandardMaterial({ color: risoHex, roughness: 0.42 });
     podMats.push({ mat: podMat, risoHex, rallyHex });
 
-    // Open-view upright gondola cabin suspended from pivot
+    // Large glazed illuminated gondola cabin suspended upright from rim crossbar
     const pod = new THREE.Group();
     pod.position.set(0, Math.sin(a) * ferrisWheelRadius, Math.cos(a) * ferrisWheelRadius);
 
-    const floor = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.2, 1.55), podMat);
-    floor.position.y = -0.95;
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.24, 2.05), podMat);
+    floor.position.y = -1.2;
     addInkEdges(floor);
     pod.add(floor);
 
-    const lowerWall = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.55, 1.55), podMat);
-    lowerWall.position.y = -0.62;
+    const lowerWall = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.72, 2.05), podMat);
+    lowerWall.position.y = -0.78;
     addInkEdges(lowerWall);
     pod.add(lowerWall);
 
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.18, 1.65), podMat);
-    roof.position.y = 0.88;
+    // Glazed side panels (left & right tinted panoramic windows)
+    const glassWrap = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.96, 1.96), cabinGlassMat);
+    glassWrap.position.y = 0.08;
+    pod.add(glassWrap);
+
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(2.48, 0.22, 2.18), podMat);
+    roof.position.y = 1.12;
     addInkEdges(roof);
     pod.add(roof);
 
+    // Warm interior ceiling lamp strip inside every cabin
+    const ceilingLamp = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.1, 0.65), cabinGlowMat);
+    ceilingLamp.position.y = 0.96;
+    pod.add(ceilingLamp);
+
     for (const [cx, cz] of [
-      [-0.78, -0.68],
-      [0.78, -0.68],
-      [-0.78, 0.68],
-      [0.78, 0.68],
+      [-1.08, -0.94],
+      [1.08, -0.94],
+      [-1.08, 0.94],
+      [1.08, 0.94],
     ]) {
-      const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.75, 6), ferrisLegMat);
+      const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.25, 6), ferrisLegMat);
       strut.position.set(cx, -0.02, cz);
       pod.add(strut);
     }
 
-    // Cabin #4: Two stylized lovers gazing into each other's eyes with a pulsing pink heart!
-    if (i === 4) {
-      const loverMatA = new THREE.MeshStandardMaterial({ color: 0x0078bf, roughness: 0.5 });
-      const loverMatB = new THREE.MeshStandardMaterial({ color: 0xff48b0, roughness: 0.5 });
-      const skinMat = new THREE.MeshStandardMaterial({ color: 0xf7d7c4, roughness: 0.6 });
+    // Cabin #1 (directly visible ahead of rider Cabin #0!): Two stylized lovers gazing into each other's eyes + pulsing pink heart!
+    if (i === 1) {
+      const loverMatA = new THREE.MeshStandardMaterial({ color: 0x0078bf, roughness: 0.45 });
+      const loverMatB = new THREE.MeshStandardMaterial({ color: 0xff48b0, roughness: 0.45 });
+      const skinMat = new THREE.MeshStandardMaterial({ color: 0xf7d7c4, roughness: 0.58 });
 
       const buildLover = (shirtMat: THREE.Material, posX: number, facing: number) => {
         const person = new THREE.Group();
-        person.position.set(posX, -0.35, 0);
+        person.position.set(posX, -0.4, 0);
         person.rotation.y = facing;
-        const torso = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.45, 0.24), shirtMat);
-        torso.position.y = 0.22;
-        const head = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 10), skinMat);
-        head.position.y = 0.56;
+        const torso = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.64, 0.34), shirtMat);
+        torso.position.y = 0.32;
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.21, 12, 12), skinMat);
+        head.position.y = 0.8;
         person.add(torso, head);
         return person;
       };
-      pod.add(buildLover(loverMatA, -0.32, Math.PI / 2));
-      pod.add(buildLover(loverMatB, 0.32, -Math.PI / 2));
+      pod.add(buildLover(loverMatA, -0.45, Math.PI / 2));
+      pod.add(buildLover(loverMatB, 0.45, -Math.PI / 2));
 
-      // Pulsing Pink Heart floating between the lovers
       const heartShape = new THREE.Shape();
-      heartShape.moveTo(0, 0.1);
-      heartShape.bezierCurveTo(0, 0.22, -0.18, 0.22, -0.18, 0.06);
-      heartShape.bezierCurveTo(-0.18, -0.08, 0, -0.16, 0, -0.24);
-      heartShape.bezierCurveTo(0, -0.16, 0.18, -0.08, 0.18, 0.06);
-      heartShape.bezierCurveTo(0.18, 0.22, 0, 0.22, 0, 0.1);
-      const heartGeo = new THREE.ExtrudeGeometry(heartShape, { depth: 0.08, bevelEnabled: false });
+      heartShape.moveTo(0, 0.14);
+      heartShape.bezierCurveTo(0, 0.31, -0.26, 0.31, -0.26, 0.09);
+      heartShape.bezierCurveTo(-0.26, -0.11, 0, -0.23, 0, -0.34);
+      heartShape.bezierCurveTo(0, -0.23, 0.26, -0.11, 0.26, 0.09);
+      heartShape.bezierCurveTo(0.26, 0.31, 0, 0.31, 0, 0.14);
+      const heartGeo = new THREE.ExtrudeGeometry(heartShape, { depth: 0.12, bevelEnabled: false });
       heartGeo.center();
       loversHeart = new THREE.Mesh(
         heartGeo,
         new THREE.MeshStandardMaterial({
           color: 0xff48b0,
           emissive: 0xff48b0,
-          emissiveIntensity: 0.9,
-          roughness: 0.3,
+          emissiveIntensity: 1.05,
+          roughness: 0.25,
         })
       );
-      loversHeart.position.set(0, 0.48, 0);
+      loversHeart.position.set(0, 0.68, 0);
       pod.add(loversHeart);
     }
 
@@ -666,10 +736,10 @@ export function buildLandmarksAndProps(
   group.add(ferrisBase);
 
   // Solid colliders on Ferris wheel support legs
-  for (const sx of [-2.4, 2.4]) {
+  for (const sx of [-3.1, 3.1]) {
     const fLegBody = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
-    fLegBody.addShape(new CANNON.Box(new CANNON.Vec3(0.5, 4.5, 2.4)));
-    fLegBody.position.set(ferrisBasePos.x + sx, ferrisBasePos.y + 3.0, ferrisBasePos.z);
+    fLegBody.addShape(new CANNON.Box(new CANNON.Vec3(0.65, 5.5, 6.2)));
+    fLegBody.position.set(ferrisBasePos.x + sx, ferrisBasePos.y + 3.2, ferrisBasePos.z);
     staticColliders.push(fLegBody);
   }
 
@@ -999,6 +1069,12 @@ export function buildLandmarksAndProps(
     [64, -38],
     [-34, -74],
     [-124, 10],
+    [-8, -158],
+    [12, -172],
+    [46, -172],
+    [-46, -192],
+    [132, -224],
+    [-130, -264],
   ];
 
   lampCoords.forEach(([lxPos, lzPos]) => {
@@ -1050,6 +1126,140 @@ export function buildLandmarksAndProps(
       colorHex: 0xffd066,
     });
   });
+
+  // ============================================================================
+  // 8b. GO-KART 1000m PENINSULA CIRCUIT LANDMARKS (START/FINISH ARCH, GRANDSTANDS, TIRE BARRIERS)
+  // ============================================================================
+  const gantry = new THREE.Group();
+  gantry.position.set(GOKART_START_GATE.x, GOKART_TRACK_Y, GOKART_START_GATE.z);
+  gantry.rotation.y = GOKART_START_GATE.rotY;
+
+  const gantrySteelMat = new THREE.MeshStandardMaterial({ color: 0x262932, roughness: 0.52, metalness: 0.3 });
+  const spanHalf = GOKART_TRACK_WIDTH * 0.5 + 1.85;
+  for (const sx of [-spanHalf, spanHalf]) {
+    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.95, 6.2, 0.95), gantrySteelMat);
+    pillar.position.set(sx, 3.1, 0);
+    pillar.castShadow = !isSoftwareGl;
+    addInkEdges(pillar);
+    gantry.add(pillar);
+
+    // Physical collider for gantry pillar rotated to world coords
+    const cosR = Math.cos(GOKART_START_GATE.rotY);
+    const sinR = Math.sin(GOKART_START_GATE.rotY);
+    const pBody = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+    pBody.addShape(new CANNON.Box(new CANNON.Vec3(0.55, 3.0, 0.55)));
+    pBody.position.set(
+      GOKART_START_GATE.x + sx * cosR,
+      GOKART_TRACK_Y + 3.0,
+      GOKART_START_GATE.z - sx * sinR
+    );
+    staticColliders.push(pBody);
+  }
+  const beam = new THREE.Mesh(new THREE.BoxGeometry(spanHalf * 2 + 1.2, 1.45, 1.1), gantrySteelMat);
+  beam.position.set(0, 5.95, 0);
+  addInkEdges(beam);
+  gantry.add(beam);
+
+  const gkBannerTex = createBannerTexture('PISTA GO-KART 1000m', 'START / FINISH · CHIUSI', '#181818', '#FFB511');
+  const gkBannerMat = new THREE.MeshBasicMaterial({ map: gkBannerTex });
+  const bannerFront = new THREE.Mesh(new THREE.PlaneGeometry(spanHalf * 1.75, 1.35), gkBannerMat);
+  bannerFront.position.set(0, 5.95, 0.58);
+  const bannerBack = bannerFront.clone();
+  bannerBack.rotation.y = Math.PI;
+  bannerBack.position.set(0, 5.95, -0.58);
+  gantry.add(bannerFront, bannerBack);
+
+  const lightRedMat = new THREE.MeshStandardMaterial({ color: 0xff2b2b, emissive: 0xff2b2b, emissiveIntensity: 0.9 });
+  const lightGreenMat = new THREE.MeshStandardMaterial({ color: 0x34d399, emissive: 0x34d399, emissiveIntensity: 0.9 });
+  for (let i = 0; i < 5; i++) {
+    const bulb = new THREE.Mesh(
+      new THREE.SphereGeometry(0.24, 10, 10),
+      i === 4 ? lightGreenMat : lightRedMat
+    );
+    bulb.position.set(-2.2 + i * 1.1, 4.98, 0);
+    gantry.add(bulb);
+  }
+  group.add(gantry);
+
+  // 2 Tiered Spectator Grandstands ("Tribune") overlooking the Start/Finish straight
+  const buildGrandstand = (gx: number, gz: number, rotY: number) => {
+    const gy = groundHeightAt(gx, gz);
+    const stand = new THREE.Group();
+    stand.position.set(gx, gy, gz);
+    stand.rotation.y = rotY;
+
+    const frameMat = new THREE.MeshStandardMaterial({ color: 0x2e3440, roughness: 0.65 });
+    const seatPalette = [0xe1392d, 0xfaf7f0, 0x0078bf, 0xffb511];
+    for (let row = 0; row < 4; row++) {
+      const bench = new THREE.Mesh(
+        new THREE.BoxGeometry(16, 0.72, 1.3),
+        new THREE.MeshStandardMaterial({ color: seatPalette[row % seatPalette.length], roughness: 0.52 })
+      );
+      bench.position.set(0, 0.55 + row * 0.72, -1.8 + row * 1.15);
+      bench.castShadow = !isSoftwareGl;
+      addInkEdges(bench);
+      stand.add(bench);
+    }
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(16.2, 4.4, 0.4), frameMat);
+    backWall.position.set(0, 2.2, 2.35);
+    addInkEdges(backWall);
+    const canopy = new THREE.Mesh(
+      new THREE.BoxGeometry(16.6, 0.25, 6.2),
+      new THREE.MeshStandardMaterial({ color: 0xf4efe3, roughness: 0.65 })
+    );
+    canopy.position.set(0, 4.65, 0.15);
+    canopy.rotation.x = 0.12;
+    addInkEdges(canopy);
+    stand.add(backWall, canopy);
+    group.add(stand);
+
+    const sb = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+    sb.addShape(new CANNON.Box(new CANNON.Vec3(8.2, 2.2, 2.8)));
+    sb.position.set(gx, gy + 2.2, gz);
+    sb.quaternion.setFromEuler(0, rotY, 0);
+    staticColliders.push(sb);
+  };
+  buildGrandstand(24, -168.5, Math.PI);
+  buildGrandstand(-6, -203, 0);
+
+  // Tire Barriers ("Barriere di Gomme") outside key curves with rubber bounce physics
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x202226, roughness: 0.85 });
+  const tireRedMat = new THREE.MeshStandardMaterial({ color: 0xe1392d, roughness: 0.62 });
+  const tireWhiteMat = new THREE.MeshStandardMaterial({ color: 0xfaf7f0, roughness: 0.62 });
+  const tireGeo = new THREE.CylinderGeometry(0.68, 0.68, 0.52, 12);
+  const barrierClusters: [number, number, number][] = [
+    [159, -224, 0.15],
+    [162, -245, -0.15],
+    [144, -342, 0.7],
+    [-100, -354, 0.05],
+    [-160, -270, 1.55],
+    [-148, -214, 0.9],
+  ];
+  for (const [bx, bz, rot] of barrierClusters) {
+    const by = groundHeightAt(bx, bz);
+    const cluster = new THREE.Group();
+    cluster.position.set(bx, by, bz);
+    cluster.rotation.y = rot;
+    for (let i = -2; i <= 2; i++) {
+      for (let stack = 0; stack < 2; stack++) {
+        const tMesh = new THREE.Mesh(
+          tireGeo,
+          stack === 1 ? (Math.abs(i) % 2 === 0 ? tireRedMat : tireWhiteMat) : tireMat
+        );
+        tMesh.position.set(i * 1.38, 0.26 + stack * 0.52, 0);
+        addInkEdges(tMesh, 28);
+        cluster.add(tMesh);
+      }
+    }
+    group.add(cluster);
+
+    const tb = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+    tb.addShape(new CANNON.Box(new CANNON.Vec3(3.6, 0.65, 0.72)));
+    tb.position.set(bx, by + 0.6, bz);
+    tb.quaternion.setFromEuler(0, rot, 0);
+    rubberColliders.push(tb);
+  }
+  void GOKART_ZONE_CENTER;
 
   // ============================================================================
   // 8. 2 LOW-POLY TUSCAN FARMHOUSES / BARNS ("CASCINE")
@@ -1346,6 +1556,7 @@ export function buildLandmarksAndProps(
   return {
     group,
     staticColliders,
+    rubberColliders,
     poleRigs,
     stations,
     crystals,

@@ -30,35 +30,35 @@ export function classifySeaState(windSpeedKmh: number): SeaStateInfo {
     return {
       level: 'calmo',
       label: 'Mare calmo',
-      waveAmp: 0.05,
-      waveSpeed: 0.72,
-      foamThreshold: 0.94,
+      waveAmp: 0.04,
+      waveSpeed: 0.7,
+      foamThreshold: 0.96,
     };
   }
   if (spd <= 18) {
     return {
       level: 'poco_mosso',
       label: 'Mare poco mosso',
-      waveAmp: 0.18,
+      waveAmp: 0.22,
       waveSpeed: 1.25,
-      foamThreshold: 0.82,
+      foamThreshold: 0.78,
     };
   }
   if (spd <= 30) {
     return {
       level: 'mosso',
       label: 'Mare mosso',
-      waveAmp: 0.36,
-      waveSpeed: 1.85,
-      foamThreshold: 0.66,
+      waveAmp: 0.48,
+      waveSpeed: 1.88,
+      foamThreshold: 0.58,
     };
   }
   return {
     level: 'agitato',
     label: 'Mare agitato',
-    waveAmp: 0.66,
-    waveSpeed: 2.55,
-    foamThreshold: 0.46,
+    waveAmp: 0.88,
+    waveSpeed: 2.65,
+    foamThreshold: 0.36,
   };
 }
 

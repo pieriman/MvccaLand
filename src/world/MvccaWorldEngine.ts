@@ -38,11 +38,22 @@ import { buildVehicleVisual, VehicleVisualRig } from './vehicleBuilder';
 import { buildMvccaHelicopter, HelicopterRig } from './helicopterBuilder';
 import { audioSynth } from './audioSynth';
 import { ChiusiWeather, classifySeaState } from '../services/weatherService';
+import {
+  LapTrackerState,
+  createLapTrackerState,
+  stepLapTracker,
+} from './gokartTrack';
 
 export interface EngineCallbacks {
   onHudUpdate: (snap: WorldHudSnapshot) => void;
   onTriggerGame: (gameId: GameId) => void;
   onCollectCrystal: (crystalId: number) => void;
+  onGokartLapComplete?: (
+    lapMs: number,
+    isNewBest: boolean,
+    coinsAwarded: number,
+    bestLapMs: number | null
+  ) => void;
 }
 
 export class MvccaWorldEngine {
@@ -111,10 +122,14 @@ export class MvccaWorldEngine {
   private gyroSteer = 0;
   private gyroEnabled = false;
 
-  // Camera Orbit State
+  // Camera Orbit State (pointerId-isolated for multitouch + rotational inertia)
   private orbitYawOffset = 0;
   private orbitPitch = 0.28;
   private isDraggingCam = false;
+  private camPointerId: number | null = null;
+  private camVelYaw = 0;
+  private camVelPitch = 0;
+  private orbitIdleTimer = 0;
   private lastPointerX = 0;
   private lastPointerY = 0;
   private currentCamPos = new THREE.Vector3(0, 20, 120);
@@ -127,6 +142,12 @@ export class MvccaWorldEngine {
   private bodyToTree = new Map<CANNON.Body, TreeRig>();
   private bodyToPole = new Map<CANNON.Body, PoleRig>();
   private bodyToMaterial = new Map<CANNON.Body, 'wood' | 'metal' | 'plastic' | 'rubber'>();
+  private canBodies = new Set<CANNON.Body>();
+
+  // Go-Kart Lap Timer State
+  private lapTracker: LapTrackerState;
+  private prevCarX = -26;
+  private prevCarZ = 142;
 
   // Tree Surprise Effects (bouncy balls, flapping birds, floating balloons)
   private treeEffects: (
@@ -175,7 +196,7 @@ export class MvccaWorldEngine {
   private sharedBirdBodyGeo = new THREE.ConeGeometry(0.14, 0.48, 6);
   private sharedWingGeo = new THREE.PlaneGeometry(0.55, 0.22);
   private sharedBalloonSphereGeo = new THREE.SphereGeometry(0.42, 12, 10);
-  private sharedBalloonDiamondGeo = new THREE.OctahedronGeometry(0.44, 0);
+  private sharedBalloonStarGeo: THREE.ExtrudeGeometry;
   private sharedBalloonStringGeo = new THREE.CylinderGeometry(0.012, 0.012, 0.95, 5);
   private sharedBalloonHeartGeo: THREE.ExtrudeGeometry;
 
@@ -213,6 +234,7 @@ export class MvccaWorldEngine {
   private heliTimer = 0;
   private heliStartPos = new THREE.Vector3();
   private heliTargetPos = new THREE.Vector3();
+  private heliTargetYaw: number | null = null;
   private waterCooldown = 0;
   private boingCooldown = 0;
   private cowCooldown = 0;
@@ -248,6 +270,18 @@ export class MvccaWorldEngine {
     this.themeStyle = initialThemeStyle;
     this.callbacks = callbacks;
     initialCrystals.collectedIds.forEach((id) => this.collectedCrystals.add(id));
+
+    let savedBestLap: number | null = null;
+    try {
+      const raw = window.localStorage.getItem('mvcca_gokart_best_lap_ms');
+      if (raw) {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed) && parsed >= 10_000) savedBestLap = parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    this.lapTracker = createLapTrackerState(savedBestLap);
 
     this.isSoftwareGl = (() => {
       const gl = document.createElement('canvas').getContext('webgl2');
@@ -324,11 +358,26 @@ export class MvccaWorldEngine {
     this.sharedBalloonHeartGeo = new THREE.ExtrudeGeometry(heartShape, { depth: 0.18, bevelEnabled: false });
     this.sharedBalloonHeartGeo.center();
 
+    // 5-pointed star balloon geometry
+    const starShape = new THREE.Shape();
+    for (let i = 0; i < 10; i++) {
+      const r = i % 2 === 0 ? 0.44 : 0.2;
+      const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+      const sx = Math.cos(a) * r;
+      const sy = Math.sin(a) * r;
+      if (i === 0) starShape.moveTo(sx, sy);
+      else starShape.lineTo(sx, sy);
+    }
+    starShape.closePath();
+    this.sharedBalloonStarGeo = new THREE.ExtrudeGeometry(starShape, { depth: 0.16, bevelEnabled: false });
+    this.sharedBalloonStarGeo.center();
+
     // Physics World (zero bounce on ground so vehicle chassis glides cleanly without micro-hopping)
     this.world = new CANNON.World({
       gravity: new CANNON.Vec3(0, -18, 0),
     });
     this.world.broadphase = new CANNON.SAPBroadphase(this.world);
+    (this.world.solver as CANNON.GSSolver).iterations = 10;
     this.world.defaultContactMaterial.friction = 0.35;
     this.world.defaultContactMaterial.restitution = 0.0;
 
@@ -371,6 +420,11 @@ export class MvccaWorldEngine {
       b.material = this.groundPhysMat;
       this.world.addBody(b);
     });
+    this.landmarks.rubberColliders.forEach((rb) => {
+      rb.material = this.groundPhysMat;
+      this.world.addBody(rb);
+      this.bodyToMaterial.set(rb, 'rubber');
+    });
     this.landmarks.poleRigs.forEach((pr) => {
       pr.collider.material = this.groundPhysMat;
       this.world.addBody(pr.collider);
@@ -383,6 +437,7 @@ export class MvccaWorldEngine {
     this.landmarks.cans.forEach((c) => {
       this.world.addBody(c.body);
       this.bodyToMaterial.set(c.body, 'metal');
+      this.canBodies.add(c.body);
     });
     this.landmarks.rallyPhysicsProps.forEach((rp) => {
       this.world.addBody(rp.body);
@@ -470,12 +525,14 @@ export class MvccaWorldEngine {
     this.chassisBody = new CANNON.Body({
       mass: 240,
       material: this.chassisPhysMat,
-      shape: new CANNON.Box(new CANNON.Vec3(0.95, 0.45, 1.85)),
+      shape: new CANNON.Box(new CANNON.Vec3(0.92, 0.42, 1.8)),
       position: new CANNON.Vec3(startX, startY, startZ),
-      angularDamping: 0.45,
+      angularDamping: 0.48,
       linearDamping: 0.05,
     });
     this.visualChassisY = startY;
+    this.prevCarX = startX;
+    this.prevCarZ = startZ;
     // Face East (+X) cleanly along the South Coastal Road toward the gateway roundabout
     this.chassisBody.quaternion.setFromEuler(0, Math.PI / 2, 0);
 
@@ -487,10 +544,10 @@ export class MvccaWorldEngine {
       // 1. Solid Tree Trunk Collision -> Shake + Wood Sound + 3 Random Surprises
       const tree = this.bodyToTree.get(other);
       if (tree) {
-        if (impactVel > 1.7 && tree.cooldown <= 0) {
-          tree.cooldown = 1.25;
+        if (impactVel > 0.85 && tree.cooldown <= 0) {
+          tree.cooldown = 1.15;
           tree.shakeTime = 0.001;
-          tree.shakeAmp = Math.min(0.22, 0.08 + impactVel * 0.013);
+          tree.shakeAmp = Math.min(0.24, 0.09 + impactVel * 0.015);
           const dx = tree.x - this.chassisBody.position.x;
           const dz = tree.z - this.chassisBody.position.z;
           const len = Math.hypot(dx, dz) || 1;
@@ -505,10 +562,10 @@ export class MvccaWorldEngine {
       // 2. Solid Poles & Street Lamps -> Vibration + Metal Ring + Light Toggle/Cycle
       const pole = this.bodyToPole.get(other);
       if (pole) {
-        if (impactVel > 1.2 && pole.cooldown <= 0) {
+        if (impactVel > 0.75 && pole.cooldown <= 0) {
           pole.cooldown = 0.45;
           pole.vibTime = 0.001;
-          pole.vibAmp = Math.min(0.14, 0.05 + impactVel * 0.009);
+          pole.vibAmp = Math.min(0.16, 0.06 + impactVel * 0.01);
           const dx = pole.x - this.chassisBody.position.x;
           const dz = pole.z - this.chassisBody.position.z;
           const len = Math.hypot(dx, dz) || 1;
@@ -522,13 +579,17 @@ export class MvccaWorldEngine {
         return;
       }
 
-      // 3. Differentiated Prop Material Sounds (wood / metal / plastic / rubber)
+      // 3. Differentiated Prop Material Sounds (wood / metal / tin can / plastic / rubber)
       const matKind = this.bodyToMaterial.get(other);
-      if (matKind && impactVel > 1.4) {
+      if (matKind && impactVel > 1.2) {
         if (matKind === 'plastic') {
           audioSynth.playPlasticClack();
         } else if (matKind === 'metal') {
-          audioSynth.playMetalImpact(true);
+          if (this.canBodies.has(other)) {
+            audioSynth.playCanClatter();
+          } else {
+            audioSynth.playMetalImpact(true);
+          }
         } else if (matKind === 'wood') {
           audioSynth.playWoodImpact(false);
         } else if (matKind === 'rubber' && this.boingCooldown <= 0) {
@@ -558,22 +619,22 @@ export class MvccaWorldEngine {
       suspensionStiffness: 34,
       suspensionRestLength: 0.42,
       frictionSlip: 2.35, // subtle drift!
-      dampingRelaxation: 3.4,
-      dampingCompression: 4.2,
+      dampingRelaxation: 3.6,
+      dampingCompression: 4.5,
       maxSuspensionForce: 100000,
-      rollInfluence: 0.06,
+      rollInfluence: 0.05,
       axleLocal: new CANNON.Vec3(-1, 0, 0),
       chassisConnectionPointLocal: new CANNON.Vec3(0, 0, 0),
-      maxSuspensionTravel: 0.35,
+      maxSuspensionTravel: 0.34,
       customSlidingRotationalSpeed: -30,
       useCustomSlidingRotationalSpeed: true,
     };
 
     const wheelCoords: [number, number, number][] = [
-      [-0.92, -0.05, 1.25], // Front Left
-      [0.92, -0.05, 1.25], // Front Right
-      [-0.92, -0.05, -1.25], // Rear Left
-      [0.92, -0.05, -1.25], // Rear Right
+      [-0.92, -0.14, 1.25], // Front Left
+      [0.92, -0.14, 1.25], // Front Right
+      [-0.92, -0.14, -1.25], // Rear Left
+      [0.92, -0.14, -1.25], // Rear Right
     ];
 
     wheelCoords.forEach(([x, y, z]) => {
@@ -705,9 +766,9 @@ export class MvccaWorldEngine {
   }
 
   private initFireworkPool(): void {
-    const geo = new THREE.SphereGeometry(0.26, 6, 5);
+    const geo = new THREE.SphereGeometry(0.28, 6, 5);
     const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false });
-    const CAP = 110;
+    const CAP = 320;
     this.fireworkMesh = new THREE.InstancedMesh(geo, mat, CAP);
     this.fireworkMesh.frustumCulled = false;
     this.fireworkMesh.visible = false;
@@ -1065,17 +1126,35 @@ export class MvccaWorldEngine {
     const y = groundHeightAt(x, z) + 1.4;
     this.chassisBody.position.set(x, y, z);
     this.visualChassisY = y;
+    this.prevCarX = x;
+    this.prevCarZ = z;
     this.chassisBody.velocity.setZero();
     this.chassisBody.angularVelocity.setZero();
     this.chassisBody.quaternion.setFromEuler(0, yaw, 0);
     this.orbitYawOffset = 0;
+    this.camVelYaw = 0;
+    this.camVelPitch = 0;
   }
 
   public enterFerrisWheel(): void {
     if (this.ridingFerris) return;
     this.ridingFerris = true;
-    this.ferrisLookYaw = Math.PI * 0.72;
-    this.ferrisLookPitch = -0.05;
+    // Aim initially toward Cabin #1 (the in-love couple & pulsing pink heart) so user sees them immediately!
+    if (this.landmarks.ferrisPods[0] && this.landmarks.ferrisPods[1]) {
+      const p0 = new THREE.Vector3();
+      const p1 = new THREE.Vector3();
+      this.landmarks.ferrisPods[0].getWorldPosition(p0);
+      this.landmarks.ferrisPods[1].getWorldPosition(p1);
+      const dx = p1.x - p0.x;
+      const dy = p1.y - p0.y;
+      const dz = p1.z - p0.z;
+      const horiz = Math.hypot(dx, dz) || 1;
+      this.ferrisLookYaw = Math.atan2(dx, dz);
+      this.ferrisLookPitch = THREE.MathUtils.clamp(Math.atan2(dy, horiz), -0.7, 0.65);
+    } else {
+      this.ferrisLookYaw = Math.PI;
+      this.ferrisLookPitch = 0.25;
+    }
     this.keys.clear();
   }
 
@@ -1087,12 +1166,13 @@ export class MvccaWorldEngine {
     return this.ridingFerris;
   }
 
-  public summonHelicopterAirlift(targetX: number, targetZ: number): void {
+  public summonHelicopterAirlift(targetX: number, targetZ: number, targetYaw?: number): void {
     if (this.heliPhase === 'approach' || this.heliPhase === 'carry') return;
     const cur = this.chassisBody.position;
     this.heliStartPos.set(cur.x, cur.y, cur.z);
     const ty = groundHeightAt(targetX, targetZ) + 1.6;
     this.heliTargetPos.set(targetX, ty, targetZ);
+    this.heliTargetYaw = targetYaw ?? null;
     this.heliPhase = 'approach';
     this.heliTimer = 0;
     this.helicopter.group.visible = true;
@@ -1173,9 +1253,11 @@ export class MvccaWorldEngine {
     window.addEventListener('resize', this.onResize);
 
     const dom = this.renderer.domElement;
+    dom.style.touchAction = 'none';
     dom.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
+    window.addEventListener('pointercancel', this.onPointerUp);
   }
 
   private onKeyDown = (e: KeyboardEvent) => {
@@ -1238,27 +1320,43 @@ export class MvccaWorldEngine {
 
   private onPointerDown = (e: PointerEvent) => {
     if (this.mode !== 'playing') return;
+    if (e.target !== this.renderer.domElement) return;
+    if (this.camPointerId !== null) return;
+    this.camPointerId = e.pointerId;
     this.isDraggingCam = true;
+    this.camVelYaw = 0;
+    this.camVelPitch = 0;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
   };
 
   private onPointerMove = (e: PointerEvent) => {
-    if (!this.isDraggingCam) return;
+    if (!this.isDraggingCam || e.pointerId !== this.camPointerId) return;
     const dx = e.clientX - this.lastPointerX;
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
+    this.orbitIdleTimer = 0;
     if (this.ridingFerris) {
-      this.ferrisLookYaw -= dx * 0.0065;
-      this.ferrisLookPitch = THREE.MathUtils.clamp(this.ferrisLookPitch - dy * 0.005, -0.75, 0.65);
+      const dyaw = -dx * 0.0068;
+      const dpitch = -dy * 0.0052;
+      this.ferrisLookYaw += dyaw;
+      this.ferrisLookPitch = THREE.MathUtils.clamp(this.ferrisLookPitch + dpitch, -0.78, 0.72);
+      this.camVelYaw = dyaw * 22;
+      this.camVelPitch = dpitch * 22;
     } else {
-      this.orbitYawOffset -= dx * 0.0075;
-      this.orbitPitch = THREE.MathUtils.clamp(this.orbitPitch + dy * 0.005, 0.08, 0.95);
+      const dyaw = -dx * 0.008;
+      const dpitch = dy * 0.0052;
+      this.orbitYawOffset += dyaw;
+      this.orbitPitch = THREE.MathUtils.clamp(this.orbitPitch + dpitch, 0.08, 0.95);
+      this.camVelYaw = dyaw * 22;
+      this.camVelPitch = dpitch * 22;
     }
   };
 
-  private onPointerUp = () => {
+  private onPointerUp = (e: PointerEvent) => {
+    if (e.pointerId !== this.camPointerId) return;
+    this.camPointerId = null;
     this.isDraggingCam = false;
   };
 
@@ -1269,6 +1367,7 @@ export class MvccaWorldEngine {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
     this.composer?.setSize(w, h);
+    this.renderCurrentFrame();
   };
 
   private renderCurrentFrame(): void {
@@ -1390,9 +1489,10 @@ export class MvccaWorldEngine {
     } else {
       this.applyVehicleControls(dt);
       this.world.step(1 / 60, dt, 3);
+      this.preventTerrainSink();
       this.checkWaterHazard();
       this.visualChassisY +=
-        (this.chassisBody.position.y - this.visualChassisY) * Math.min(1, dt * 18);
+        (this.chassisBody.position.y - this.visualChassisY) * Math.min(1, dt * 16);
     }
 
     // 3. Sync Vehicle (smoothed vertical body to avoid micro-hop) & Grounded Wheels
@@ -1522,6 +1622,45 @@ export class MvccaWorldEngine {
       this.activePianoKeyIdx = -1;
     }
 
+    // 6b. Go-Kart 1000m Track Automatic Lap Timer
+    const lapStep = stepLapTracker(
+      this.lapTracker,
+      this.prevCarX,
+      this.prevCarZ,
+      px,
+      pz,
+      py,
+      dt
+    );
+    this.lapTracker = lapStep.state;
+    this.prevCarX = px;
+    this.prevCarZ = pz;
+
+    if (lapStep.event) {
+      if (lapStep.event.type === 'lap_started') {
+        audioSynth.playLapChime(false);
+      } else if (
+        lapStep.event.type === 'lap_complete' &&
+        lapStep.event.lapMs !== undefined &&
+        lapStep.event.coinsAwarded !== undefined
+      ) {
+        audioSynth.playLapChime(Boolean(lapStep.event.isNewBest));
+        if (this.lapTracker.bestLapMs !== null) {
+          try {
+            window.localStorage.setItem('mvcca_gokart_best_lap_ms', String(this.lapTracker.bestLapMs));
+          } catch {
+            // ignore storage errors
+          }
+        }
+        this.callbacks.onGokartLapComplete?.(
+          lapStep.event.lapMs,
+          Boolean(lapStep.event.isNewBest),
+          lapStep.event.coinsAwarded,
+          this.lapTracker.bestLapMs
+        );
+      }
+    }
+
     // 7. Camera Chase / Ferris Ride / Title Flyover
     this.updateCamera(dt);
 
@@ -1577,6 +1716,11 @@ export class MvccaWorldEngine {
         turboCooldown01: this.turboCooldownTimer > 0 ? Math.min(1, this.turboCooldownTimer / 4.2) : 0,
         bowlingKnocked,
         cansKnocked,
+        inGokartZone: this.lapTracker.inZone,
+        gokartLapMs: this.lapTracker.currentLapMs,
+        gokartBestLapMs: this.lapTracker.bestLapMs,
+        gokartLastLapMs: this.lapTracker.lastLapMs,
+        gokartLapCount: this.lapTracker.lapCount,
       });
     }
   }
@@ -1599,9 +1743,9 @@ export class MvccaWorldEngine {
       if (left) steerInput += 1;
       if (right) steerInput -= 1;
 
-      if (Math.abs(this.joyThrottle) > 0.08) accelInput = this.joyThrottle;
-      if (Math.abs(this.joySteer) > 0.08) steerInput = -this.joySteer;
-      if (this.gyroEnabled && Math.abs(this.gyroSteer) > 0.05) steerInput = this.gyroSteer;
+      if (Math.abs(this.joyThrottle) > 0.02) accelInput = this.joyThrottle;
+      if (Math.abs(this.joySteer) > 0.02) steerInput = -this.joySteer;
+      if (this.gyroEnabled && Math.abs(this.gyroSteer) > 0.02) steerInput = this.gyroSteer;
 
       braking = handbrake;
     }
@@ -1664,6 +1808,26 @@ export class MvccaWorldEngine {
     }
   }
 
+  private preventTerrainSink(): void {
+    const p = this.chassisBody.position;
+    const inTun = isPointInTunnel(p.x, p.y, p.z);
+    if (inTun) {
+      const minY = TUNNEL_FLOOR_Y + 0.56;
+      if (p.y < minY) {
+        this.chassisBody.position.y = minY;
+        if (this.chassisBody.velocity.y < 0) this.chassisBody.velocity.y = 0;
+      }
+      return;
+    }
+    if (isPointInWater(p.x, p.z)) return;
+    const surfaceY = p.y > SCHOOL_HEIGHT - 2.6 ? groundHeightAt(p.x, p.z) : tunnelFloorHeightAt(p.x, p.z);
+    const minY = surfaceY + 0.56;
+    if (p.y < minY) {
+      this.chassisBody.position.y = minY;
+      if (this.chassisBody.velocity.y < 0) this.chassisBody.velocity.y = 0;
+    }
+  }
+
   private checkWaterHazard(): void {
     if (this.waterCooldown > 0) return;
     const p = this.chassisBody.position;
@@ -1678,15 +1842,16 @@ export class MvccaWorldEngine {
   }
 
   private stepHelicopterAirlift(dt: number): void {
-    this.heliTimer += dt;
-    this.helicopter.mainRotor.rotation.y += dt * 26;
-    this.helicopter.tailRotor.rotation.x += dt * 32;
+    const animDt = this.isSoftwareGl ? Math.max(dt, 0.085) : dt;
+    this.heliTimer += animDt;
+    this.helicopter.mainRotor.rotation.y += animDt * 26;
+    this.helicopter.tailRotor.rotation.x += animDt * 32;
 
     if (this.heliPhase === 'approach') {
-      const t = Math.min(1, this.heliTimer / 1.1);
-      const hx = THREE.MathUtils.lerp(this.heliStartPos.x + 28, this.heliStartPos.x, t);
-      const hy = THREE.MathUtils.lerp(this.heliStartPos.y + 24, this.heliStartPos.y + 6.5, t);
-      const hz = THREE.MathUtils.lerp(this.heliStartPos.z + 28, this.heliStartPos.z, t);
+      const t = Math.min(1, this.heliTimer / 0.65);
+      const hx = THREE.MathUtils.lerp(this.heliStartPos.x + 24, this.heliStartPos.x, t);
+      const hy = THREE.MathUtils.lerp(this.heliStartPos.y + 20, this.heliStartPos.y + 6.5, t);
+      const hz = THREE.MathUtils.lerp(this.heliStartPos.z + 24, this.heliStartPos.z, t);
       this.helicopter.group.position.set(hx, hy, hz);
       this.helicopter.group.lookAt(this.heliTargetPos.x, hy, this.heliTargetPos.z);
       if (t >= 1) {
@@ -1694,7 +1859,7 @@ export class MvccaWorldEngine {
         this.heliTimer = 0;
       }
     } else if (this.heliPhase === 'carry') {
-      const t = Math.min(1, this.heliTimer / 2.2);
+      const t = Math.min(1, this.heliTimer / 1.35);
       const smooth = t * t * (3 - 2 * t);
       const arcLift = Math.sin(t * Math.PI) * 16;
       const cx = THREE.MathUtils.lerp(this.heliStartPos.x, this.heliTargetPos.x, smooth);
@@ -1713,21 +1878,26 @@ export class MvccaWorldEngine {
         this.chassisBody.velocity.setZero();
         this.chassisBody.angularVelocity.setZero();
         this.throttleRamp = 0;
-        const euler = new THREE.Euler().setFromQuaternion(
-          this._q1.set(
-            this.chassisBody.quaternion.x,
-            this.chassisBody.quaternion.y,
-            this.chassisBody.quaternion.z,
-            this.chassisBody.quaternion.w
-          ),
-          'YXZ'
-        );
-        this.chassisBody.quaternion.setFromEuler(0, euler.y, 0);
+        const finalYaw =
+          this.heliTargetYaw !== null
+            ? this.heliTargetYaw
+            : new THREE.Euler().setFromQuaternion(
+                this._q1.set(
+                  this.chassisBody.quaternion.x,
+                  this.chassisBody.quaternion.y,
+                  this.chassisBody.quaternion.z,
+                  this.chassisBody.quaternion.w
+                ),
+                'YXZ'
+              ).y;
+        this.chassisBody.quaternion.setFromEuler(0, finalYaw, 0);
+        this.heliTargetYaw = null;
+        this.orbitYawOffset = 0;
       }
     } else if (this.heliPhase === 'depart') {
-      const t = Math.min(1, this.heliTimer / 1.0);
-      this.helicopter.group.position.y += dt * 18;
-      this.helicopter.group.position.x -= dt * 14;
+      const t = Math.min(1, this.heliTimer / 0.7);
+      this.helicopter.group.position.y += animDt * 20;
+      this.helicopter.group.position.x -= animDt * 16;
       this.world.step(1 / 60, dt, 2);
       if (t >= 1) {
         this.heliPhase = 'idle';
@@ -2047,7 +2217,7 @@ export class MvccaWorldEngine {
             ? this.sharedBalloonSphereGeo
             : shapeIdx === 1
               ? this.sharedBalloonHeartGeo
-              : this.sharedBalloonDiamondGeo;
+              : this.sharedBalloonStarGeo;
         const top = new THREE.Mesh(geo, bMat);
         top.position.y = 0.52;
         const str = new THREE.Mesh(
@@ -2172,23 +2342,23 @@ export class MvccaWorldEngine {
 
     this.fireworkTimer -= dt;
     if (this.fireworkTimer <= 0) {
-      this.fireworkTimer = 1.6 + Math.random() * 1.4;
+      this.fireworkTimer = 0.85 + Math.random() * 0.9;
       const slot = this.fireworkParticles.find((p) => p.life <= 0);
       if (slot) {
         const lx = this.landmarks.ferrisBasePos.x;
         const lz = this.landmarks.ferrisBasePos.z;
-        const fx = Math.random() < 0.55 ? lx + (Math.random() - 0.5) * 34 : (Math.random() - 0.5) * 140;
-        const fz = Math.random() < 0.55 ? lz + (Math.random() - 0.5) * 34 : (Math.random() - 0.5) * 140;
+        const fx = Math.random() < 0.7 ? lx + (Math.random() - 0.5) * 38 : (Math.random() - 0.5) * 140;
+        const fz = Math.random() < 0.7 ? lz + (Math.random() - 0.5) * 38 : (Math.random() - 0.5) * 140;
         const fwPalette = [0xff48b0, 0x0078bf, 0xffb511, 0x4db870, 0xff7043, 0xa855f7];
         slot.x = fx;
-        slot.y = groundHeightAt(fx, fz) + 2.0;
+        slot.y = groundHeightAt(fx, fz) + 2.5;
         slot.z = fz;
         slot.vx = (Math.random() - 0.5) * 3.5;
-        slot.vy = 26 + Math.random() * 7;
+        slot.vy = 28 + Math.random() * 7;
         slot.vz = (Math.random() - 0.5) * 3.5;
-        slot.targetY = 34 + Math.random() * 16;
-        slot.maxLife = 2.0;
-        slot.life = 2.0;
+        slot.targetY = 30 + Math.random() * 22;
+        slot.maxLife = 2.2;
+        slot.life = 2.2;
         slot.isRocket = true;
         slot.color.setHex(fwPalette[Math.floor(Math.random() * fwPalette.length)]);
         audioSynth.playFireworkLaunch();
@@ -2212,33 +2382,50 @@ export class MvccaWorldEngine {
         p.y += p.vy * dt;
         p.z += p.vz * dt;
         this._dummy.position.set(p.x, p.y, p.z);
-        this._dummy.scale.set(0.7, 2.2, 0.7);
+        this._dummy.scale.set(0.85, 2.8, 0.85);
         this._dummy.updateMatrix();
         this.fireworkMesh.setMatrixAt(i, this._dummy.matrix);
         this.fireworkMesh.setColorAt(i, p.color);
         dirtyColors = true;
+
+        // Leave glowing spark trail behind rising rocket
+        if (Math.random() < 0.55) {
+          const trail = this.fireworkParticles.find((sp) => sp.life <= 0 && sp !== p);
+          if (trail) {
+            trail.x = p.x + (Math.random() - 0.5) * 0.4;
+            trail.y = p.y - 0.8;
+            trail.z = p.z + (Math.random() - 0.5) * 0.4;
+            trail.vx = (Math.random() - 0.5) * 1.4;
+            trail.vy = -2.0;
+            trail.vz = (Math.random() - 0.5) * 1.4;
+            trail.maxLife = 0.28;
+            trail.life = 0.28;
+            trail.isRocket = false;
+            trail.color.setHex(0xffe69c);
+          }
+        }
 
         if (p.y >= p.targetY || p.life <= 0.1) {
           p.life = 0;
           p.isRocket = false;
           audioSynth.playFireworkBurst();
           // Spawn radial starburst particles
-          const palette2 = [0xff48b0, 0xffd066, 0x5eead4, 0x60a5fa, 0xfb7185];
+          const palette2 = [0xff48b0, 0xffd066, 0x5eead4, 0x60a5fa, 0xfb7185, 0xc084fc];
           const secColor = new THREE.Color(palette2[Math.floor(Math.random() * palette2.length)]);
           let spawned = 0;
-          for (let j = 0; j < this.fireworkParticles.length && spawned < 26; j++) {
+          for (let j = 0; j < this.fireworkParticles.length && spawned < 42; j++) {
             const sp = this.fireworkParticles[j];
             if (sp.life > 0 || sp === p) continue;
             const theta = Math.random() * Math.PI * 2;
             const phi = Math.acos(2 * Math.random() - 1);
-            const spd = 9 + Math.random() * 11;
+            const spd = 11 + Math.random() * 14;
             sp.x = p.x;
             sp.y = p.y;
             sp.z = p.z;
             sp.vx = Math.sin(phi) * Math.cos(theta) * spd;
-            sp.vy = Math.cos(phi) * spd + 3.0;
+            sp.vy = Math.cos(phi) * spd + 3.5;
             sp.vz = Math.sin(phi) * Math.sin(theta) * spd;
-            sp.maxLife = 1.25 + Math.random() * 0.55;
+            sp.maxLife = 1.45 + Math.random() * 0.65;
             sp.life = sp.maxLife;
             sp.isRocket = false;
             sp.color.copy(spawned % 2 === 0 ? p.color : secColor);
@@ -2254,7 +2441,7 @@ export class MvccaWorldEngine {
         p.z += p.vz * dt;
         const frac = Math.max(0, p.life / p.maxLife);
         this._dummy.position.set(p.x, p.y, p.z);
-        this._dummy.scale.setScalar(0.45 + frac * 1.15);
+        this._dummy.scale.setScalar(0.5 + frac * 1.35);
         this._dummy.updateMatrix();
         this.fireworkMesh.setMatrixAt(i, this._dummy.matrix);
         this.fireworkMesh.setColorAt(i, p.color);
@@ -2285,10 +2472,24 @@ export class MvccaWorldEngine {
       return;
     }
 
+    // Smooth rotational inertia when finger/mouse releases drag
+    if (!this.isDraggingCam && (Math.abs(this.camVelYaw) > 0.001 || Math.abs(this.camVelPitch) > 0.001)) {
+      if (this.ridingFerris) {
+        this.ferrisLookYaw += this.camVelYaw * dt;
+        this.ferrisLookPitch = THREE.MathUtils.clamp(this.ferrisLookPitch + this.camVelPitch * dt, -0.78, 0.72);
+      } else {
+        this.orbitYawOffset += this.camVelYaw * dt;
+        this.orbitPitch = THREE.MathUtils.clamp(this.orbitPitch + this.camVelPitch * dt, 0.08, 0.95);
+      }
+      const decay = Math.exp(-8.5 * dt);
+      this.camVelYaw *= decay;
+      this.camVelPitch *= decay;
+    }
+
     // Rideable Ferris Wheel Cabin #0 panoramic view
     if (this.ridingFerris && this.landmarks.ferrisPods[0]) {
       this.landmarks.ferrisPods[0].getWorldPosition(this._v1);
-      this.currentCamPos.set(this._v1.x, this._v1.y + 0.18, this._v1.z);
+      this.currentCamPos.set(this._v1.x, this._v1.y + 0.22, this._v1.z);
       const cosP = Math.cos(this.ferrisLookPitch);
       this.currentCamLook.set(
         this.currentCamPos.x + Math.sin(this.ferrisLookYaw) * cosP * 24,
@@ -2300,10 +2501,15 @@ export class MvccaWorldEngine {
       return;
     }
 
-    // Smooth return of orbitYawOffset when driving and not dragging
+    // Free 360 orbit while exploring: gently return behind car only after 2.6s of driving untouched
     const speed = this.chassisBody.velocity.length();
-    if (!this.isDraggingCam && speed > 2.0) {
-      this.orbitYawOffset = THREE.MathUtils.damp(this.orbitYawOffset, 0, 2.4, dt);
+    if (!this.isDraggingCam && speed > 2.4) {
+      this.orbitIdleTimer += dt;
+      if (this.orbitIdleTimer > 2.6) {
+        this.orbitYawOffset = THREE.MathUtils.damp(this.orbitYawOffset, 0, 1.8, dt);
+      }
+    } else if (!this.isDraggingCam && speed <= 2.4) {
+      this.orbitIdleTimer = 0;
     }
 
     const carPos = this._v1.set(
@@ -2351,6 +2557,7 @@ export class MvccaWorldEngine {
     this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('pointercancel', this.onPointerUp);
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {
       this.container.removeChild(this.renderer.domElement);

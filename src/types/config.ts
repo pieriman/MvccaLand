@@ -1,6 +1,7 @@
 export type TimeMode = 'dawn' | 'day' | 'sunset' | 'night';
 export type TimeSetting = 'live' | 'day' | 'night';
 export type ThemeStyle = 'riso' | 'rally';
+export type DriveControlMode = 'joypad' | 'pedals_arrows' | 'pedals_gyro';
 
 export type VehicleId = 'rally80' | 'apecar' | 'wacom' | 'muukart' | 'applemouse';
 export type HatId =
@@ -92,4 +93,9 @@ export interface WorldHudSnapshot {
   turboCooldown01: number;
   bowlingKnocked: number;
   cansKnocked: number;
+  inGokartZone: boolean;
+  gokartLapMs: number;
+  gokartBestLapMs: number | null;
+  gokartLastLapMs: number | null;
+  gokartLapCount: number;
 }

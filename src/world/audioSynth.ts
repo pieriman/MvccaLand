@@ -799,6 +799,48 @@ class MvccaAudioSynth {
     osc.start(t);
     osc.stop(t + 0.7);
   }
+
+  /**
+   * Hollow tin-can metallic rattle for Risograph cans.
+   */
+  public playCanClatter(): void {
+    if (!this.enabled || !this.ctx) return;
+    const now = performance.now();
+    if (now - this.lastMetalAt < 85) return;
+    this.lastMetalAt = now;
+
+    const t = this.ctx.currentTime;
+    [0, 0.055].forEach((offset, i) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      const f = 920 + i * 240 + Math.random() * 140;
+      osc.frequency.setValueAtTime(f, t + offset);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.72, t + offset + 0.12);
+      g.gain.setValueAtTime(0.095, t + offset);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + offset + 0.13);
+      osc.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(t + offset);
+      osc.stop(t + offset + 0.14);
+    });
+  }
+
+  /**
+   * Crisp Go-Kart stopwatch / checkered flag chime on lap start or completion.
+   */
+  public playLapChime(isNewBest = false): void {
+    this.enableIfDisabled();
+    this.ensureContext();
+    if (this.ctx?.state === 'suspended') void this.ctx.resume();
+    if (!this.enabled || !this.ctx) return;
+
+    const seq = isNewBest ? [587.33, 783.99, 987.77, 1174.66] : [523.25, 659.25, 783.99];
+    seq.forEach((freq, idx) => {
+      setTimeout(() => this.playTone(freq, 0.18, 'triangle', 0.095), idx * 75);
+    });
+  }
 }
 
 export const audioSynth = new MvccaAudioSynth();

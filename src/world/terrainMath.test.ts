@@ -59,6 +59,30 @@ test('south coastal roundabout and piano zone are dry', () => {
   assert.equal(isPointInWater(PIANO_ZONE_POS.x, PIANO_ZONE_POS.z), false);
 });
 
+import { GOKART_TRACK_SAMPLES, GOKART_TRACK_Y } from './gokartTrack';
+
+test('tunnel portal entrances sit flat at TUNNEL_FLOOR_Y without hill cover', () => {
+  const portals: [number, number][] = [
+    [0, -14], // South entrance approach
+    [0, -82], // North entrance approach
+    [44, -46], // East entrance approach
+    [-54, -46], // West entrance approach
+  ];
+  for (const [px, pz] of portals) {
+    const h = groundHeightAt(px, pz);
+    assert.ok(Math.abs(h - TUNNEL_FLOOR_Y) < 0.35, `Portal (${px}, ${pz}) obstructed by hill height ${h}`);
+  }
+});
+
+test('Go-Kart 1000m circuit on North peninsula is completely dry and flat at ~2.6m', () => {
+  for (const s of GOKART_TRACK_SAMPLES) {
+    const h = groundHeightAt(s.x, s.z);
+    assert.ok(Math.abs(h - GOKART_TRACK_Y) < 0.45, `Go-Kart sample (${s.x.toFixed(1)}, ${s.z.toFixed(1)}) height ${h}`);
+    assert.equal(isPointInWater(s.x, s.z), false);
+    assert.equal(getSurfaceType(s.x, s.z), 'road');
+  }
+});
+
 test('inland hills and terrain waves never drop below zero outside the pond and coastline', () => {
   for (let x = -200; x <= 200; x += 8) {
     for (let z = -200; z <= 200; z += 8) {

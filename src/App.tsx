@@ -22,6 +22,10 @@ import {
   Coins,
   Trophy,
   Zap,
+  Gamepad2,
+  ChevronLeft,
+  ChevronRight,
+  Flag,
 } from 'lucide-react';
 import {
   ChiusiWeather,
@@ -31,6 +35,7 @@ import {
 } from './services/weatherService';
 import {
   CrystalState,
+  DriveControlMode,
   GameId,
   GarageConfig,
   MvccaConfig,
@@ -57,6 +62,8 @@ import { MvccaWorldEngine, PARKING_POS } from './world/MvccaWorldEngine';
 import { MuseumInteriorEngine } from './world/MuseumInteriorEngine';
 import { GAMES_REGISTRY, getGameDisplayTitle } from './games/registry';
 import { audioSynth } from './world/audioSynth';
+import { computeCalibratedGyroSteer } from './world/controlCurves';
+import { formatLapTimeMs } from './world/gokartTrack';
 import { Joypad } from './components/Joypad';
 import { Minimap } from './components/Minimap';
 import { GarageModal } from './components/GarageModal';
@@ -76,6 +83,19 @@ const GARAGE_STORAGE_KEY = 'mvcca_garage_v1';
 const CRYSTALS_STORAGE_KEY = 'mvcca_crystals_v1';
 const COINS_STORAGE_KEY = 'mvcca_coins_v1';
 const REWARDS_STORAGE_KEY = 'mvcca_rewards_v1';
+const DRIVE_MODE_STORAGE_KEY = 'mvcca_drive_mode_v1';
+
+function loadDriveMode(): DriveControlMode {
+  try {
+    const raw = localStorage.getItem(DRIVE_MODE_STORAGE_KEY);
+    if (raw === 'joypad' || raw === 'pedals_arrows' || raw === 'pedals_gyro') {
+      return raw;
+    }
+  } catch {
+    // ignore
+  }
+  return 'joypad';
+}
 
 function loadInitialCoins(defaultStart: number): { value: number; hasSaved: boolean } {
   try {
@@ -194,7 +214,10 @@ export default function App() {
   );
 
   const [audioOn, setAudioOn] = useState(false);
-  const [gyroOn, setGyroOn] = useState(false);
+  const [driveMode, setDriveMode] = useState<DriveControlMode>(() => loadDriveMode());
+  const touchButtonsRef = useRef({ left: false, right: false, gas: false, brake: false });
+  const lastGyroGammaRef = useRef(0);
+  const gyroZeroGammaRef = useRef<number | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const [activeModal, setActiveModal] = useState<
@@ -237,9 +260,15 @@ export default function App() {
     turboCooldown01: 0,
     bowlingKnocked: 0,
     cansKnocked: 0,
+    inGokartZone: false,
+    gokartLapMs: 0,
+    gokartBestLapMs: null,
+    gokartLastLapMs: null,
+    gokartLapCount: 0,
   });
 
   const [crystalToast, setCrystalToast] = useState<string | null>(null);
+  const [lapToast, setLapToast] = useState<string | null>(null);
   const [engineError, setEngineError] = useState<string | null>(null);
   const isRiso = themeStyle === 'riso';
 
@@ -492,6 +521,20 @@ export default function App() {
     });
   };
 
+  const handleGokartLapCompleteRef = useRef<
+    (lapMs: number, isNewBest: boolean, coinsAwarded: number, bestLapMs: number | null) => void
+  >(() => {});
+  handleGokartLapCompleteRef.current = (lapMs, isNewBest, coinsAwarded) => {
+    addCoins(coinsAwarded);
+    const timeStr = formatLapTimeMs(lapMs);
+    setLapToast(
+      isNewBest
+        ? `🏆 NUOVO RECORD GO-KART! ${timeStr} · +${coinsAwarded} 🪙`
+        : `🏎️ Giro completato in ${timeStr} · +${coinsAwarded} 🪙`
+    );
+    window.setTimeout(() => setLapToast(null), 4200);
+  };
+
   // Mount Three.js + cannon-es Island Engine ONCE
   useEffect(() => {
     const el = canvasMountRef.current;
@@ -503,6 +546,8 @@ export default function App() {
         onHudUpdate: (snap) => setHud(snap),
         onTriggerGame: (gid) => handleTriggerGameRef.current(gid),
         onCollectCrystal: (cid) => handleCollectCrystalRef.current(cid),
+        onGokartLapComplete: (lapMs, isNewBest, coinsAwarded, bestLapMs) =>
+          handleGokartLapCompleteRef.current(lapMs, isNewBest, coinsAwarded, bestLapMs),
       });
       engine.setRewardPerks({
         boostUnlocked,
@@ -545,20 +590,63 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [started, configReady, handleStart]);
 
-  // Gyroscope orientation listener
+  // Calibrated Gyroscope orientation listener (active in pedals_gyro mode)
   useEffect(() => {
-    if (!gyroOn || viewMode !== 'island') {
+    if (driveMode !== 'pedals_gyro' || viewMode !== 'island') {
       engineRef.current?.setGyroSteer(false, 0);
       return;
     }
+    gyroZeroGammaRef.current = null;
     const onOrientation = (e: DeviceOrientationEvent) => {
       const gamma = e.gamma ?? 0;
-      const steer = Math.max(-1, Math.min(1, -gamma / 32));
+      lastGyroGammaRef.current = gamma;
+      if (gyroZeroGammaRef.current === null) {
+        gyroZeroGammaRef.current = gamma;
+      }
+      const steer = computeCalibratedGyroSteer(gamma, gyroZeroGammaRef.current);
       engineRef.current?.setGyroSteer(true, steer);
     };
     window.addEventListener('deviceorientation', onOrientation);
     return () => window.removeEventListener('deviceorientation', onOrientation);
-  }, [gyroOn, viewMode]);
+  }, [driveMode, viewMode]);
+
+  const syncTouchButtonsToEngine = useCallback(() => {
+    const b = touchButtonsRef.current;
+    const steer = (b.right ? 1 : 0) - (b.left ? 1 : 0);
+    const throttle = (b.gas ? 1 : 0) - (b.brake ? 1 : 0);
+    engineRef.current?.setJoypad(steer, throttle);
+  }, []);
+
+  const handleChangeDriveMode = useCallback(async (next: DriveControlMode) => {
+    if (next === 'pedals_gyro' && typeof DeviceOrientationEvent !== 'undefined') {
+      const devEvent = DeviceOrientationEvent as unknown as {
+        requestPermission?: () => Promise<'granted' | 'denied'>;
+      };
+      if (typeof devEvent?.requestPermission === 'function') {
+        try {
+          const perm = await devEvent.requestPermission();
+          if (perm !== 'granted') return;
+        } catch {
+          return;
+        }
+      }
+    }
+    touchButtonsRef.current = { left: false, right: false, gas: false, brake: false };
+    engineRef.current?.setJoypad(0, 0);
+    gyroZeroGammaRef.current = null;
+    setDriveMode(next);
+    try {
+      localStorage.setItem(DRIVE_MODE_STORAGE_KEY, next);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleRecenterGyro = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
+    e.currentTarget.blur();
+    gyroZeroGammaRef.current = lastGyroGammaRef.current;
+    engineRef.current?.setGyroSteer(true, 0);
+  }, []);
 
   const handleGarageChange = (next: GarageConfig) => {
     setGarage(next);
@@ -624,20 +712,12 @@ export default function App() {
     setAudioOn(next);
   };
 
-  const toggleGyro = async (e: React.MouseEvent<HTMLButtonElement>) => {
+  const cycleDriveMode = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.currentTarget.blur();
-    const devEvent = DeviceOrientationEvent as unknown as {
-      requestPermission?: () => Promise<'granted' | 'denied'>;
-    };
-    if (!gyroOn && typeof devEvent?.requestPermission === 'function') {
-      try {
-        const perm = await devEvent.requestPermission();
-        if (perm !== 'granted') return;
-      } catch {
-        return;
-      }
-    }
-    setGyroOn((v) => !v);
+    const order: DriveControlMode[] = ['joypad', 'pedals_arrows', 'pedals_gyro'];
+    const idx = order.indexOf(driveMode);
+    const next = order[(idx + 1) % order.length];
+    await handleChangeDriveMode(next);
   };
 
   const toggleFullscreen = (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -680,7 +760,7 @@ export default function App() {
       <div
         ref={canvasMountRef}
         data-testid="mvcca-canvas"
-        className={`absolute inset-0 w-full h-full ${viewMode === 'museum' ? 'hidden' : 'block'}`}
+        className={`absolute inset-0 w-full h-full touch-none ${viewMode === 'museum' ? 'hidden' : 'block'}`}
       />
 
       {/* In-App 3D Interior Museum Canvas (Rally Mode) */}
@@ -688,7 +768,7 @@ export default function App() {
         <div
           ref={museumMountRef}
           data-testid="mvcca-museum-canvas"
-          className="absolute inset-0 w-full h-full"
+          className="absolute inset-0 w-full h-full touch-none"
         />
       )}
 
@@ -768,8 +848,8 @@ export default function App() {
                     : 'rounded-xl bg-[#FAF7F0] border border-[#1E242E]/15 text-[#1E242E] dark:bg-[#1A1D2B]/95 dark:border-white/20 dark:text-[#FAF7F0]'
                 }`}
               >
-                <span className="text-[10px] font-extrabold uppercase px-2 opacity-75 hidden sm:inline">
-                  Stile:
+                <span className="text-[10px] font-extrabold uppercase px-2 opacity-80">
+                  Cambia stile:
                 </span>
                 <button
                   type="button"
@@ -858,27 +938,27 @@ export default function App() {
       {started && (
         <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-3 sm:p-4">
           {/* TOP BAR */}
-          <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex flex-wrap items-start justify-between gap-1.5 sm:gap-2">
             {/* Top-Left MVCCA Navigation */}
             <nav
               aria-label="Navigazione MVCCA"
-              className="flex flex-wrap items-center gap-2 pointer-events-auto"
+              className="flex flex-wrap items-center gap-1.5 sm:gap-2 pointer-events-auto"
             >
               <a
                 href="https://mvcca.altervista.org/"
                 target="_top"
-                className="riso-btn px-3 py-1.5 text-xs font-extrabold whitespace-nowrap shrink-0"
+                className="riso-btn px-2 sm:px-3 py-1 sm:py-1.5 text-[11px] sm:text-xs font-extrabold whitespace-nowrap shrink-0"
               >
-                ← Torna al Sito
+                ← <span className="hidden sm:inline">Torna al </span>Sito
               </a>
 
               <button
                 type="button"
                 data-testid="btn-return-road"
                 onClick={handleReturnToRoad}
-                className="riso-btn-pink px-3 py-1.5 text-xs font-extrabold whitespace-nowrap shrink-0"
+                className="riso-btn-pink px-2 sm:px-3 py-1 sm:py-1.5 text-[11px] sm:text-xs font-extrabold whitespace-nowrap shrink-0"
               >
-                🚜 Scendi in strada
+                🚜 <span className="hidden sm:inline">Scendi in </span><span className="capitalize sm:normal-case">strada</span>
               </button>
 
               {viewMode === 'island' && (
@@ -886,7 +966,7 @@ export default function App() {
                   type="button"
                   data-testid="btn-top-floor"
                   onClick={handleEnterTopFloor}
-                  className={`px-3 py-1.5 text-xs font-extrabold whitespace-nowrap shrink-0 transition-transform cursor-pointer ${
+                  className={`px-2 sm:px-3 py-1 sm:py-1.5 text-[11px] sm:text-xs font-extrabold whitespace-nowrap shrink-0 transition-transform cursor-pointer ${
                     hud.nearSchoolParking
                       ? isRiso
                         ? 'bg-[#FFB511] text-[#181818] border-2 border-[#181818] shadow-[4px_4px_0_#FF48B0] -translate-y-0.5'
@@ -894,7 +974,7 @@ export default function App() {
                       : 'riso-btn'
                   }`}
                 >
-                  🎨 Sali all’ultimo piano
+                  🎨 <span className="sm:hidden">Museo</span><span className="hidden sm:inline">Sali all’ultimo piano</span>
                 </button>
               )}
 
@@ -909,14 +989,15 @@ export default function App() {
                     : 'rounded-xl bg-[#FBF8F1]/95 border border-[#1E242E]/15 text-[#1E242E] shadow-sm dark:bg-[#1A1D2B]/95 dark:border-white/20 dark:text-[#FAF7F0]'
                 }`}
               >
-                <span className="text-[10px] font-extrabold uppercase px-2 opacity-75 hidden md:inline">
-                  Stile:
+                <span className="text-[10px] font-extrabold uppercase px-1.5 sm:px-2 opacity-80">
+                  <span className="sm:hidden">Stile:</span>
+                  <span className="hidden sm:inline">Cambia stile:</span>
                 </span>
                 <button
                   type="button"
                   data-testid="theme-btn-hud-riso"
                   onClick={(e) => selectThemeStyle('riso', e)}
-                  className={`px-2.5 py-1 text-xs font-extrabold cursor-pointer transition-colors ${
+                  className={`px-2 sm:px-2.5 py-0.5 sm:py-1 text-[11px] sm:text-xs font-extrabold cursor-pointer transition-colors ${
                     isRiso
                       ? 'bg-[#FF48B0] text-[#FAF7F0]'
                       : 'text-[#1E242E]/85 dark:text-[#FAF7F0]/85 hover:text-[#1E242E] dark:hover:text-white rounded-lg'
@@ -928,7 +1009,7 @@ export default function App() {
                   type="button"
                   data-testid="theme-btn-hud-rally"
                   onClick={(e) => selectThemeStyle('rally', e)}
-                  className={`px-2.5 py-1 text-xs font-extrabold cursor-pointer transition-colors ${
+                  className={`px-2 sm:px-2.5 py-0.5 sm:py-1 text-[11px] sm:text-xs font-extrabold cursor-pointer transition-colors ${
                     !isRiso
                       ? 'bg-[#E85D4A] text-white rounded-lg shadow-sm'
                       : 'text-[#181818]/85 dark:text-[#FAF7F0]/85 hover:text-[#181818] dark:hover:text-white'
@@ -940,19 +1021,20 @@ export default function App() {
             </nav>
 
             {/* Top-Right Utility Controls */}
-            <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto">
+            <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 pointer-events-auto">
               {/* Persistent Coin Wallet + Rewards Shop */}
               <div
                 data-testid="coins-badge"
                 title="Portafoglio Monete MVCCA"
-                className={`px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 tabular-nums ${
+                className={`px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums ${
                   isRiso
                     ? 'border-2 border-[#181818] bg-[#FFB511] text-[#181818] shadow-[3px_3px_0_#181818]'
                     : 'rounded-xl bg-[#FFB511] text-[#1E242E] shadow-sm'
                 }`}
               >
                 <Coins className="h-3.5 w-3.5" />
-                <span>{coins} Monete</span>
+                <span>{coins}</span>
+                <span className="hidden sm:inline">Monete</span>
               </div>
 
               <button
@@ -963,27 +1045,28 @@ export default function App() {
                   setActiveModal('rewards');
                 }}
                 aria-label="Apri Negozio Premi"
-                className="riso-btn px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                className="riso-btn px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0"
               >
                 <Trophy className="h-3.5 w-3.5 text-[#FF48B0]" />
-                <span>Premi</span>
+                <span className="hidden sm:inline">Premi</span>
               </button>
 
               {weather && seaState && (
                 <div
                   data-testid="weather-badge"
                   title={`Meteo reale Chiusi: ${weather.label} · Vento ${weather.windSpeedKmh} km/h · ${seaState.label}`}
-                  className="riso-box px-2.5 py-1.5 text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  className="riso-box px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0"
                 >
                   {renderWeatherIcon(weather.condition)}
                   <span className="tabular-nums">
-                    Chiusi {Math.round(weather.temperatureC)}°C
+                    <span className="hidden sm:inline">Chiusi </span>
+                    {Math.round(weather.temperatureC)}°C
                   </span>
-                  <span className="opacity-45">·</span>
-                  <Wind className="h-3 w-3 opacity-70" />
-                  <span className="tabular-nums">{weather.windSpeedKmh} km/h</span>
-                  <span className="opacity-45 hidden sm:inline">·</span>
-                  <span className="hidden sm:inline">{seaState.label}</span>
+                  <span className="opacity-45 hidden md:inline">·</span>
+                  <Wind className="h-3 w-3 opacity-70 hidden md:inline" />
+                  <span className="tabular-nums hidden md:inline">{weather.windSpeedKmh} km/h</span>
+                  <span className="opacity-45 hidden lg:inline">·</span>
+                  <span className="hidden lg:inline">{seaState.label}</span>
                 </div>
               )}
 
@@ -1003,7 +1086,8 @@ export default function App() {
                   data-testid="time-btn-live"
                   onClick={(e) => handleSelectTimeSetting('live', e)}
                   title={`Orario reale stagionale Chiusi (${livePhaseLabel})`}
-                  className={`px-2 py-1 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition-colors ${
+                  aria-label="Orario Live"
+                  className={`px-1.5 sm:px-2 py-0.5 sm:py-1 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition-colors ${
                     timeSetting === 'live'
                       ? isRiso
                         ? 'bg-[#0078BF] text-[#FAF7F0]'
@@ -1014,13 +1098,14 @@ export default function App() {
                   }`}
                 >
                   <Clock className="h-3 w-3" />
-                  <span>Live</span>
+                  <span className="hidden sm:inline">Live</span>
                 </button>
                 <button
                   type="button"
                   data-testid="time-btn-day"
                   onClick={(e) => handleSelectTimeSetting('day', e)}
-                  className={`px-2 py-1 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition-colors ${
+                  aria-label="Modalità Giorno"
+                  className={`px-1.5 sm:px-2 py-0.5 sm:py-1 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition-colors ${
                     timeSetting === 'day'
                       ? isRiso
                         ? 'bg-[#FFB511] text-[#181818]'
@@ -1031,13 +1116,14 @@ export default function App() {
                   }`}
                 >
                   <Sun className="h-3 w-3" />
-                  <span>Giorno</span>
+                  <span className="hidden sm:inline">Giorno</span>
                 </button>
                 <button
                   type="button"
                   data-testid="time-btn-night"
                   onClick={(e) => handleSelectTimeSetting('night', e)}
-                  className={`px-2 py-1 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition-colors ${
+                  aria-label="Modalità Notte"
+                  className={`px-1.5 sm:px-2 py-0.5 sm:py-1 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition-colors ${
                     timeSetting === 'night'
                       ? isRiso
                         ? 'bg-[#181818] text-[#FAF7F0] dark:bg-[#FF48B0] dark:text-[#FAF7F0]'
@@ -1048,7 +1134,7 @@ export default function App() {
                   }`}
                 >
                   <Moon className="h-3 w-3" />
-                  <span>Notte</span>
+                  <span className="hidden sm:inline">Notte</span>
                 </button>
               </div>
 
@@ -1062,12 +1148,12 @@ export default function App() {
                       setActiveModal('garage');
                     }}
                     aria-label="Apri Garage"
-                    className="riso-btn px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    className="riso-btn px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0"
                   >
                     <Car
                       className={`h-3.5 w-3.5 ${isRiso ? 'text-[#FF48B0]' : 'text-[#E85D4A]'}`}
                     />
-                    <span>Garage</span>
+                    <span className="hidden sm:inline">Garage</span>
                   </button>
 
                   <button
@@ -1078,10 +1164,10 @@ export default function App() {
                       setActiveModal('map');
                     }}
                     aria-label="Apri Mappa ed Elicottero"
-                    className="riso-btn px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    className="riso-btn px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0"
                   >
                     <MapIcon className="h-3.5 w-3.5 text-[#0078BF]" />
-                    <span>Mappa</span>
+                    <span className="hidden sm:inline">Mappa</span>
                   </button>
                 </>
               )}
@@ -1090,7 +1176,7 @@ export default function App() {
                 type="button"
                 onClick={toggleAudio}
                 aria-label={audioOn ? 'Disattiva Audio' : 'Attiva Audio'}
-                className={`riso-btn px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                className={`riso-btn px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0 ${
                   audioOn ? '!bg-[#4DB870] !text-[#181818]' : ''
                 }`}
               >
@@ -1101,14 +1187,26 @@ export default function App() {
               {viewMode === 'island' && (
                 <button
                   type="button"
-                  onClick={toggleGyro}
-                  aria-label="Attiva o disattiva Giroscopio"
-                  className={`riso-btn px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0 ${
-                    gyroOn ? '!bg-[#FFB511] !text-[#181818]' : ''
+                  data-testid="btn-cycle-drive-mode"
+                  onClick={cycleDriveMode}
+                  title="Cambia controlli touch: Joypad Morbido / Pedali + Frecce / Pedali + Giroscopio"
+                  aria-label="Cambia controlli guida touch"
+                  className={`riso-btn px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                    driveMode !== 'joypad' ? '!bg-[#FFB511] !text-[#181818]' : ''
                   }`}
                 >
-                  <Compass className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Giroscopio</span>
+                  {driveMode === 'pedals_gyro' ? (
+                    <Compass className="h-3.5 w-3.5" />
+                  ) : (
+                    <Gamepad2 className="h-3.5 w-3.5" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {driveMode === 'joypad'
+                      ? 'Joypad'
+                      : driveMode === 'pedals_arrows'
+                        ? 'Pedali + Frecce'
+                        : 'Pedali + Giro'}
+                  </span>
                 </button>
               )}
 
@@ -1116,24 +1214,72 @@ export default function App() {
                 type="button"
                 onClick={toggleFullscreen}
                 aria-label="Schermo intero"
-                className="riso-btn px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0"
+                className="riso-btn px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0"
               >
                 {isFullscreen ? <Minimize className="h-3.5 w-3.5" /> : <Maximize className="h-3.5 w-3.5" />}
               </button>
             </div>
           </div>
 
+          {/* AUTOMATIC GO-KART LAP TIMER HUD (only inside Go-Kart Peninsula Track zone) */}
+          {viewMode === 'island' && hud.inGokartZone && (
+            <div className="flex justify-center pt-2 pointer-events-none">
+              <div
+                data-testid="gokart-lap-hud"
+                className={`px-4 py-2 flex items-center gap-4 pointer-events-auto ${
+                  isRiso ? 'riso-box-blue' : 'riso-box rounded-2xl'
+                }`}
+              >
+                <div className="flex items-center gap-1.5">
+                  <Flag className="h-4 w-4 text-[#FF48B0]" />
+                  <div>
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider opacity-75">
+                      Pista Go-Kart 1000m
+                    </div>
+                    <div className="text-[11px] font-bold">
+                      {hud.gokartLapCount > 0 ? `${hud.gokartLapCount} giri completati` : 'Passa sotto START'}
+                    </div>
+                  </div>
+                </div>
+                <div className="h-7 w-px bg-current opacity-20" />
+                <div>
+                  <div className="text-[9px] font-extrabold uppercase opacity-70">Giro Attuale</div>
+                  <div className="text-base sm:text-lg font-extrabold tabular-nums leading-tight">
+                    {formatLapTimeMs(hud.gokartLapMs)}
+                  </div>
+                </div>
+                <div className="h-7 w-px bg-current opacity-20" />
+                <div>
+                  <div className="text-[9px] font-extrabold uppercase opacity-70">Miglior Giro</div>
+                  <div className="text-base sm:text-lg font-extrabold tabular-nums leading-tight text-[#0078BF]">
+                    {formatLapTimeMs(hud.gokartBestLapMs)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* CENTER NOTIFICATIONS */}
           <div className="flex flex-col items-center gap-2 my-auto pointer-events-none">
             {viewMode === 'island' && hud.helicopterActive && (
               <div className="riso-box-blue px-4 py-2 text-xs font-extrabold uppercase tracking-wider">
-                🚁 Elicottero MVCCA in arrivo — Trasporto a riva in corso...
+                🚁 Elicottero MVCCA in arrivo — Trasporto in corso...
               </div>
             )}
 
             {viewMode === 'island' && hud.inTunnel && (
               <div className="riso-box px-4 py-1.5 text-xs font-extrabold uppercase tracking-wider">
                 🚇 Galleria Collina Chiusi · Sotto l’IIS Valdichiana
+              </div>
+            )}
+
+            {viewMode === 'island' && lapToast && (
+              <div
+                data-testid="gokart-lap-toast"
+                className="riso-box px-4 py-2 text-xs font-extrabold flex items-center gap-2"
+              >
+                <Flag className="h-4 w-4 text-[#FF48B0]" />
+                <span>{lapToast}</span>
               </div>
             )}
 
@@ -1153,14 +1299,89 @@ export default function App() {
 
           {/* BOTTOM BAR: ISLAND MODE vs MUSEUM MODE */}
           {viewMode === 'island' ? (
-            <div className="flex items-end justify-between gap-3">
-              <div className="flex items-end gap-3">
-                <Joypad
-                  themeStyle={themeStyle}
-                  onChange={(steer, throttle) => {
-                    engineRef.current?.setJoypad(steer, throttle);
-                  }}
-                />
+            <div className="flex items-end justify-between gap-2 sm:gap-3">
+              {/* Left Steering Controls (mode-dependent) + Speedometer */}
+              <div className="flex items-end gap-2 sm:gap-3">
+                {driveMode === 'joypad' && (
+                  <Joypad
+                    themeStyle={themeStyle}
+                    onChange={(steer, throttle) => {
+                      engineRef.current?.setJoypad(steer, throttle);
+                    }}
+                  />
+                )}
+
+                {driveMode === 'pedals_arrows' && (
+                  <div
+                    data-testid="touch-arrows"
+                    className="flex items-end gap-1.5 sm:gap-2 pointer-events-auto"
+                  >
+                    <button
+                      type="button"
+                      aria-label="Sterza a sinistra"
+                      data-testid="btn-steer-left"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                        touchButtonsRef.current.left = true;
+                        syncTouchButtonsToEngine();
+                      }}
+                      onPointerUp={(e) => {
+                        e.stopPropagation();
+                        touchButtonsRef.current.left = false;
+                        syncTouchButtonsToEngine();
+                      }}
+                      onPointerCancel={() => {
+                        touchButtonsRef.current.left = false;
+                        syncTouchButtonsToEngine();
+                      }}
+                      className="riso-btn touch-none w-14 h-14 sm:w-16 sm:h-16 flex items-center justify-center active:translate-y-0.5"
+                    >
+                      <ChevronLeft className="h-7 w-7" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Sterza a destra"
+                      data-testid="btn-steer-right"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                        touchButtonsRef.current.right = true;
+                        syncTouchButtonsToEngine();
+                      }}
+                      onPointerUp={(e) => {
+                        e.stopPropagation();
+                        touchButtonsRef.current.right = false;
+                        syncTouchButtonsToEngine();
+                      }}
+                      onPointerCancel={() => {
+                        touchButtonsRef.current.right = false;
+                        syncTouchButtonsToEngine();
+                      }}
+                      className="riso-btn touch-none w-14 h-14 sm:w-16 sm:h-16 flex items-center justify-center active:translate-y-0.5"
+                    >
+                      <ChevronRight className="h-7 w-7" />
+                    </button>
+                  </div>
+                )}
+
+                {driveMode === 'pedals_gyro' && (
+                  <div
+                    data-testid="touch-gyro-controls"
+                    className="flex flex-col items-start gap-1.5 pointer-events-auto"
+                  >
+                    <button
+                      type="button"
+                      data-testid="btn-recenter-gyro"
+                      onClick={handleRecenterGyro}
+                      className="riso-btn-pink px-3 py-2.5 text-xs font-extrabold flex items-center gap-1.5"
+                    >
+                      <Compass className="h-4 w-4" />
+                      <span>🎯 Centra Giro</span>
+                    </button>
+                  </div>
+                )}
+
                 <div className="riso-box px-3.5 py-2.5 hidden sm:block">
                   <div className="text-[10px] font-extrabold uppercase opacity-70">Velocità</div>
                   <div className="text-xl font-extrabold tabular-nums leading-tight">
@@ -1181,7 +1402,7 @@ export default function App() {
                       e.currentTarget.blur();
                       engineRef.current?.triggerTurbo();
                     }}
-                    className={`pointer-events-auto px-3.5 py-2.5 text-xs font-extrabold flex items-center gap-1.5 ${
+                    className={`pointer-events-auto px-3 py-2.5 text-xs font-extrabold flex items-center gap-1.5 ${
                       hud.turboActive
                         ? 'riso-btn-pink animate-pulse'
                         : hud.turboCooldown01 > 0
@@ -1195,7 +1416,7 @@ export default function App() {
                         ? 'TURBO ATTIVO!'
                         : hud.turboCooldown01 > 0
                           ? `Ricarica ${Math.ceil(hud.turboCooldown01 * 4.2)}s`
-                          : 'Turbo [Shift]'}
+                          : 'Turbo'}
                     </span>
                   </button>
                 )}
@@ -1268,15 +1489,74 @@ export default function App() {
                 )}
               </div>
 
-              <Minimap
-                themeStyle={themeStyle}
-                playerX={hud.playerX}
-                playerZ={hud.playerZ}
-                playerYaw={hud.playerYaw}
-                crystals={crystals}
-                isNight={timeMode === 'night'}
-                onOpenMap={() => setActiveModal('map')}
-              />
+              {/* Right Cluster: Pedals (when pedals_* active) + Minimap (never overlapping) */}
+              <div className="flex items-end gap-1.5 sm:gap-2.5">
+                {(driveMode === 'pedals_arrows' || driveMode === 'pedals_gyro') && (
+                  <div
+                    data-testid="touch-pedals"
+                    className="flex items-end gap-1.5 pointer-events-auto"
+                  >
+                    <button
+                      type="button"
+                      aria-label="Freno e retromarcia"
+                      data-testid="btn-pedal-brake"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                        touchButtonsRef.current.brake = true;
+                        syncTouchButtonsToEngine();
+                      }}
+                      onPointerUp={(e) => {
+                        e.stopPropagation();
+                        touchButtonsRef.current.brake = false;
+                        syncTouchButtonsToEngine();
+                      }}
+                      onPointerCancel={() => {
+                        touchButtonsRef.current.brake = false;
+                        syncTouchButtonsToEngine();
+                      }}
+                      className="riso-btn touch-none w-12 h-20 sm:w-14 sm:h-24 flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold uppercase"
+                    >
+                      <span className="text-sm">■</span>
+                      <span>FRENO</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Acceleratore"
+                      data-testid="btn-pedal-gas"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                        touchButtonsRef.current.gas = true;
+                        syncTouchButtonsToEngine();
+                      }}
+                      onPointerUp={(e) => {
+                        e.stopPropagation();
+                        touchButtonsRef.current.gas = false;
+                        syncTouchButtonsToEngine();
+                      }}
+                      onPointerCancel={() => {
+                        touchButtonsRef.current.gas = false;
+                        syncTouchButtonsToEngine();
+                      }}
+                      className="riso-btn-pink touch-none w-12 h-20 sm:w-14 sm:h-24 flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold uppercase"
+                    >
+                      <span className="text-sm">▲</span>
+                      <span>GAS</span>
+                    </button>
+                  </div>
+                )}
+
+                <Minimap
+                  themeStyle={themeStyle}
+                  playerX={hud.playerX}
+                  playerZ={hud.playerZ}
+                  playerYaw={hud.playerYaw}
+                  crystals={crystals}
+                  isNight={timeMode === 'night'}
+                  onOpenMap={() => setActiveModal('map')}
+                />
+              </div>
             </div>
           ) : (
             <div className="flex items-end justify-between gap-3">
@@ -1345,8 +1625,12 @@ export default function App() {
         <GarageModal
           themeStyle={themeStyle}
           garage={garage}
+          driveMode={driveMode}
           hatUnlocked={hatUnlocked}
           onChange={handleGarageChange}
+          onChangeDriveMode={(mode) => {
+            void handleChangeDriveMode(mode);
+          }}
           onOpenRewards={() => setActiveModal('rewards')}
           onClose={() => setActiveModal(null)}
         />
@@ -1370,7 +1654,7 @@ export default function App() {
           playerX={hud.playerX}
           playerZ={hud.playerZ}
           crystals={crystals}
-          onAirliftTo={(x, z) => engineRef.current?.summonHelicopterAirlift(x, z)}
+          onAirliftTo={(x, z, yaw) => engineRef.current?.summonHelicopterAirlift(x, z, yaw)}
           onClose={() => setActiveModal(null)}
         />
       )}

@@ -1,3 +1,9 @@
+import {
+  GOKART_CONNECTOR_POINTS,
+  GOKART_TRACK_Y,
+  distanceToGokartTrack,
+} from './gokartTrack';
+
 export interface Point2D {
   x: number;
   z: number;
@@ -5,7 +11,7 @@ export interface Point2D {
 
 export type SurfaceType = 'water' | 'pond' | 'sand' | 'grass' | 'wheat' | 'road' | 'parking';
 
-export const ISLAND_SIZE = 460;
+export const ISLAND_SIZE = 860;
 export const WATER_LEVEL = 0.0;
 export const POND_CENTER: Point2D = { x: 96, z: -32 };
 export const POND_RADIUS = 22;
@@ -38,6 +44,7 @@ export const ROUNDABOUTS: { x: number; z: number; radius: number }[] = [
   { x: -72, z: -46, radius: 8.5 }, // West Tunnel Portal Junction
   { x: 60, z: -46, radius: 9.0 }, // East Tunnel Portal / Fontanelle Base
   { x: 0, z: -102, radius: 8.5 }, // North Tunnel Portal Junction
+  { x: 0, z: -138, radius: 8.5 }, // North Coastal Gateway to Go-Kart Peninsula
 ];
 
 export const TUNNEL_PATHS: { id: string; width: number; points: Point2D[] }[] = [
@@ -163,6 +170,12 @@ export const ROAD_PATHS: { id: string; width: number; closed: boolean; points: P
       { x: -46, z: 42 },
     ],
   },
+  {
+    id: 'gokart_connector',
+    width: 7.4,
+    closed: false,
+    points: GOKART_CONNECTOR_POINTS,
+  },
 ];
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -175,11 +188,14 @@ function lerp(a: number, b: number, t: number): number {
 }
 
 /**
- * Irregular organic coastline radius for the 460x460m island.
+ * Irregular organic coastline radius for the island + smooth North Peninsula for the ~1000m Go-Kart track.
  */
 export function islandCoastRadius(angle: number): number {
+  const dNorth = Math.atan2(Math.sin(angle + Math.PI / 2), Math.cos(angle + Math.PI / 2));
+  const northBulge = 216 * Math.exp(-Math.pow(Math.abs(dNorth) / 0.74, 3.2));
   return (
     184 +
+    northBulge +
     16 * Math.cos(angle * 2 - 0.5) +
     12 * Math.sin(angle * 3 + 0.8) +
     8 * Math.cos(angle * 5 + 1.4) +
@@ -271,29 +287,29 @@ export function distanceToRoadNetwork(x: number, z: number): { dist: number; wid
  */
 function portalApproachMask(x: number, z: number): number {
   let w = 0;
-  // South portal cut (around x=0, z in [-14, +6])
-  if (Math.abs(x) < 12 && z >= -14 && z <= 6) {
-    const lat = 1 - smoothstep(4.5, 11.5, Math.abs(x));
+  // South portal cut (around x=0, z in [-20, +6])
+  if (Math.abs(x) < 13 && z >= -20 && z <= 6) {
+    const lat = 1 - smoothstep(5.4, 12.6, Math.abs(x));
     const lon = 1 - smoothstep(-2, 6, z);
-    w = Math.max(w, lat * (z < -6 ? 1 : lon));
+    w = Math.max(w, lat * (z < -2 ? 1 : lon));
   }
-  // North portal cut (around x=0, z in [-100, -80])
-  if (Math.abs(x) < 12 && z >= -100 && z <= -80) {
-    const lat = 1 - smoothstep(4.5, 11.5, Math.abs(x));
-    const lon = smoothstep(-100, -90, z);
-    w = Math.max(w, lat * (z > -88 ? 1 : lon));
+  // North portal cut (around x=0, z in [-102, -76])
+  if (Math.abs(x) < 13 && z >= -102 && z <= -76) {
+    const lat = 1 - smoothstep(5.4, 12.6, Math.abs(x));
+    const lon = smoothstep(-102, -92, z);
+    w = Math.max(w, lat * (z > -92 ? 1 : lon));
   }
-  // East portal cut (around z=-46, x in [40, 58])
-  if (Math.abs(z - TUNNEL_EW.z) < 12 && x >= 40 && x <= 58) {
-    const lat = 1 - smoothstep(4.5, 11.5, Math.abs(z - TUNNEL_EW.z));
-    const lon = 1 - smoothstep(48, 58, x);
-    w = Math.max(w, lat * (x < 48 ? 1 : lon));
+  // East portal cut (around z=-46, x in [38, 60])
+  if (Math.abs(z - TUNNEL_EW.z) < 13 && x >= 38 && x <= 60) {
+    const lat = 1 - smoothstep(5.4, 12.6, Math.abs(z - TUNNEL_EW.z));
+    const lon = 1 - smoothstep(50, 60, x);
+    w = Math.max(w, lat * (x < 50 ? 1 : lon));
   }
-  // West portal cut (around z=-46, x in [-70, -52])
-  if (Math.abs(z - TUNNEL_EW.z) < 12 && x >= -70 && x <= -52) {
-    const lat = 1 - smoothstep(4.5, 11.5, Math.abs(z - TUNNEL_EW.z));
-    const lon = smoothstep(-70, -60, x);
-    w = Math.max(w, lat * (x > -58 ? 1 : lon));
+  // West portal cut (around z=-46, x in [-72, -48])
+  if (Math.abs(z - TUNNEL_EW.z) < 13 && x >= -72 && x <= -48) {
+    const lat = 1 - smoothstep(5.4, 12.6, Math.abs(z - TUNNEL_EW.z));
+    const lon = smoothstep(-72, -62, x);
+    w = Math.max(w, lat * (x > -62 ? 1 : lon));
   }
   return w;
 }
@@ -304,13 +320,13 @@ function portalApproachMask(x: number, z: number): number {
 export function tunnelCorridorMask(x: number, z: number): number {
   let m = 0;
   // North-South corridor (x = 0, z in [-86, -6])
-  if (Math.abs(x) < 6.8 && z >= -86 && z <= -6) {
-    const lat = 1 - smoothstep(4.8, 6.8, Math.abs(x));
+  if (Math.abs(x) < 7.2 && z >= -86 && z <= -6) {
+    const lat = 1 - smoothstep(5.0, 7.2, Math.abs(x));
     m = Math.max(m, lat);
   }
   // East-West corridor (z = -46, x in [-58, +48])
-  if (Math.abs(z - TUNNEL_EW.z) < 6.8 && x >= -58 && x <= 48) {
-    const lat = 1 - smoothstep(4.8, 6.8, Math.abs(z - TUNNEL_EW.z));
+  if (Math.abs(z - TUNNEL_EW.z) < 7.2 && x >= -58 && x <= 48) {
+    const lat = 1 - smoothstep(5.0, 7.2, Math.abs(z - TUNNEL_EW.z));
     m = Math.max(m, lat);
   }
   // Central subterranean intersection hall (16m x 16m at (0, -46))
@@ -402,6 +418,18 @@ export function groundHeightAt(x: number, z: number): number {
     }
   }
 
+  // Flatten Go-Kart Peninsula Track (North Peninsula z in [-362, -165])
+  if (z < -150 && z > -385 && Math.abs(x) < 195) {
+    const { dist: gkDist } = distanceToGokartTrack(x, z);
+    if (gkDist < 24) {
+      const w = 1 - smoothstep(6, 24, gkDist);
+      h = lerp(h, GOKART_TRACK_Y, w);
+    } else if (z >= -335 && z <= -180 && Math.abs(x) < 135) {
+      // Gentle flat infield inside Go-Kart circuit
+      h = lerp(h, GOKART_TRACK_Y + 0.15, 0.42);
+    }
+  }
+
   // Strictly guarantee dry land inside coastline (outside the pond) never dips below 0
   const dPond = Math.hypot(x - POND_CENTER.x, z - POND_CENTER.z);
   if (r < coastR - 4 && dPond >= POND_RADIUS) {
@@ -462,6 +490,10 @@ export function getSurfaceType(x: number, z: number): SurfaceType {
 
   const { dist } = distanceToRoadNetwork(x, z);
   if (dist <= 0.1) return 'road';
+
+  if (z < -160 && Math.abs(x) < 178 && distanceToGokartTrack(x, z).dist <= 0.2) {
+    return 'road';
+  }
 
   if (h < 0.95) return 'sand';
 

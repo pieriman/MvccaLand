@@ -235,6 +235,9 @@ export class MuseumInteriorEngine {
   private joySteer = 0;
   private joyThrottle = 0;
   private pointerDown = false;
+  private camPointerId: number | null = null;
+  private camVelYaw = 0;
+  private camVelPitch = 0;
   private pointerTravel = 0;
   private lastPointerX = 0;
   private lastPointerY = 0;
@@ -812,13 +815,14 @@ export class MuseumInteriorEngine {
 
     const ly = groundHeightAt(LUNA_PARK_POS.x, LUNA_PARK_POS.z);
     this.vistaFerrisWheel = new THREE.Group();
-    this.vistaFerrisWheel.position.set(LUNA_PARK_POS.x + 16, ly + 14.0, LUNA_PARK_POS.z - 13);
-    const rim = new THREE.Mesh(
-      new THREE.TorusGeometry(9.5, 0.35, 8, 24),
-      new THREE.MeshStandardMaterial({ color: 0xd99b38, roughness: 0.4 })
-    );
-    rim.rotation.y = Math.PI / 2;
-    this.vistaFerrisWheel.add(rim);
+    this.vistaFerrisWheel.position.set(LUNA_PARK_POS.x + 18, ly + 26.5, LUNA_PARK_POS.z - 15);
+    const vistaRimMat = new THREE.MeshStandardMaterial({ color: 0xd99b38, roughness: 0.4 });
+    for (const sideX of [-1.8, 1.8]) {
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(20.0, 0.48, 8, 32), vistaRimMat);
+      rim.rotation.y = Math.PI / 2;
+      rim.position.x = sideX;
+      this.vistaFerrisWheel.add(rim);
+    }
     vistaGroup.add(this.vistaFerrisWheel);
 
     // Giant Piano Silhouette
@@ -1100,9 +1104,11 @@ export class MuseumInteriorEngine {
     window.addEventListener('resize', this.onResize);
 
     const dom = this.renderer.domElement;
+    dom.style.touchAction = 'none';
     dom.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
+    window.addEventListener('pointercancel', this.onPointerUp);
   }
 
   private onKeyDown = (e: KeyboardEvent) => {
@@ -1125,27 +1131,38 @@ export class MuseumInteriorEngine {
 
   private onPointerDown = (e: PointerEvent) => {
     if (this.modalOpen) return;
+    if (e.target !== this.renderer.domElement) return;
+    if (this.camPointerId !== null) return;
+    this.camPointerId = e.pointerId;
     this.pointerDown = true;
+    this.camVelYaw = 0;
+    this.camVelPitch = 0;
     this.pointerTravel = 0;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
   };
 
   private onPointerMove = (e: PointerEvent) => {
-    if (!this.pointerDown || this.modalOpen) return;
+    if (!this.pointerDown || this.modalOpen || e.pointerId !== this.camPointerId) return;
     const dx = e.clientX - this.lastPointerX;
     const dy = e.clientY - this.lastPointerY;
     this.pointerTravel += Math.hypot(dx, dy);
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
-    this.yaw -= dx * 0.0055;
-    this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.0045, -0.55, 0.55);
+    const dyaw = -dx * 0.0068;
+    const dpitch = -dy * 0.0052;
+    this.yaw += dyaw;
+    this.pitch = THREE.MathUtils.clamp(this.pitch + dpitch, -0.68, 0.68);
+    this.camVelYaw = dyaw * 20;
+    this.camVelPitch = dpitch * 20;
   };
 
   private onPointerUp = (e: PointerEvent) => {
+    if (e.pointerId !== this.camPointerId) return;
+    this.camPointerId = null;
     if (!this.pointerDown) return;
     this.pointerDown = false;
-    if (this.pointerTravel < 8 && !this.modalOpen) {
+    if (this.pointerTravel < 8 && !this.modalOpen && e.type === 'pointerup') {
       const rect = this.renderer.domElement.getBoundingClientRect();
       const ndc = new THREE.Vector2(
         ((e.clientX - rect.left) / rect.width) * 2 - 1,
@@ -1168,6 +1185,7 @@ export class MuseumInteriorEngine {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
     this.composer?.setSize(w, h);
+    this.renderFrame();
   };
 
   private findNearestArtwork(): MuseumArtwork | null {
@@ -1198,6 +1216,14 @@ export class MuseumInteriorEngine {
     if (this.keys.has('s') || this.keys.has('arrowdown')) fwd -= 1;
     if (this.keys.has('a') || this.keys.has('arrowleft')) strafe -= 1;
     if (this.keys.has('d') || this.keys.has('arrowright')) strafe += 1;
+
+    if (!this.pointerDown && (Math.abs(this.camVelYaw) > 0.0005 || Math.abs(this.camVelPitch) > 0.0005)) {
+      this.yaw += this.camVelYaw * dt;
+      this.pitch = THREE.MathUtils.clamp(this.pitch + this.camVelPitch * dt, -0.68, 0.68);
+      const damp = Math.exp(-8.5 * dt);
+      this.camVelYaw *= damp;
+      this.camVelPitch *= damp;
+    }
 
     if (Math.abs(this.joyThrottle) > 0.08) fwd = this.joyThrottle;
     if (Math.abs(this.joySteer) > 0.08) {
@@ -1314,6 +1340,7 @@ export class MuseumInteriorEngine {
     this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('pointercancel', this.onPointerUp);
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {
       this.container.removeChild(this.renderer.domElement);

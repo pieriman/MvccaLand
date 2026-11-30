@@ -14,6 +14,12 @@ import {
   TUNNEL_PATHS,
   islandCoastRadius,
 } from '../world/terrainMath';
+import {
+  GOKART_CONNECTOR_POINTS,
+  GOKART_START_GATE,
+  GOKART_TRACK_SAMPLES,
+  GOKART_ZONE_CENTER,
+} from '../world/gokartTrack';
 import { CrystalState, MvccaConfig, ThemeStyle } from '../types/config';
 import { GAMES_LIST, getGameDisplayTitle, getGameDisplayZone } from '../games/registry';
 
@@ -23,7 +29,7 @@ interface Props {
   playerX: number;
   playerZ: number;
   crystals: CrystalState;
-  onAirliftTo: (x: number, z: number) => void;
+  onAirliftTo: (x: number, z: number, yaw?: number) => void;
   onClose: () => void;
 }
 
@@ -101,7 +107,7 @@ export const MapModal: React.FC<Props> = ({
     }
     ctx.restore();
 
-    // Roads
+    // Roads + Go-Kart Peninsula Connector & 1000m Track
     ctx.strokeStyle = isRiso ? '#181818' : '#3F3D39';
     ctx.lineWidth = 3.5;
     for (const road of ROAD_PATHS) {
@@ -114,6 +120,34 @@ export const MapModal: React.FC<Props> = ({
       if (road.closed) ctx.closePath();
       ctx.stroke();
     }
+
+    ctx.beginPath();
+    GOKART_CONNECTOR_POINTS.forEach((pt, idx) => {
+      const [rx, ry] = toMap(pt.x, pt.z);
+      if (idx === 0) ctx.moveTo(rx, ry);
+      else ctx.lineTo(rx, ry);
+    });
+    ctx.stroke();
+
+    ctx.strokeStyle = isRiso ? '#FF48B0' : '#E85D4A';
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    GOKART_TRACK_SAMPLES.forEach((pt, idx) => {
+      if (idx % 2 !== 0) return;
+      const [rx, ry] = toMap(pt.x, pt.z);
+      if (idx === 0) ctx.moveTo(rx, ry);
+      else ctx.lineTo(rx, ry);
+    });
+    ctx.closePath();
+    ctx.stroke();
+
+    // Checkered Start/Finish tick
+    const [gx, gy] = toMap(GOKART_START_GATE.x, GOKART_START_GATE.z);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(gx - 3, gy - 5, 6, 10);
+    ctx.strokeStyle = '#181818';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(gx - 3, gy - 5, 6, 10);
 
     // Labels
     ctx.font = '800 10px "PP Mori", Manrope, sans-serif';
@@ -130,6 +164,7 @@ export const MapModal: React.FC<Props> = ({
       ctx.fillText(label, mx, my - 11);
     };
 
+    drawMarker(GOKART_ZONE_CENTER.x, GOKART_ZONE_CENTER.z, '#FF48B0', 'PISTA GO-KART 1000m');
     drawMarker(SCHOOL_POS.x, SCHOOL_POS.z, '#E85D4A', 'IIS VALDICHIANA');
     drawMarker(LUNA_PARK_POS.x, LUNA_PARK_POS.z, '#FFB511', 'LUNA PARK');
     drawMarker(
@@ -232,6 +267,19 @@ export const MapModal: React.FC<Props> = ({
             >
               <span>IIS Valdichiana · Parcheggio Scuola</span>
               <Navigation className="h-3.5 w-3.5 text-[#E85D4A]" />
+            </button>
+
+            <button
+              type="button"
+              data-testid="map-airlift-gokart"
+              onClick={() => {
+                onAirliftTo(10, -182, Math.PI / 2);
+                onClose();
+              }}
+              className="riso-btn-pink w-full px-3 py-2 text-left text-xs font-extrabold flex items-center justify-between"
+            >
+              <span>🏎️ Pista Go-Kart 1000m · Penisola Nord</span>
+              <Navigation className="h-3.5 w-3.5" />
             </button>
 
             {GAMES_LIST.filter((g) => config.gamesEnabled[g.id]).map((g) => (
