@@ -1,14 +1,9 @@
 import React, { useEffect, useRef } from 'react';
 import {
-  CRYSTAL_COORDS,
   ISLAND_SIZE,
-  LUNA_PARK_POS,
-  PIANO_ZONE_POS,
   POND_CENTER,
   POND_RADIUS,
-  RISO_ZONE_POS,
   ROAD_PATHS,
-  SCHOOL_POS,
   TUNNEL_PATHS,
   islandCoastRadius,
 } from '../world/terrainMath';
@@ -17,6 +12,7 @@ import {
   GOKART_START_GATE,
   GOKART_TRACK_SAMPLES,
 } from '../world/gokartTrack';
+import { ISLAND_ATTRACTIONS } from '../world/islandAttractions';
 import { CrystalState, ThemeStyle } from '../types/config';
 
 interface Props {
@@ -146,29 +142,25 @@ export const Minimap: React.FC<Props> = ({
     ctx.lineWidth = 1;
     ctx.strokeRect(gx - 2, gy - 3, 4, 6);
 
-    // Landmarks
-    const [sx, sy] = toMap(SCHOOL_POS.x, SCHOOL_POS.z);
-    ctx.fillStyle = '#E85D4A';
-    ctx.fillRect(sx - 4.5, sy - 4.5, 9, 9);
-
-    const [lx, ly] = toMap(LUNA_PARK_POS.x, LUNA_PARK_POS.z);
-    ctx.fillStyle = '#FFB511';
-    ctx.fillRect(lx - 4, ly - 4, 8, 8);
-
-    const [rxPos, ryPos] = toMap(RISO_ZONE_POS.x, RISO_ZONE_POS.z);
-    ctx.fillStyle = isRiso ? '#FF48B0' : '#3B8BC4';
-    ctx.fillRect(rxPos - 4, ryPos - 4, 8, 8);
-
-    const [pxPiano, pyPiano] = toMap(PIANO_ZONE_POS.x, PIANO_ZONE_POS.z);
-    ctx.fillStyle = '#4DB870';
-    ctx.fillRect(pxPiano - 3.5, pyPiano - 3.5, 7, 7);
-
-    // Uncollected crystals
-    for (const [id, cx, cz] of CRYSTAL_COORDS) {
-      if (crystals.collectedIds.includes(id)) continue;
-      const [mx, my] = toMap(cx, cz);
-      ctx.fillStyle = '#0078BF';
-      ctx.fillRect(mx - 2.5, my - 2.5, 5, 5);
+    // All Attractions Markers
+    for (const attr of ISLAND_ATTRACTIONS) {
+      if (attr.crystalId !== undefined && crystals.collectedIds.includes(attr.crystalId)) {
+        continue;
+      }
+      const [mx, my] = toMap(attr.coords.x, attr.coords.z);
+      if (attr.category === 'crystal') {
+        ctx.fillStyle = '#0078BF';
+        ctx.fillRect(mx - 2.3, my - 2.3, 4.6, 4.6);
+      } else if (attr.category === 'tunnel') {
+        ctx.fillStyle = '#F5D26B';
+        ctx.fillRect(mx - 2, my - 2, 4, 4);
+      } else if (attr.category === 'hub' || attr.category === 'landmark') {
+        ctx.fillStyle = attr.color;
+        ctx.fillRect(mx - 3.6, my - 3.6, 7.2, 7.2);
+      } else {
+        ctx.fillStyle = attr.color;
+        ctx.fillRect(mx - 2.4, my - 2.4, 4.8, 4.8);
+      }
     }
 
     // Player arrow

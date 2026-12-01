@@ -165,3 +165,33 @@ test('parseMvccaMuseumData and parseWpMuseumData include only main categories (p
   assert.deepEqual(wp.artworks[0].categoryNames, ['Editoria']);
 });
 
+test('parseMvccaMuseumData returns empty/error with zero fake artworks and routes uncategorized posts to Archivio Generale', () => {
+  const empty = parseMvccaMuseumData({
+    categories: [{ id: 1, name: 'Poster', slug: 'poster', parent: 0, count: 0 }],
+    posts: [],
+  });
+  assert.equal(empty.source, 'empty');
+  assert.equal(empty.artworks.length, 0);
+  assert.equal(empty.categories.length, 0);
+  assert.ok(empty.errorMessage && empty.errorMessage.length > 0);
+
+  const invalid = parseMvccaMuseumData(null);
+  assert.equal(invalid.source, 'error');
+  assert.equal(invalid.artworks.length, 0);
+
+  const archiveData = parseMvccaMuseumData({
+    categories: [{ id: 10, name: 'Editoria', slug: 'editoria', parent: 0, count: 1 }],
+    posts: [
+      { id: 101, title: 'Opera Mappata', categories: ['Editoria'] },
+      { id: 102, title: 'Opera Senza Categoria', categories: [] },
+    ],
+  });
+  assert.equal(archiveData.source, 'wordpress');
+  assert.deepEqual(
+    archiveData.categories.map((c) => c.name),
+    ['Editoria', 'Archivio Generale']
+  );
+  assert.deepEqual(archiveData.artworks[1].categoryNames, ['Archivio Generale']);
+});
+
+

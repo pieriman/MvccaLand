@@ -440,7 +440,7 @@ export async function fetchMvccaConfig(): Promise<MvccaConfig> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 3200);
   try {
-    const res = await fetch('https://mvcca.altervista.org/wp-json/mvcca/v1/config', {
+    const res = await fetch(`https://mvcca.altervista.org/wp-json/mvcca/v1/config?t=${Date.now()}`, {
       signal: controller.signal,
       headers: { Accept: 'application/json' },
     });

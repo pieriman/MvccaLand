@@ -1167,16 +1167,18 @@ export class MvccaWorldEngine {
   }
 
   public summonHelicopterAirlift(targetX: number, targetZ: number, targetYaw?: number): void {
-    if (this.heliPhase === 'approach' || this.heliPhase === 'carry') return;
     const cur = this.chassisBody.position;
+    const alreadyCarrying = this.heliPhase === 'carry';
     this.heliStartPos.set(cur.x, cur.y, cur.z);
     const ty = groundHeightAt(targetX, targetZ) + 1.6;
     this.heliTargetPos.set(targetX, ty, targetZ);
     this.heliTargetYaw = targetYaw ?? null;
-    this.heliPhase = 'approach';
+    this.heliPhase = alreadyCarrying ? 'carry' : 'approach';
     this.heliTimer = 0;
     this.helicopter.group.visible = true;
-    this.helicopter.group.position.set(cur.x + 28, cur.y + 24, cur.z + 28);
+    if (!alreadyCarrying) {
+      this.helicopter.group.position.set(cur.x + 28, cur.y + 24, cur.z + 28);
+    }
     this.chassisBody.velocity.setZero();
     this.chassisBody.angularVelocity.setZero();
   }

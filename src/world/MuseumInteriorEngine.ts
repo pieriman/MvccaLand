@@ -9,10 +9,12 @@ import { ChiusiWeather, classifySeaState } from '../services/weatherService';
 import { RALLY_HEX, RISO_HEX } from './materials';
 import {
   AnimatedVisitor,
+  ArtworkViewTarget,
   GalleryCollider,
   buildTrackLightingRails,
   buildTriennaleAtriumFurniture,
   buildTwentiethCenturyVisitors,
+  updateMuseumVisitors,
 } from './museumTriennaleProps';
 import {
   ISLAND_SIZE,
@@ -355,9 +357,9 @@ export class MuseumInteriorEngine {
 
   private buildMultiRoomWhiteArchitecture(exhibition: MuseumExhibitionData): void {
     const categories =
-      exhibition.categories.length > 0
+      exhibition.artworks.length > 0 && exhibition.categories.length > 0
         ? exhibition.categories
-        : [{ id: 1, name: 'MVCCA', slug: 'mvcca', count: exhibition.artworks.length }];
+        : [];
 
     const roomDepth = 14.0;
     const roomCount = categories.length;
@@ -601,6 +603,7 @@ export class MuseumInteriorEngine {
 
     // 6. Build One Dedicated Gallery Room per WordPress Category + Portal Dividers
     const hungIds = new Set<number>();
+    const artworkTargets: ArtworkViewTarget[] = [];
 
     const buildPortalDivider = (
       pz: number,
@@ -750,26 +753,39 @@ export class MuseumInteriorEngine {
           frameBorderMat,
           matBoardMat
         );
+        artworkTargets.push({
+          x: THREE.MathUtils.clamp(slot.x + slot.normal.x * 1.85, -7.1, 7.1),
+          z: slot.z + slot.normal.z * 1.85,
+          lookYaw: Math.atan2(-slot.normal.x, -slot.normal.z),
+          roomIdx: cIdx + 1,
+        });
         hungIds.add(art.id);
       });
     });
 
-    // Any uncategorized fallback artworks mount cleanly inside Atrium North divider facing South (+Z)
+    // Any remaining valid WP artworks without room mount in Atrium North wall facing South (+Z)
     const remaining = exhibition.artworks.filter((a) => !hungIds.has(a.id));
     remaining.forEach((art, idx) => {
       const side = idx % 2 === 0 ? -1 : 1;
       const ax = side * 5.4;
       const az = atriumMinZ + 0.24;
+      const normal = new THREE.Vector3(0, 0, 1);
       this.mountArtworkFrame(
         art,
         ax,
         1.78,
         az,
         0,
-        new THREE.Vector3(0, 0, 1),
+        normal,
         frameBorderMat,
         matBoardMat
       );
+      artworkTargets.push({
+        x: ax,
+        z: az + 1.85,
+        lookYaw: Math.PI,
+        roomIdx: 0,
+      });
     });
 
     // 7. Triennale-inspired White Design Plinths at the North Panoramic Overlook
@@ -799,8 +815,13 @@ export class MuseumInteriorEngine {
     this.scene.add(redSculpture);
     this.colliders.push({ minX: 3.3, maxX: 6.3, minZ: overlookZ - 1.0, maxZ: overlookZ + 1.0 });
 
-    // 8. 8 Iconic 20th-Century Pop & Art Visitors strolling/observing around the rooms
-    this.visitors = buildTwentiethCenturyVisitors(this.scene, this.colliders, this.northBoundZ);
+    // 8. 8 Iconic 20th-Century Pop & Art Visitors walking naturally across rooms & admiring artworks
+    this.visitors = buildTwentiethCenturyVisitors(
+      this.scene,
+      this.colliders,
+      roomCount,
+      artworkTargets
+    );
   }
 
   /**
@@ -1329,18 +1350,8 @@ export class MuseumInteriorEngine {
       this.vistaFerrisWheel.rotation.x = this.elapsed * 0.25;
     }
 
-    // Subtle idle life & gallery promenade animation for 20th-century visitors
-    for (const v of this.visitors) {
-      const t = this.elapsed + v.phase;
-      v.head.rotation.y = Math.sin(t * 0.9) * 0.24;
-      v.body.position.y = Math.sin(t * 1.8) * 0.012;
-      if (v.armR) {
-        v.armR.rotation.x = Math.sin(t * 1.3) * 0.14;
-      }
-      if (v.walkAmp > 0) {
-        v.group.position.z = v.baseZ + Math.sin(t * 0.55) * v.walkAmp;
-      }
-    }
+    // Natural multi-room museum promenade & artwork admiration for 20th-century visitors
+    updateMuseumVisitors(this.visitors, dt, this.elapsed, this.colliders);
 
     if (this.exitTriggered) return;
 
@@ -1436,6 +1447,10 @@ export class MuseumInteriorEngine {
       for (const c of this.colliders) {
         if (nx > c.minX && nx < c.maxX && this.pos.z > c.minZ && this.pos.z < c.maxZ) blockedX = true;
         if (this.pos.x > c.minX && this.pos.x < c.maxX && nz > c.minZ && nz < c.maxZ) blockedZ = true;
+      }
+      for (const v of this.visitors) {
+        if (Math.hypot(nx - v.group.position.x, this.pos.z - v.group.position.z) < 0.65) blockedX = true;
+        if (Math.hypot(this.pos.x - v.group.position.x, nz - v.group.position.z) < 0.65) blockedZ = true;
       }
       if (!blockedX) this.pos.x = nx;
       if (!blockedZ) this.pos.z = nz;

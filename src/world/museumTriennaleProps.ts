@@ -11,12 +11,28 @@ export interface AnimatedVisitor {
   group: THREE.Group;
   head: THREE.Object3D;
   body: THREE.Object3D;
-  armR?: THREE.Object3D;
-  baseX: number;
-  baseZ: number;
-  baseYaw: number;
+  legL: THREE.Object3D;
+  legR: THREE.Object3D;
+  armL: THREE.Object3D;
+  armR: THREE.Object3D;
+  waypoints: { x: number; z: number }[];
+  waypointIdx: number;
+  targetLookYaw: number;
+  targetRoomIdx: number;
+  pauseTimer: number;
+  speed: number;
+  stridePhase: number;
+  laneOffsetX: number;
+  hasPropArmR: boolean;
+  hasGuitar: boolean;
   phase: number;
-  walkAmp: number;
+}
+
+export interface ArtworkViewTarget {
+  x: number;
+  z: number;
+  lookYaw: number;
+  roomIdx: number;
 }
 
 function createFloorPlaqueTexture(name: string, subtitle: string, accentHex: string): THREE.CanvasTexture {
@@ -299,6 +315,9 @@ function createVisitorMesh(spec: VisitorStyle): {
   group: THREE.Group;
   head: THREE.Object3D;
   body: THREE.Object3D;
+  legL: THREE.Object3D;
+  legR: THREE.Object3D;
+  armL: THREE.Object3D;
   armR: THREE.Object3D;
 } {
   const group = new THREE.Group();
@@ -309,41 +328,50 @@ function createVisitorMesh(spec: VisitorStyle): {
   const outfitMat = new THREE.MeshStandardMaterial({ color: spec.outfitHex, roughness: 0.72 });
   const pantsMat = new THREE.MeshStandardMaterial({ color: spec.pantsHex, roughness: 0.78 });
   const hairMat = new THREE.MeshStandardMaterial({ color: spec.hairHex, roughness: 0.75 });
-  const discMat = new THREE.MeshStandardMaterial({ color: 0xefefef, roughness: 0.6 });
+  const shoeMat = new THREE.MeshStandardMaterial({ color: 0x1b1d22, roughness: 0.65 });
 
-  const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.45, 0.04, 18), discMat);
-  disc.position.y = 0.02;
-  group.add(disc);
+  // Articulated Hip-Pivoted Legs (so both trousers and dress figures walk naturally!)
+  const createLeg = (hipX: number): THREE.Group => {
+    const legPivot = new THREE.Group();
+    legPivot.position.set(hipX, 0.82, 0);
+    const legMat = spec.dress ? skinMat : pantsMat;
+    const legCyl = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.052, 0.74, 10), legMat);
+    legCyl.position.y = -0.37;
+    const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 0.21), shoeMat);
+    shoe.position.set(0, -0.78, 0.04);
+    legPivot.add(legCyl, shoe);
+    return legPivot;
+  };
+
+  const legL = createLeg(-0.095);
+  const legR = createLeg(0.095);
+  body.add(legL, legR);
 
   if (spec.dress) {
-    const skirt = new THREE.Mesh(new THREE.ConeGeometry(0.36, 0.92, 16), outfitMat);
-    skirt.position.y = 0.48;
+    const skirt = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.62, 16), outfitMat);
+    skirt.position.y = 0.7;
     body.add(skirt);
-  } else {
-    for (const lx of [-0.095, 0.095]) {
-      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.056, 0.8, 10), pantsMat);
-      leg.position.set(lx, 0.43, 0);
-      body.add(leg);
-    }
   }
 
   const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.145, 0.5, 12), outfitMat);
   torso.position.y = 1.07;
   body.add(torso);
 
-  // Connected rounded shoulders + tucked arms + skin hands
+  // Connected rounded shoulders + articulated arms + skin hands
   for (const sx of [-1, 1] as const) {
     const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.068, 10, 8), outfitMat);
     shoulder.position.set(sx * 0.195, 1.25, 0);
     body.add(shoulder);
   }
 
-  const armL = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.04, 0.44, 8), outfitMat);
-  armL.position.set(-0.21, 1.03, 0);
-  armL.rotation.z = -0.06;
+  const armL = new THREE.Group();
+  armL.position.set(-0.21, 1.24, 0);
+  const armLMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.04, 0.44, 8), outfitMat);
+  armLMesh.position.y = -0.21;
   const handL = new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 8), skinMat);
-  handL.position.set(-0.215, 0.8, 0);
-  body.add(armL, handL);
+  handL.position.y = -0.44;
+  armL.add(armLMesh, handL);
+  body.add(armL);
 
   const armR = new THREE.Group();
   armR.position.set(0.21, 1.24, 0);
@@ -489,22 +517,123 @@ function createVisitorMesh(spec: VisitorStyle): {
     body.add(badge);
   }
 
-  addPlaque(group, spec.name, spec.subtitle, spec.accentHex, 0.56);
-  return { group, head, body, armR };
+  return { group, head, body, legL, legR, armL, armR };
+}
+
+function getRoomIdxFromZ(z: number): number {
+  if (z >= 9.0) return 0; // Atrium
+  return Math.floor((9.0 - z) / 14.0) + 1;
+}
+
+function getRoomAisleZ(roomIdx: number, z: number): number {
+  if (roomIdx <= 0) return 15.0;
+  const rMax = 9.0 - (roomIdx - 1) * 14.0;
+  const rMin = rMax - 14.0;
+  return z >= (rMax + rMin) * 0.5 ? rMax - 2.1 : rMin + 2.1;
+}
+
+function hitsCollider(x: number, z: number, colliders: GalleryCollider[], pad = 0.42): boolean {
+  for (const c of colliders) {
+    if (x > c.minX - pad && x < c.maxX + pad && z > c.minZ - pad && z < c.maxZ + pad) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildSafeGalleryPath(
+  fromX: number,
+  fromZ: number,
+  toX: number,
+  toZ: number,
+  spineX: number
+): { x: number; z: number }[] {
+  const fromRoom = getRoomIdxFromZ(fromZ);
+  const toRoom = getRoomIdxFromZ(toZ);
+  const pts: { x: number; z: number }[] = [];
+
+  if (fromRoom === toRoom && Math.abs(fromX - toX) < 3.5 && Math.abs(fromX) < 3.4 && Math.abs(toX) < 3.4) {
+    pts.push({ x: toX, z: toZ });
+    return pts;
+  }
+
+  const exitAisleZ = getRoomAisleZ(fromRoom, fromZ);
+  const enterAisleZ = getRoomAisleZ(toRoom, toZ);
+
+  if (Math.abs(fromX) > 1.7) {
+    pts.push({ x: fromX, z: exitAisleZ });
+  }
+  pts.push({ x: spineX, z: exitAisleZ });
+  if (fromRoom !== toRoom || Math.abs(exitAisleZ - enterAisleZ) > 1.5) {
+    pts.push({ x: spineX, z: enterAisleZ });
+  }
+  if (Math.abs(toX) > 1.7) {
+    pts.push({ x: toX, z: enterAisleZ });
+  }
+  pts.push({ x: toX, z: toZ });
+  return pts;
+}
+
+function buildFallbackGallerySpots(roomCount: number): ArtworkViewTarget[] {
+  const spots: ArtworkViewTarget[] = [
+    { x: -2.4, z: 14.6, lookYaw: -Math.PI / 2, roomIdx: 0 },
+    { x: 2.5, z: 12.6, lookYaw: Math.PI / 2, roomIdx: 0 },
+    { x: -2.2, z: 18.2, lookYaw: 0, roomIdx: 0 },
+    { x: 2.2, z: 18.2, lookYaw: 0, roomIdx: 0 },
+  ];
+  for (let c = 0; c < roomCount; c++) {
+    const roomIdx = c + 1;
+    const rMax = 9.0 - c * 14.0;
+    const rMin = rMax - 14.0;
+    const midZ = (rMax + rMin) * 0.5;
+    spots.push(
+      { x: -2.2, z: midZ + 2.4, lookYaw: -0.6, roomIdx },
+      { x: 2.2, z: midZ - 2.4, lookYaw: 0.6, roomIdx }
+    );
+  }
+  return spots;
+}
+
+function pickNextTarget(
+  v: AnimatedVisitor,
+  spots: ArtworkViewTarget[],
+  colliders: GalleryCollider[]
+): void {
+  const validSpots = spots.filter((s) => !hitsCollider(s.x, s.z, colliders, 0.36));
+  const pool = validSpots.length > 0 ? validSpots : spots;
+  const otherRooms = pool.filter((s) => s.roomIdx !== v.targetRoomIdx);
+  const candidates = otherRooms.length > 0 ? otherRooms : pool;
+  const chosen = candidates[Math.floor(Math.random() * candidates.length)] ?? {
+    x: 0,
+    z: 14.5,
+    lookYaw: 0,
+    roomIdx: 0,
+  };
+
+  const curX = v.group.position.x;
+  const curZ = v.group.position.z;
+  v.waypoints = buildSafeGalleryPath(curX, curZ, chosen.x, chosen.z, v.laneOffsetX);
+  v.waypointIdx = 0;
+  v.targetLookYaw = chosen.lookYaw;
+  v.targetRoomIdx = chosen.roomIdx;
 }
 
 /**
- * Populates the Triennale galleries with 8 iconic 20th-century pop/art visitors safely outside doorways.
+ * Populates the Triennale galleries with 8 iconic 20th-century pop/art visitors
+ * who stroll naturally across all museum rooms and admire artworks without floor plaques.
  */
 export function buildTwentiethCenturyVisitors(
   scene: THREE.Scene,
   colliders: GalleryCollider[],
-  northBoundZ: number
+  roomCount: number,
+  artworkTargets: ArtworkViewTarget[]
 ): AnimatedVisitor[] {
-  const safeDeepZ = Math.max(northBoundZ + 3.4, -9.5);
-  const safeMidZ = Math.max(northBoundZ + 6.0, 2.5);
+  const spots =
+    artworkTargets.length > 0
+      ? [...artworkTargets, ...buildFallbackGallerySpots(roomCount).slice(0, 4)]
+      : buildFallbackGallerySpots(roomCount);
 
-  const specs: Array<{ spec: VisitorStyle; x: number; z: number; yaw: number; walkAmp: number }> = [
+  const specs: Array<{ spec: VisitorStyle; x: number; z: number; yaw: number }> = [
     {
       spec: {
         name: 'MARILYN MONROE',
@@ -516,10 +645,9 @@ export function buildTwentiethCenturyVisitors(
         hairHex: 0xf4dc7a,
         dress: true,
       },
-      x: -2.75,
-      z: 16.0,
-      yaw: 0.85,
-      walkAmp: 0,
+      x: -2.4,
+      z: 15.6,
+      yaw: -0.9,
     },
     {
       spec: {
@@ -533,10 +661,9 @@ export function buildTwentiethCenturyVisitors(
         glasses: 'dark',
         canvasBadge: true,
       },
-      x: 2.75,
-      z: 14.9,
-      yaw: -0.95,
-      walkAmp: 0,
+      x: 2.3,
+      z: 14.2,
+      yaw: 0.9,
     },
     {
       spec: {
@@ -550,10 +677,9 @@ export function buildTwentiethCenturyVisitors(
         mustache: true,
         cane: true,
       },
-      x: -2.95,
-      z: 10.6,
-      yaw: 0.45,
-      walkAmp: 0.25,
+      x: -1.1,
+      z: 7.0,
+      yaw: 0.35,
     },
     {
       spec: {
@@ -567,10 +693,9 @@ export function buildTwentiethCenturyVisitors(
         dress: true,
         hat: 'flowers',
       },
-      x: 3.1,
-      z: 10.6,
-      yaw: -0.5,
-      walkAmp: 0,
+      x: 1.2,
+      z: 6.4,
+      yaw: -0.45,
     },
     {
       spec: {
@@ -585,10 +710,9 @@ export function buildTwentiethCenturyVisitors(
         dreadlocks: true,
         guitar: true,
       },
-      x: -5.85,
-      z: safeMidZ,
-      yaw: 1.05,
-      walkAmp: 0,
+      x: -1.3,
+      z: Math.max(9.0 - roomCount * 14.0 + 4.5, -4.0),
+      yaw: 0.6,
     },
     {
       spec: {
@@ -602,10 +726,9 @@ export function buildTwentiethCenturyVisitors(
         glasses: 'round',
         staff: true,
       },
-      x: 5.85,
-      z: safeMidZ,
-      yaw: -1.1,
-      walkAmp: 0.35,
+      x: 1.1,
+      z: Math.max(9.0 - roomCount * 14.0 + 3.5, -12.0),
+      yaw: -0.8,
     },
     {
       spec: {
@@ -619,10 +742,9 @@ export function buildTwentiethCenturyVisitors(
         dress: true,
         braid: true,
       },
-      x: -5.85,
-      z: safeDeepZ,
-      yaw: 0.75,
-      walkAmp: 0,
+      x: -1.8,
+      z: 10.6,
+      yaw: 0.5,
     },
     {
       spec: {
@@ -636,10 +758,9 @@ export function buildTwentiethCenturyVisitors(
         glasses: 'frames',
         canvasBadge: true,
       },
-      x: 5.85,
-      z: safeDeepZ,
-      yaw: -0.85,
-      walkAmp: 0.2,
+      x: 1.9,
+      z: 10.4,
+      yaw: -0.7,
     },
   ];
 
@@ -650,25 +771,147 @@ export function buildTwentiethCenturyVisitors(
     built.group.rotation.y = item.yaw;
     scene.add(built.group);
 
-    colliders.push({
-      minX: item.x - 0.55,
-      maxX: item.x + 0.55,
-      minZ: item.z - 0.55,
-      maxZ: item.z + 0.55,
-    });
-
-    visitors.push({
+    const visitor: AnimatedVisitor = {
       group: built.group,
       head: built.head,
       body: built.body,
+      legL: built.legL,
+      legR: built.legR,
+      armL: built.armL,
       armR: built.armR,
-      baseX: item.x,
-      baseZ: item.z,
-      baseYaw: item.yaw,
+      waypoints: [],
+      waypointIdx: 0,
+      targetLookYaw: item.yaw,
+      targetRoomIdx: getRoomIdxFromZ(item.z),
+      pauseTimer: idx % 3 === 0 ? 1.2 + (idx % 4) * 0.4 : 0, // Most start walking right away
+      speed: 1.05 + (idx % 4) * 0.14,
+      stridePhase: idx * 0.85,
+      laneOffsetX: -0.9 + (idx % 5) * 0.45,
+      hasPropArmR: Boolean(item.spec.cane || item.spec.staff),
+      hasGuitar: Boolean(item.spec.guitar),
       phase: idx * 0.9,
-      walkAmp: item.walkAmp,
-    });
+    };
+
+    pickNextTarget(visitor, spots, colliders);
+    visitors.push(visitor);
   });
 
+  // Store spots reference on array for continuous patrol updates
+  (visitors as AnimatedVisitor[] & { _spots?: ArtworkViewTarget[] })._spots = spots;
   return visitors;
+}
+
+export function updateMuseumVisitors(
+  visitors: AnimatedVisitor[],
+  dt: number,
+  elapsed: number,
+  colliders: GalleryCollider[]
+): void {
+  const spots = (visitors as AnimatedVisitor[] & { _spots?: ArtworkViewTarget[] })._spots ?? [];
+
+  const lerpAngle = (cur: number, target: number, alpha: number): number => {
+    const diff = Math.atan2(Math.sin(target - cur), Math.cos(target - cur));
+    return cur + diff * Math.min(1, alpha);
+  };
+
+  for (let i = 0; i < visitors.length; i++) {
+    const v = visitors[i];
+    const t = elapsed + v.phase;
+
+    if (v.pauseTimer > 0) {
+      v.pauseTimer -= dt;
+      // Smoothly turn to admire the artwork / gallery vista and relax limbs
+      v.group.rotation.y = lerpAngle(v.group.rotation.y, v.targetLookYaw, dt * 5.2);
+      v.legL.rotation.x *= Math.exp(-9 * dt);
+      v.legR.rotation.x *= Math.exp(-9 * dt);
+      v.armL.rotation.x *= Math.exp(-9 * dt);
+      v.armR.rotation.x *= Math.exp(-9 * dt);
+      v.body.position.y = Math.sin(t * 1.6) * 0.008;
+      v.head.rotation.y = Math.sin(t * 0.75) * 0.22;
+
+      if (v.pauseTimer <= 0 && spots.length > 0) {
+        pickNextTarget(v, spots, colliders);
+      }
+      continue;
+    }
+
+    const wp = v.waypoints[v.waypointIdx];
+    if (!wp) {
+      v.pauseTimer = 4.0 + Math.random() * 2.0;
+      continue;
+    }
+
+    const curX = v.group.position.x;
+    const curZ = v.group.position.z;
+    let dx = wp.x - curX;
+    let dz = wp.z - curZ;
+    const dist = Math.hypot(dx, dz);
+
+    if (dist < 0.24) {
+      v.waypointIdx++;
+      if (v.waypointIdx >= v.waypoints.length) {
+        // Reached destination in target room: stop 4-6s facing artwork
+        v.pauseTimer = 4.0 + Math.random() * 2.0;
+      }
+      continue;
+    }
+
+    dx /= dist;
+    dz /= dist;
+
+    // Gentle crowd separation from other visitors
+    let sepX = 0;
+    let sepZ = 0;
+    for (let j = 0; j < visitors.length; j++) {
+      if (i === j) continue;
+      const other = visitors[j].group.position;
+      const ox = curX - other.x;
+      const oz = curZ - other.z;
+      const d = Math.hypot(ox, oz);
+      if (d > 0.01 && d < 1.15) {
+        const push = (1.15 - d) * 0.65;
+        sepX += (ox / d) * push;
+        sepZ += (oz / d) * push;
+      }
+    }
+
+    const stepDist = Math.min(dist, v.speed * dt);
+    const vx = (dx + sepX * 0.45);
+    const vz = (dz + sepZ * 0.45);
+    const vLen = Math.hypot(vx, vz) || 1;
+    const moveX = (vx / vLen) * stepDist;
+    const moveZ = (vz / vLen) * stepDist;
+
+    let nextX = Math.max(-7.6, Math.min(7.6, curX + moveX));
+    let nextZ = Math.min(19.6, curZ + moveZ);
+
+    if (!hitsCollider(nextX, curZ, colliders, 0.36)) {
+      v.group.position.x = nextX;
+    }
+    if (!hitsCollider(v.group.position.x, nextZ, colliders, 0.36)) {
+      v.group.position.z = nextZ;
+    }
+
+    // If jammed against an unexpected collider, skip to next target cleanly
+    if (
+      Math.hypot(v.group.position.x - curX, v.group.position.z - curZ) < stepDist * 0.15 &&
+      spots.length > 0
+    ) {
+      pickNextTarget(v, spots, colliders);
+      continue;
+    }
+
+    const moveHeading = Math.atan2(dx, dz);
+    v.group.rotation.y = lerpAngle(v.group.rotation.y, moveHeading, dt * 6.5);
+
+    // Realistic bipedal leg/arm stride & natural vertical step bounce
+    v.stridePhase += dt * v.speed * 5.8;
+    const swing = Math.sin(v.stridePhase);
+    v.legL.rotation.x = swing * 0.52;
+    v.legR.rotation.x = -swing * 0.52;
+    v.armL.rotation.x = v.hasGuitar ? -0.18 : -swing * 0.38;
+    v.armR.rotation.x = v.hasPropArmR ? swing * 0.2 : v.hasGuitar ? -0.18 : swing * 0.38;
+    v.body.position.y = Math.abs(swing) * 0.035;
+    v.head.rotation.y = Math.sin(t * 0.5) * 0.08;
+  }
 }

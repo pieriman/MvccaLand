@@ -1,16 +1,10 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X, Navigation } from 'lucide-react';
 import {
-  CRYSTAL_COORDS,
   ISLAND_SIZE,
-  LUNA_PARK_POS,
-  PARKING_POS,
-  PIANO_ZONE_POS,
   POND_CENTER,
   POND_RADIUS,
-  RISO_ZONE_POS,
   ROAD_PATHS,
-  SCHOOL_POS,
   TUNNEL_PATHS,
   islandCoastRadius,
 } from '../world/terrainMath';
@@ -18,10 +12,14 @@ import {
   GOKART_CONNECTOR_POINTS,
   GOKART_START_GATE,
   GOKART_TRACK_SAMPLES,
-  GOKART_ZONE_CENTER,
 } from '../world/gokartTrack';
+import {
+  ISLAND_ATTRACTIONS,
+  IslandAttraction,
+  getAttractionDisplayName,
+  getAttractionDisplayZone,
+} from '../world/islandAttractions';
 import { CrystalState, MvccaConfig, ThemeStyle } from '../types/config';
-import { GAMES_LIST, getGameDisplayTitle, getGameDisplayZone } from '../games/registry';
 
 interface Props {
   themeStyle: ThemeStyle;
@@ -45,17 +43,27 @@ export const MapModal: React.FC<Props> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const mapSize = 380;
   const isRiso = themeStyle === 'riso';
+  const [hoveredAttraction, setHoveredAttraction] = useState<IslandAttraction | null>(null);
+
+  const visibleAttractions = useMemo(
+    () =>
+      ISLAND_ATTRACTIONS.filter((attr) => {
+        if (attr.gameId && config.gamesEnabled[attr.gameId] === false) return false;
+        return true;
+      }),
+    [config.gamesEnabled]
+  );
+
+  const toMap = (wx: number, wz: number): [number, number] => [
+    ((wx + ISLAND_SIZE / 2) / ISLAND_SIZE) * mapSize,
+    ((wz + ISLAND_SIZE / 2) / ISLAND_SIZE) * mapSize,
+  ];
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-
-    const toMap = (wx: number, wz: number): [number, number] => [
-      ((wx + ISLAND_SIZE / 2) / ISLAND_SIZE) * mapSize,
-      ((wz + ISLAND_SIZE / 2) / ISLAND_SIZE) * mapSize,
-    ];
 
     ctx.fillStyle = isRiso ? '#F6F2E9' : '#40A6BE';
     ctx.fillRect(0, 0, mapSize, mapSize);
@@ -149,39 +157,71 @@ export const MapModal: React.FC<Props> = ({
     ctx.lineWidth = 1.5;
     ctx.strokeRect(gx - 3, gy - 5, 6, 10);
 
-    // Labels
-    ctx.font = '800 10px "PP Mori", Manrope, sans-serif';
+    // Draw EVERY attraction marker (interactive clickable points)
+    for (const attr of visibleAttractions) {
+      const [mx, my] = toMap(attr.coords.x, attr.coords.z);
+      const isHovered = hoveredAttraction?.id === attr.id;
+      const isCollectedCrystal =
+        attr.crystalId !== undefined && crystals.collectedIds.includes(attr.crystalId);
+
+      if (attr.category === 'crystal') {
+        ctx.save();
+        ctx.translate(mx, my);
+        ctx.rotate(Math.PI / 4);
+        const r = isHovered ? 6.5 : 4.5;
+        ctx.fillStyle = isCollectedCrystal ? '#4DB870' : '#0078BF';
+        ctx.fillRect(-r, -r, r * 2, r * 2);
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = isRiso ? '#181818' : '#FFFFFF';
+        ctx.strokeRect(-r, -r, r * 2, r * 2);
+        ctx.restore();
+      } else if (attr.category === 'tunnel') {
+        const r = isHovered ? 7 : 5;
+        ctx.beginPath();
+        ctx.arc(mx, my, r, 0, Math.PI * 2);
+        ctx.fillStyle = '#1E242E';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#F5D26B';
+        ctx.stroke();
+      } else {
+        const half = isHovered ? 7.5 : attr.category === 'hub' || attr.category === 'landmark' ? 6 : 4.8;
+        ctx.fillStyle = attr.color;
+        if (isRiso) {
+          ctx.fillRect(mx - half, my - half, half * 2, half * 2);
+          ctx.strokeStyle = isHovered ? '#FF48B0' : '#181818';
+          ctx.lineWidth = isHovered ? 2.5 : 1.6;
+          ctx.strokeRect(mx - half, my - half, half * 2, half * 2);
+        } else {
+          ctx.beginPath();
+          ctx.arc(mx, my, half, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#FFFFFF';
+          ctx.lineWidth = isHovered ? 2.5 : 1.6;
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Crisp Major Zone Labels (kept legible without overlapping nearby icons/tunnels)
+    ctx.font = '800 8.5px "PP Mori", Manrope, sans-serif';
     ctx.textAlign = 'center';
-
-    const drawMarker = (x: number, z: number, color: string, label: string) => {
-      const [mx, my] = toMap(x, z);
-      ctx.fillStyle = color;
-      ctx.fillRect(mx - 7, my - 7, 14, 14);
-      ctx.strokeStyle = isRiso ? '#181818' : '#FFFFFF';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(mx - 7, my - 7, 14, 14);
+    const zoneCaptions: { x: number; z: number; label: string; dy?: number }[] = [
+      { x: 0, z: -226, label: 'GO-KART 1000m', dy: -11 },
+      { x: 0, z: -46, label: 'SCUOLA / MUSEO', dy: -16 },
+      { x: 108, z: -32, label: 'LAGHETTO', dy: 20 },
+      { x: 102, z: 98, label: 'LUNA PARK & RUOTA', dy: -26 },
+      { x: -120, z: 14, label: isRiso ? 'RISOGRAPH & A' : 'MONUMENTO & A', dy: -14 },
+      { x: -58, z: 106, label: 'OMNICHORD & PIANO', dy: 18 },
+    ];
+    for (const cap of zoneCaptions) {
+      const [lx, ly] = toMap(cap.x, cap.z);
+      ctx.fillStyle = isRiso ? 'rgba(246, 242, 233, 0.88)' : 'rgba(24, 24, 24, 0.78)';
+      const tw = ctx.measureText(cap.label).width + 6;
+      const ty = ly + (cap.dy ?? -11);
+      ctx.fillRect(lx - tw / 2, ty - 8, tw, 10.5);
       ctx.fillStyle = isRiso ? '#181818' : '#FFFFFF';
-      ctx.fillText(label, mx, my - 11);
-    };
-
-    drawMarker(GOKART_ZONE_CENTER.x, GOKART_ZONE_CENTER.z, '#FF48B0', 'PISTA GO-KART 1000m');
-    drawMarker(SCHOOL_POS.x, SCHOOL_POS.z, '#E85D4A', 'IIS VALDICHIANA');
-    drawMarker(LUNA_PARK_POS.x, LUNA_PARK_POS.z, '#FFB511', 'LUNA PARK');
-    drawMarker(
-      RISO_ZONE_POS.x,
-      RISO_ZONE_POS.z,
-      isRiso ? '#FF48B0' : '#3B8BC4',
-      isRiso ? 'RISOGRAPH' : 'ATELIER GRAFICO'
-    );
-    drawMarker(PIANO_ZONE_POS.x, PIANO_ZONE_POS.z, '#4DB870', 'PIANO 3D');
-    drawMarker(POND_CENTER.x, POND_CENTER.z, '#0078BF', 'LAGHETTO');
-
-    // Crystals
-    for (const [id, cx, cz] of CRYSTAL_COORDS) {
-      if (crystals.collectedIds.includes(id)) continue;
-      const [mx, my] = toMap(cx, cz);
-      ctx.fillStyle = '#0078BF';
-      ctx.fillRect(mx - 4, my - 4, 8, 8);
+      ctx.fillText(cap.label, lx, ty);
     }
 
     // Player Marker
@@ -193,10 +233,41 @@ export const MapModal: React.FC<Props> = ({
     ctx.lineWidth = 2.5;
     ctx.strokeStyle = isRiso ? '#181818' : '#FFFFFF';
     ctx.stroke();
-  }, [playerX, playerZ, crystals, isRiso]);
+  }, [playerX, playerZ, crystals, isRiso, visibleAttractions, hoveredAttraction]);
+
+  const findNearestMarker = (canvasX: number, canvasY: number): IslandAttraction | null => {
+    let best: IslandAttraction | null = null;
+    let bestDist = 14;
+    for (const attr of visibleAttractions) {
+      const [mx, my] = toMap(attr.coords.x, attr.coords.z);
+      const d = Math.hypot(canvasX - mx, canvasY - my);
+      if (d < bestDist) {
+        bestDist = d;
+        best = attr;
+      }
+    }
+    return best;
+  };
+
+  const handleCanvasMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const cx = ((e.clientX - rect.left) / rect.width) * mapSize;
+    const cy = ((e.clientY - rect.top) / rect.height) * mapSize;
+    const hit = findNearestMarker(cx, cy);
+    setHoveredAttraction((prev) => (prev?.id === hit?.id ? prev : hit));
+  };
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
+    const cx = ((e.clientX - rect.left) / rect.width) * mapSize;
+    const cy = ((e.clientY - rect.top) / rect.height) * mapSize;
+    const hit = findNearestMarker(cx, cy);
+    if (hit) {
+      onAirliftTo(hit.airliftTarget.x, hit.airliftTarget.z, hit.airliftTarget.yaw);
+      onClose();
+      return;
+    }
+
     const nx = (e.clientX - rect.left) / rect.width;
     const ny = (e.clientY - rect.top) / rect.height;
     const wx = nx * ISLAND_SIZE - ISLAND_SIZE / 2;
@@ -205,13 +276,65 @@ export const MapModal: React.FC<Props> = ({
     onClose();
   };
 
+  const jumpToAttraction = (attr: IslandAttraction) => {
+    onAirliftTo(attr.airliftTarget.x, attr.airliftTarget.z, attr.airliftTarget.yaw);
+    onClose();
+  };
+
+  const primaryLandmarks = visibleAttractions.filter(
+    (a) => a.category === 'hub' || a.category === 'landmark'
+  );
+  const gamesAttractions = visibleAttractions.filter((a) => a.category === 'game');
+  const crystalAttractions = visibleAttractions.filter((a) => a.category === 'crystal');
+  const tunnelAttractions = visibleAttractions.filter((a) => a.category === 'tunnel');
+
+  const renderAttractionButton = (attr: IslandAttraction) => {
+    const isCollected =
+      attr.crystalId !== undefined && crystals.collectedIds.includes(attr.crystalId);
+    return (
+      <button
+        key={attr.id}
+        type="button"
+        data-testid={`map-airlift-${attr.id}`}
+        onClick={() => jumpToAttraction(attr)}
+        onMouseEnter={() => setHoveredAttraction(attr)}
+        onMouseLeave={() => setHoveredAttraction(null)}
+        className="riso-btn w-full px-3 py-2 text-left text-xs font-bold flex items-center justify-between gap-2"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-sm shrink-0" aria-hidden="true">
+            {attr.icon}
+          </span>
+          <div className="min-w-0">
+            <div className="font-extrabold truncate">
+              {getAttractionDisplayName(attr, themeStyle)}
+              {isCollected ? ' ✓' : ''}
+            </div>
+            <div className="text-[11px] opacity-75 truncate">
+              {getAttractionDisplayZone(attr, themeStyle)}
+            </div>
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span
+            className={`w-2.5 h-2.5 ${
+              isRiso ? 'border border-[#181818]' : 'rounded-full border border-black/20'
+            }`}
+            style={{ backgroundColor: attr.color }}
+          />
+          <Navigation className="h-3.5 w-3.5 opacity-75" />
+        </div>
+      </button>
+    );
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 pointer-events-auto">
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Mappa Isola di Chiusi e Trasporto Elicottero"
-        className={`${isRiso ? 'riso-box-blue' : 'riso-box rounded-2xl'} w-full max-w-3xl p-6`}
+        className={`${isRiso ? 'riso-box-blue' : 'riso-box rounded-2xl'} w-full max-w-3xl p-5 sm:p-6`}
       >
         <div
           className={`flex items-start justify-between gap-4 pb-3 ${
@@ -226,7 +349,7 @@ export const MapModal: React.FC<Props> = ({
                 isRiso ? 'text-[#0078BF]' : 'text-[#E85D4A]'
               }`}
             >
-              CLICCA SULLA MAPPA PER CHIAMARE L’ELICOTTERO MVCCA
+              CLICCA UN PUNTO SULLA MAPPA O IN LISTA PER VOLARE CON L’ELICOTTERO MVCCA
             </p>
             <h2 className="text-2xl font-extrabold">
               {isRiso ? 'Planimetria Riso · Chiusi' : 'Mappa Valle di Chiusi'}
@@ -243,67 +366,80 @@ export const MapModal: React.FC<Props> = ({
         </div>
 
         <div className="mt-4 grid grid-cols-1 md:grid-cols-[380px_1fr] gap-5 items-start">
-          <canvas
-            ref={canvasRef}
-            width={mapSize}
-            height={mapSize}
-            onClick={handleCanvasClick}
-            className={`w-full max-w-[380px] aspect-square cursor-crosshair ${
-              isRiso ? 'border-2 border-[#181818]' : 'rounded-xl border border-black/15 shadow-inner'
-            }`}
-          />
+          <div className="space-y-2">
+            <canvas
+              ref={canvasRef}
+              width={mapSize}
+              height={mapSize}
+              data-testid="map-radar-canvas"
+              onMouseMove={handleCanvasMove}
+              onMouseLeave={() => setHoveredAttraction(null)}
+              onClick={handleCanvasClick}
+              className={`w-full max-w-[380px] aspect-square cursor-pointer ${
+                isRiso ? 'border-2 border-[#181818]' : 'rounded-xl border border-black/15 shadow-inner'
+              }`}
+            />
+            <div className="min-h-[24px] text-xs font-extrabold flex items-center justify-between px-1">
+              {hoveredAttraction ? (
+                <span data-testid="map-hover-label" className="text-[#0078BF]">
+                  {hoveredAttraction.icon} {getAttractionDisplayName(hoveredAttraction, themeStyle)} — Clicca per volare qui
+                </span>
+              ) : (
+                <span className="opacity-65">
+                  Passa sopra un’icona o clicca qualsiasi punto dell’isola
+                </span>
+              )}
+            </div>
+          </div>
 
-          <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
-            <p className="text-xs font-extrabold uppercase tracking-wider opacity-75">
-              Volo Rapido Elicottero
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                onAirliftTo(PARKING_POS.x, PARKING_POS.z + 6);
-                onClose();
-              }}
-              className="riso-btn w-full px-3 py-2 text-left text-xs font-extrabold flex items-center justify-between"
-            >
-              <span>IIS Valdichiana · Parcheggio Scuola</span>
-              <Navigation className="h-3.5 w-3.5 text-[#E85D4A]" />
-            </button>
+          <div
+            data-testid="map-attractions-list"
+            className="space-y-3 max-h-[404px] overflow-y-auto pr-1"
+          >
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-extrabold uppercase tracking-wider opacity-75">
+                Punti Principali & Luoghi
+              </p>
+              {primaryLandmarks.map(renderAttractionButton)}
+            </div>
 
-            <button
-              type="button"
-              data-testid="map-airlift-gokart"
-              onClick={() => {
-                onAirliftTo(10, -182, Math.PI / 2);
-                onClose();
-              }}
-              className="riso-btn-pink w-full px-3 py-2 text-left text-xs font-extrabold flex items-center justify-between"
-            >
-              <span>🏎️ Pista Go-Kart 1000m · Penisola Nord</span>
-              <Navigation className="h-3.5 w-3.5" />
-            </button>
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-extrabold uppercase tracking-wider opacity-75">
+                Minigiochi & Strumenti
+              </p>
+              {gamesAttractions.map(renderAttractionButton)}
+            </div>
 
-            {GAMES_LIST.filter((g) => config.gamesEnabled[g.id]).map((g) => (
-              <button
-                key={g.id}
-                type="button"
-                onClick={() => {
-                  onAirliftTo(g.coords.x, g.coords.z);
-                  onClose();
-                }}
-                className="riso-btn w-full px-3 py-2 text-left text-xs font-bold flex items-center justify-between gap-2"
-              >
-                <div>
-                  <div className="font-extrabold">{getGameDisplayTitle(g, themeStyle)}</div>
-                  <div className="text-[11px] opacity-75">{getGameDisplayZone(g, themeStyle)}</div>
-                </div>
-                <span
-                  className={`w-3 h-3 shrink-0 ${
-                    isRiso ? 'border border-[#181818]' : 'rounded-full border border-black/20'
-                  }`}
-                  style={{ backgroundColor: g.accent }}
-                />
-              </button>
-            ))}
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-extrabold uppercase tracking-wider opacity-75">
+                3 Cristalli Indizi A ({crystals.collectedIds.length}/3)
+              </p>
+              {crystalAttractions.map(renderAttractionButton)}
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-extrabold uppercase tracking-wider opacity-75">
+                Ingressi Tunnel Collina
+              </p>
+              <div className="grid grid-cols-2 gap-1.5">
+                {tunnelAttractions.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    data-testid={`map-airlift-${t.id}`}
+                    onClick={() => jumpToAttraction(t)}
+                    onMouseEnter={() => setHoveredAttraction(t)}
+                    onMouseLeave={() => setHoveredAttraction(null)}
+                    className="riso-btn px-2.5 py-2 text-left text-[11px] font-extrabold flex items-center justify-between gap-1"
+                  >
+                    <span className="truncate">
+                      {t.icon} {t.name.replace('Ingresso ', '')}
+                    </span>
+                    <Navigation className="h-3 w-3 shrink-0 opacity-75" />
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
       </div>

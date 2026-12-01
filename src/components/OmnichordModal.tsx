@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X, Music, Sparkles, Square, Sliders, Hand } from 'lucide-react';
 import { ThemeStyle } from '../types/config';
 import { audioSynth } from '../world/audioSynth';
@@ -9,6 +9,7 @@ import {
   OmnichordChordDef,
   OmnichordDistortionMode,
   buildOmnichordBank,
+  buildWaveShaperCurve,
 } from '../games/omnichordChords';
 
 interface Props {
@@ -17,6 +18,21 @@ interface Props {
 }
 
 type TouchLayoutMode = 'two_hands' | 'one_hand';
+
+interface IsolatedChordEngine {
+  ctx: AudioContext;
+  fxInput: GainNode;
+  preGain: GainNode;
+  shaper: WaveShaperNode;
+  toneFilter: BiquadFilterNode;
+  chorusLfo: OscillatorNode;
+  chorusWet: GainNode;
+  outGain: GainNode;
+  activeOscs: OscillatorNode[];
+  activeGain: GainNode | null;
+  activeFilter: BiquadFilterNode | null;
+  fadeTimeouts: Set<number>;
+}
 
 const PIANO_KEYS: { note: string; keyHint: string; freq: number }[] = [
   { note: 'Do4', keyHint: 'A', freq: 261.63 },
@@ -36,6 +52,44 @@ const QUALITY_ROWS: { quality: ChordQuality; label: string }[] = [
   { quality: '7th', label: '7th' },
 ];
 
+function applyChordFxParams(
+  engine: IsolatedChordEngine,
+  mode: OmnichordDistortionMode,
+  drive01: number,
+  tone01: number
+): void {
+  const t = engine.ctx.currentTime;
+  const drive = Math.max(0, Math.min(1, drive01));
+  const tone = Math.max(0, Math.min(1, tone01));
+
+  engine.shaper.curve = buildWaveShaperCurve(mode, drive);
+
+  const preVal =
+    mode === 'clean'
+      ? 1.0
+      : mode === 'chorus'
+        ? 1.05
+        : mode === 'overdrive'
+          ? 1.15 + drive * 0.85
+          : mode === 'fuzz'
+            ? 1.3 + drive * 1.1
+            : 1.1 + drive * 0.4;
+
+  const outVal =
+    mode === 'fuzz' ? 0.62 : mode === 'overdrive' ? 0.78 : mode === 'bitcrush' ? 0.72 : 0.94;
+
+  engine.preGain.gain.setTargetAtTime(preVal, t, 0.02);
+  engine.outGain.gain.setTargetAtTime(outVal, t, 0.02);
+
+  const minCutoff = mode === 'fuzz' || mode === 'overdrive' ? 720 : 950;
+  const maxCutoff = mode === 'bitcrush' ? 6800 : 7600;
+  const cutoff = minCutoff * Math.pow(maxCutoff / minCutoff, tone);
+  engine.toneFilter.frequency.setTargetAtTime(cutoff, t, 0.025);
+
+  const chorusMix = mode === 'chorus' ? 0.58 + drive * 0.35 : 0;
+  engine.chorusWet.gain.setTargetAtTime(chorusMix, t, 0.03);
+}
+
 export const OmnichordModal: React.FC<Props> = ({ themeStyle, onClose }) => {
   const isRiso = themeStyle === 'riso';
   const chordBank = useMemo(() => buildOmnichordBank(14), []);
@@ -43,6 +97,7 @@ export const OmnichordModal: React.FC<Props> = ({ themeStyle, onClose }) => {
   const [selectedChord, setSelectedChord] = useState<OmnichordChordDef>(chordBank[0]);
   const [holdEnabled, setHoldEnabled] = useState(true);
   const [isSustaining, setIsSustaining] = useState(false);
+  const [activeVoiceCount, setActiveVoiceCount] = useState(0);
   const [activePointerChordId, setActivePointerChordId] = useState<number | null>(null);
 
   const [layoutMode, setLayoutMode] = useState<TouchLayoutMode>(() =>
@@ -57,45 +112,291 @@ export const OmnichordModal: React.FC<Props> = ({ themeStyle, onClose }) => {
   const [activeKeyIdx, setActiveKeyIdx] = useState<number | null>(null);
   const strumRef = useRef<HTMLDivElement | null>(null);
 
-  // Keep Web Audio WaveShaperNode / FX bus synchronized in real time
+  // Completely isolated AudioContext + active chord oscillators inside useRef
+  // so React re-renders NEVER interrupt or recreate playing notes.
+  const chordEngineRef = useRef<IsolatedChordEngine | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const holdEnabledRef = useRef(holdEnabled);
+  holdEnabledRef.current = holdEnabled;
+  const fxParamsRef = useRef({ fxMode, fxDrive, fxTone });
+  fxParamsRef.current = { fxMode, fxDrive, fxTone };
+
+  const stopChord = useCallback((immediate = false) => {
+    const engine = chordEngineRef.current;
+    if (!engine) {
+      setActiveVoiceCount(0);
+      return;
+    }
+
+    const oldOscs = engine.activeOscs;
+    const oldGain = engine.activeGain;
+    const oldFilter = engine.activeFilter;
+    engine.activeOscs = [];
+    engine.activeGain = null;
+    engine.activeFilter = null;
+    setActiveVoiceCount(0);
+
+    if (!oldGain && oldOscs.length === 0) return;
+
+    const cleanupNodes = () => {
+      oldOscs.forEach((o) => {
+        try {
+          o.stop();
+          o.disconnect();
+        } catch {
+          // ignore
+        }
+      });
+      try {
+        oldFilter?.disconnect();
+        oldGain?.disconnect();
+      } catch {
+        // ignore
+      }
+    };
+
+    if (immediate) {
+      cleanupNodes();
+      return;
+    }
+
+    if (oldGain) {
+      const now = engine.ctx.currentTime;
+      try {
+        oldGain.gain.cancelScheduledValues(now);
+        oldGain.gain.setValueAtTime(Math.max(0.0001, oldGain.gain.value), now);
+        // Gentle ~30ms exponential fade out
+        oldGain.gain.setTargetAtTime(0.0001, now, 0.008);
+      } catch {
+        // ignore
+      }
+    }
+
+    const timerId = window.setTimeout(() => {
+      engine.fadeTimeouts.delete(timerId);
+      cleanupNodes();
+    }, 45);
+    engine.fadeTimeouts.add(timerId);
+  }, []);
+
+  const ensureChordEngine = useCallback((): IsolatedChordEngine | null => {
+    if (chordEngineRef.current) {
+      if (chordEngineRef.current.ctx.state === 'suspended') {
+        void chordEngineRef.current.ctx.resume();
+      }
+      return chordEngineRef.current;
+    }
+
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+
+    const ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
+    }
+
+    const fxInput = ctx.createGain();
+    fxInput.gain.value = 1.0;
+
+    const preGain = ctx.createGain();
+    const shaper = ctx.createWaveShaper();
+    shaper.oversample = '2x';
+
+    const toneFilter = ctx.createBiquadFilter();
+    toneFilter.type = 'lowpass';
+    toneFilter.Q.value = 0.85;
+
+    const outGain = ctx.createGain();
+    outGain.gain.value = 0.92;
+
+    const chorusDelay = ctx.createDelay(0.1);
+    chorusDelay.delayTime.value = 0.019;
+    const chorusLfo = ctx.createOscillator();
+    chorusLfo.type = 'sine';
+    chorusLfo.frequency.value = 0.52;
+    const chorusDepth = ctx.createGain();
+    chorusDepth.gain.value = 0.0055;
+    const chorusWet = ctx.createGain();
+    chorusWet.gain.value = 0;
+
+    chorusLfo.connect(chorusDepth);
+    chorusDepth.connect(chorusDelay.delayTime);
+    chorusLfo.start();
+
+    fxInput.connect(preGain);
+    preGain.connect(shaper);
+    shaper.connect(toneFilter);
+    toneFilter.connect(outGain);
+
+    toneFilter.connect(chorusDelay);
+    chorusDelay.connect(chorusWet);
+    chorusWet.connect(outGain);
+
+    outGain.connect(ctx.destination);
+
+    const engine: IsolatedChordEngine = {
+      ctx,
+      fxInput,
+      preGain,
+      shaper,
+      toneFilter,
+      chorusLfo,
+      chorusWet,
+      outGain,
+      activeOscs: [],
+      activeGain: null,
+      activeFilter: null,
+      fadeTimeouts: new Set<number>(),
+    };
+    applyChordFxParams(
+      engine,
+      fxParamsRef.current.fxMode,
+      fxParamsRef.current.fxDrive,
+      fxParamsRef.current.fxTone
+    );
+    chordEngineRef.current = engine;
+    return engine;
+  }, []);
+
+  const startChord = useCallback(
+    (chord: OmnichordChordDef) => {
+      const engine = ensureChordEngine();
+      if (!engine || chord.chordFreqs.length === 0) return;
+
+      // Gently fade out previous chord (30ms) without interfering with new oscillators
+      stopChord(false);
+
+      const now = engine.ctx.currentTime;
+      const warmFilter = engine.ctx.createBiquadFilter();
+      warmFilter.type = 'lowpass';
+      warmFilter.frequency.setValueAtTime(1450, now);
+      warmFilter.Q.value = 0.78;
+
+      const chordGain = engine.ctx.createGain();
+      chordGain.gain.setValueAtTime(0.0001, now);
+      // Smooth attack to 0.18 with NO scheduled stop timer -> sustains continuously until stopped
+      chordGain.gain.setTargetAtTime(0.18, now, 0.03);
+
+      warmFilter.connect(chordGain);
+      chordGain.connect(engine.fxInput);
+
+      const oscs: OscillatorNode[] = [];
+
+      // Warm sub-root octave anchor
+      const subOsc = engine.ctx.createOscillator();
+      subOsc.type = 'triangle';
+      subOsc.frequency.setValueAtTime(chord.chordFreqs[0] * 0.5, now);
+      const subGain = engine.ctx.createGain();
+      subGain.gain.value = 0.34;
+      subOsc.connect(subGain);
+      subGain.connect(warmFilter);
+      subOsc.start(now);
+      oscs.push(subOsc);
+
+      chord.chordFreqs.forEach((f, idx) => {
+        const osc = engine.ctx.createOscillator();
+        osc.type = idx === 0 ? 'triangle' : 'sawtooth';
+        osc.frequency.setValueAtTime(f, now);
+        osc.detune.setValueAtTime(idx % 2 === 0 ? -4.5 : 4.5, now);
+        const voiceGain = engine.ctx.createGain();
+        voiceGain.gain.value = idx === 0 ? 0.38 : 0.24;
+        osc.connect(voiceGain);
+        voiceGain.connect(warmFilter);
+        osc.start(now);
+        oscs.push(osc);
+      });
+
+      engine.activeOscs = oscs;
+      engine.activeGain = chordGain;
+      engine.activeFilter = warmFilter;
+      setActiveVoiceCount(oscs.length);
+    },
+    [ensureChordEngine, stopChord]
+  );
+
+  // Sync FX bus parameters without ever stopping active sustained notes
   useEffect(() => {
     audioSynth.setOmnichordFx(fxMode, fxDrive, fxTone);
+    if (chordEngineRef.current) {
+      applyChordFxParams(chordEngineRef.current, fxMode, fxDrive, fxTone);
+    }
   }, [fxMode, fxDrive, fxTone]);
+
+  // Only clean up audio on genuine component unmount
+  useEffect(() => {
+    return () => {
+      const engine = chordEngineRef.current;
+      if (engine) {
+        engine.fadeTimeouts.forEach((tid) => window.clearTimeout(tid));
+        engine.fadeTimeouts.clear();
+        engine.activeOscs.forEach((o) => {
+          try {
+            o.stop();
+            o.disconnect();
+          } catch {
+            // ignore
+          }
+        });
+        try {
+          engine.chorusLfo.stop();
+          void engine.ctx.close();
+        } catch {
+          // ignore
+        }
+        chordEngineRef.current = null;
+      }
+    };
+  }, []);
 
   const handleChordDown = (
     chord: OmnichordChordDef,
     e: React.PointerEvent<HTMLButtonElement>
   ) => {
     e.preventDefault();
-    e.currentTarget.setPointerCapture?.(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // ignore synthetic events
+    }
     setActivePointerChordId(e.pointerId);
     setSelectedChord(chord);
     setIsSustaining(true);
-    audioSynth.startSustainedChord(chord.chordFreqs);
+    startChord(chord);
   };
 
   const handleChordUpOrCancel = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (activePointerChordId === e.pointerId) {
       setActivePointerChordId(null);
     }
-    if (!holdEnabled) {
+    try {
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    if (!holdEnabledRef.current) {
       setIsSustaining(false);
-      audioSynth.stopSustainedChord();
+      stopChord(false);
     }
   };
 
   const handleStopChord = () => {
     setIsSustaining(false);
     setActivePointerChordId(null);
-    audioSynth.stopSustainedChord();
+    stopChord(false);
   };
 
   const toggleHold = () => {
     setHoldEnabled((prev) => {
       const next = !prev;
+      holdEnabledRef.current = next;
       if (!next && isSustaining && activePointerChordId === null) {
         setIsSustaining(false);
-        audioSynth.stopSustainedChord();
+        stopChord(false);
       }
       return next;
     });
@@ -116,42 +417,43 @@ export const OmnichordModal: React.FC<Props> = ({ themeStyle, onClose }) => {
     if (layoutMode === 'one_hand') {
       if (rect.width <= 0) return;
       const relX = Math.max(0, Math.min(0.9999, (clientX - rect.left) / rect.width));
-      // Left = bass note (#1), Right = brightest note (#14) for thumb sweep
       const idx = Math.floor(relX * n);
       triggerStrumIndex(idx);
     } else {
       if (rect.height <= 0) return;
       const relY = Math.max(0, Math.min(0.9999, (clientY - rect.top) / rect.height));
-      // Bottom = low note (#1), Top = high note (#14) like real vertical Strumplate
       const idx = n - 1 - Math.floor(relY * n);
       triggerStrumIndex(idx);
     }
   };
 
-  const playKey = (idx: number) => {
+  const playKey = useCallback((idx: number) => {
     const k = PIANO_KEYS[idx];
     if (!k) return;
     setActiveKeyIdx(idx);
     audioSynth.enableIfDisabled();
     audioSynth.playPianoNote(k.freq);
     window.setTimeout(() => setActiveKeyIdx((cur) => (cur === idx ? null : cur)), 180);
-  };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const k = e.key.toUpperCase();
       const idx = PIANO_KEYS.findIndex((p) => p.keyHint === k);
       if (idx !== -1) playKey(idx);
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        stopChord(false);
+        onCloseRef.current();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
-      audioSynth.stopSustainedChord();
     };
-  }, [onClose]);
+  }, [playKey, stopChord]);
 
-  const activePreset = OMNICHORD_EFFECT_PRESETS.find((p) => p.id === fxMode) ?? OMNICHORD_EFFECT_PRESETS[0];
+  const activePreset =
+    OMNICHORD_EFFECT_PRESETS.find((p) => p.id === fxMode) ?? OMNICHORD_EFFECT_PRESETS[0];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-2 sm:p-4 pointer-events-auto">
@@ -159,6 +461,10 @@ export const OmnichordModal: React.FC<Props> = ({ themeStyle, onClose }) => {
         role="dialog"
         aria-modal="true"
         aria-label="Suzuki Omnichord OM-84 & FX"
+        data-testid="omnichord-dialog"
+        data-sustaining={isSustaining ? 'true' : 'false'}
+        data-hold={holdEnabled ? 'true' : 'false'}
+        data-active-voices={activeVoiceCount}
         className={`${
           isRiso ? 'riso-box' : 'riso-box rounded-2xl'
         } w-full max-w-5xl max-h-[95vh] overflow-y-auto p-3.5 sm:p-5`}
@@ -232,8 +538,8 @@ export const OmnichordModal: React.FC<Props> = ({ themeStyle, onClose }) => {
             <button
               type="button"
               onClick={() => {
-                audioSynth.stopSustainedChord();
-                onClose();
+                stopChord(false);
+                onCloseRef.current();
               }}
               aria-label="Chiudi Omnichord"
               className="riso-btn px-2.5 py-1.5 text-sm font-bold"
@@ -292,7 +598,7 @@ export const OmnichordModal: React.FC<Props> = ({ themeStyle, onClose }) => {
               }`}
               style={{ backgroundColor: selectedChord.color }}
             >
-              {selectedChord.name} {isSustaining ? '♪ HOLD' : ''}
+              {selectedChord.name} {isSustaining ? '♪ ATTIVO' : ''}
             </span>
           </div>
 
@@ -394,7 +700,6 @@ export const OmnichordModal: React.FC<Props> = ({ themeStyle, onClose }) => {
             </div>
 
             {layoutMode === 'one_hand' ? (
-              /* 1-Hand Portrait-Friendly Matrix: 6 columns per half-octave so every pad is large & thumb-friendly */
               <div className="space-y-2">
                 {QUALITY_ROWS.map((row) => (
                   <div key={row.quality} className="space-y-1">
@@ -440,7 +745,6 @@ export const OmnichordModal: React.FC<Props> = ({ themeStyle, onClose }) => {
                 ))}
               </div>
             ) : (
-              /* 2-Hands Split Matrix: 3 Rows (Major / Minor / 7th) x 12 Chromatic Roots */
               <div className="overflow-x-auto">
                 <div className="min-w-[500px] space-y-2">
                   <div className="grid grid-cols-[54px_repeat(12,minmax(0,1fr))] gap-1 text-center text-[10px] font-extrabold opacity-70">
@@ -498,7 +802,7 @@ export const OmnichordModal: React.FC<Props> = ({ themeStyle, onClose }) => {
             )}
           </div>
 
-          {/* 14-String Electronic Harp Strumplate (Vertical in 2-Mani, Horizontal Thumb Bar in 1-Mano) */}
+          {/* 14-String Electronic Harp Strumplate */}
           <div
             className={`p-3 sm:p-3.5 flex flex-col justify-between ${
               isRiso

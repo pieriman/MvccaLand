@@ -128,3 +128,42 @@ test('inland hills and terrain waves never drop below zero outside the pond and 
     }
   }
 });
+
+import { ISLAND_ATTRACTIONS } from './islandAttractions';
+
+test('all ISLAND_ATTRACTIONS have dry airlift targets inside the island coast', () => {
+  assert.ok(ISLAND_ATTRACTIONS.length >= 18);
+  const ids = new Set(ISLAND_ATTRACTIONS.map((a) => a.id));
+  for (const requiredId of [
+    'school',
+    'gokart',
+    'ferris',
+    'omnichord',
+    'bowling',
+    'cans',
+    'ghigliottina',
+    'ruota',
+    'chianine',
+    'slot',
+    'risograph',
+    'ramp_ball',
+    'pond',
+    'crystal_1',
+    'crystal_2',
+    'crystal_3',
+    'tunnel_n',
+    'tunnel_s',
+    'tunnel_e',
+    'tunnel_w',
+  ]) {
+    assert.ok(ids.has(requiredId), `Missing attraction ${requiredId}`);
+  }
+  for (const attr of ISLAND_ATTRACTIONS) {
+    const { x, z } = attr.airliftTarget;
+    assert.equal(isPointInWater(x, z), false, `Attraction ${attr.id} airliftTarget (${x}, ${z}) is in water`);
+    const r = Math.hypot(x, z);
+    const coastR = islandCoastRadius(Math.atan2(z, x));
+    assert.ok(r < coastR - 2, `Attraction ${attr.id} airliftTarget (${x}, ${z}) outside coast`);
+  }
+});
+

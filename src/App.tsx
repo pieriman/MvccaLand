@@ -53,7 +53,6 @@ import {
   resolveSeasonalLightingFromDate,
 } from './services/configService';
 import {
-  FALLBACK_MUSEUM_DATA,
   MuseumArtwork,
   MuseumExhibitionData,
   fetchMuseumExhibition,
@@ -237,6 +236,7 @@ export default function App() {
 
   // Museum & Weather state
   const [museumData, setMuseumData] = useState<MuseumExhibitionData | null>(null);
+  const [museumReloadKey, setMuseumReloadKey] = useState(0);
   const [museumCategories, setMuseumCategories] = useState<string[]>([]);
   const [nearArtwork, setNearArtwork] = useState<MuseumArtwork | null>(null);
   const [selectedArtwork, setSelectedArtwork] = useState<MuseumArtwork | null>(null);
@@ -447,9 +447,8 @@ export default function App() {
     };
   }, []);
 
-  // Preload WordPress museum posts & categories in background
+  // Load WordPress museum posts & categories exclusively from live WP API (no fake fallback works)
   useEffect(() => {
-    if (museumData) return;
     let alive = true;
     fetchMuseumExhibition().then((data) => {
       if (alive) setMuseumData(data);
@@ -457,18 +456,17 @@ export default function App() {
     return () => {
       alive = false;
     };
-  }, [museumData]);
+  }, [museumReloadKey]);
 
   // Mount/Dispose 3D Interior Museum Engine when viewMode === 'museum'
   useEffect(() => {
-    if (viewMode !== 'museum') return;
+    if (viewMode !== 'museum' || !museumData) return;
     const el = museumMountRef.current;
     if (!el) return;
 
-    const data = museumData ?? FALLBACK_MUSEUM_DATA;
     let museumEngine: MuseumInteriorEngine | null = null;
     try {
-      museumEngine = new MuseumInteriorEngine(el, data, timeMode, {
+      museumEngine = new MuseumInteriorEngine(el, museumData, timeMode, {
         onSelectArtwork: (art) => setSelectedArtwork(art),
         onNearArtwork: (art) => setNearArtwork(art),
         onNearElevator: (near) => setNearElevator(near),
@@ -773,11 +771,69 @@ export default function App() {
 
       {/* In-App 3D Interior Museum Canvas (Rally Mode) */}
       {viewMode === 'museum' && (
-        <div
-          ref={museumMountRef}
-          data-testid="mvcca-museum-canvas"
-          className="absolute inset-0 w-full h-full touch-none"
-        />
+        <>
+          <div
+            ref={museumMountRef}
+            data-testid="mvcca-museum-canvas"
+            className="absolute inset-0 w-full h-full touch-none"
+          />
+
+          {museumData === null && (
+            <div className="fixed inset-0 z-30 flex items-center justify-center p-4 pointer-events-none">
+              <div
+                data-testid="museum-loading-notice"
+                className="riso-box rounded-2xl px-6 py-5 max-w-md w-full text-center pointer-events-auto"
+              >
+                <div className="text-xs font-extrabold uppercase tracking-wider text-[#E85D4A]">
+                  MUSEO MVCCA · WORDPRESS
+                </div>
+                <div className="text-base font-extrabold mt-1">
+                  Caricamento opere reali dal Museo...
+                </div>
+              </div>
+            </div>
+          )}
+
+          {museumData && museumData.artworks.length === 0 && (
+            <div className="fixed inset-0 z-30 flex items-center justify-center p-4 pointer-events-none">
+              <div
+                data-testid="museum-empty-notice"
+                className="riso-box rounded-2xl px-6 py-5 max-w-md w-full text-center pointer-events-auto"
+              >
+                <div className="text-xs font-extrabold uppercase tracking-wider text-[#E85D4A]">
+                  {museumData.source === 'error' ? 'Errore Connessione Museo' : 'Museo Vuoto'}
+                </div>
+                <h3 className="text-lg font-extrabold mt-1">
+                  Nessuna opera disponibile al momento
+                </h3>
+                <p className="text-xs font-medium opacity-80 mt-2">
+                  {museumData.errorMessage ||
+                    'Impossibile caricare le opere reali da WordPress. Verifica la connessione o riprova.'}
+                </p>
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="btn-retry-museum"
+                    onClick={() => {
+                      setMuseumData(null);
+                      setMuseumReloadKey((k) => k + 1);
+                    }}
+                    className="riso-btn-pink px-4 py-2 text-xs font-extrabold"
+                  >
+                    Riprova Caricamento
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleReturnToRoad}
+                    className="riso-btn px-4 py-2 text-xs font-extrabold"
+                  >
+                    Torna in strada
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </>
       )}
 
       {/* Subtle Warm Risograph Paper Grain Overlay (RISO Mode only) */}
@@ -1626,7 +1682,7 @@ export default function App() {
               <div className="riso-box p-2.5 pointer-events-auto hidden md:block">
                 <div className="flex items-center justify-between gap-2 mb-1.5">
                   <div className="text-[10px] font-extrabold uppercase opacity-70">
-                    Sale Principali ({museumData?.artworks.length ?? FALLBACK_MUSEUM_DATA.artworks.length} opere)
+                    Sale Principali ({museumData?.artworks.length ?? 0} opere)
                   </div>
                   <button
                     type="button"

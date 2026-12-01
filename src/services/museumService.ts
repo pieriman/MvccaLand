@@ -28,7 +28,8 @@ export interface MuseumArtwork {
 export interface MuseumExhibitionData {
   categories: MuseumCategory[];
   artworks: MuseumArtwork[];
-  source: 'wordpress' | 'fallback';
+  source: 'wordpress' | 'empty' | 'error';
+  errorMessage?: string;
 }
 
 const ACCENT_PALETTE = ['#FF48B0', '#0078BF', '#FFB511', '#E85D4A', '#4DB870'];
@@ -152,7 +153,12 @@ function parseRatio(raw: unknown): number {
  */
 export function parseMvccaMuseumData(raw: unknown): MuseumExhibitionData {
   if (!raw || typeof raw !== 'object') {
-    return FALLBACK_MUSEUM_DATA;
+    return {
+      categories: [],
+      artworks: [],
+      source: 'error',
+      errorMessage: 'Formato dati Museo WordPress non valido.',
+    };
   }
   const obj = raw as Record<string, unknown>;
   const categoriesRaw = Array.isArray(obj.categories) ? obj.categories : [];
@@ -164,7 +170,7 @@ export function parseMvccaMuseumData(raw: unknown): MuseumExhibitionData {
   categoriesRaw.forEach((c, idx) => {
     if (typeof c === 'string') {
       const name = stripHtmlEntities(c);
-      if (name && name.toLowerCase() !== 'senza categoria') {
+      if (name && name.toLowerCase() !== 'senza categoria' && name.toLowerCase() !== 'uncategorized') {
         const entry = { id: idx + 1, name, slug: name.toLowerCase(), count: 0 };
         mainCatByKey.set(name.toLowerCase(), entry);
         allRawCatsById.set(entry.id, { ...entry, parent: 0 });
@@ -200,6 +206,14 @@ export function parseMvccaMuseumData(raw: unknown): MuseumExhibitionData {
   allRawCatsById.forEach((v) => rawByName.set(v.name.toLowerCase(), v.id));
 
   const hasExplicitMainCats = mainCatByKey.size > 0;
+  const archiveCategory: MuseumCategory = {
+    id: 999999,
+    name: 'Archivio Generale',
+    slug: 'archivio-generale',
+    count: 0,
+  };
+  let usedArchive = false;
+
   const artworks: MuseumArtwork[] = [];
   postsRaw.forEach((item, idx) => {
     if (!item || typeof item !== 'object') return;
@@ -212,7 +226,10 @@ export function parseMvccaMuseumData(raw: unknown): MuseumExhibitionData {
     const rawTitle =
       typeof p.title === 'string'
         ? p.title
-        : (p.title as { rendered?: string } | undefined)?.rendered || `Opera MVCCA #${idx + 1}`;
+        : (p.title as { rendered?: string } | undefined)?.rendered || '';
+    const title = stripHtmlEntities(rawTitle);
+    if (!title) return;
+
     const rawContent =
       typeof p.content === 'string'
         ? p.content
@@ -222,7 +239,6 @@ export function parseMvccaMuseumData(raw: unknown): MuseumExhibitionData {
         ? p.excerpt
         : (p.excerpt as { rendered?: string } | undefined)?.rendered || '';
 
-    const title = stripHtmlEntities(rawTitle);
     const content = stripHtmlEntities(rawContent || rawExcerpt);
     const excerpt = stripHtmlEntities(rawExcerpt || content.slice(0, 140));
 
@@ -273,15 +289,10 @@ export function parseMvccaMuseumData(raw: unknown): MuseumExhibitionData {
       }
     }
 
-    const fallbackMain = Array.from(mainCatByKey.values())[0];
     if (resolvedNames.length === 0) {
-      if (fallbackMain) {
-        addMainEntry(fallbackMain);
-      } else {
-        const entry = { id: 100, name: 'Progetti', slug: 'progetti', count: 0 };
-        mainCatByKey.set('progetti', entry);
-        addMainEntry(entry);
-      }
+      usedArchive = true;
+      archiveCategory.count += 1;
+      addMainEntry(archiveCategory);
     }
 
     const tags = normalizeStringList(p.tags);
@@ -293,7 +304,7 @@ export function parseMvccaMuseumData(raw: unknown): MuseumExhibitionData {
       id: Number(p.id) || idx + 1,
       title,
       excerpt: excerpt || content.slice(0, 140),
-      content: content || excerpt || 'Opera sperimentale realizzata nel laboratorio MVCCA.',
+      content: content || excerpt || '',
       contentHtml: rawContent || '',
       featuredImageUrl,
       img3d,
@@ -310,14 +321,25 @@ export function parseMvccaMuseumData(raw: unknown): MuseumExhibitionData {
     });
   });
 
-  const usedCategories = Array.from(mainCatByKey.values()).filter((c) =>
-    artworks.some((a) => a.categoryNames.some((n) => n.toLowerCase() === c.name.toLowerCase()))
-  );
+  if (artworks.length === 0) {
+    return {
+      categories: [],
+      artworks: [],
+      source: 'empty',
+      errorMessage: 'Nessuna opera pubblicata presente nel database Museo MVCCA.',
+    };
+  }
+
+  // Create 1 separate room for every Main Category in `categories`, plus Archivio Generale if needed
+  const categories: MuseumCategory[] = Array.from(mainCatByKey.values());
+  if (usedArchive) {
+    categories.push(archiveCategory);
+  }
 
   return {
-    categories: usedCategories,
+    categories,
     artworks,
-    source: artworks.length > 0 ? 'wordpress' : 'fallback',
+    source: 'wordpress',
   };
 }
 
@@ -439,20 +461,21 @@ export function parseWpMuseumData(
         }
       }
 
+      const archiveEntry: MuseumCategory = {
+        id: 999999,
+        name: 'Archivio Generale',
+        slug: 'archivio-generale',
+        count: 0,
+      };
       if (categoryNames.length === 0) {
-        const firstMain = Array.from(catMap.values())[0];
-        if (firstMain) {
-          pushMainCat(firstMain);
-        } else {
-          categoryNames.push('Progetti');
-        }
+        pushMainCat(archiveEntry);
       }
 
       artworks.push({
         id: Number(p.id) || idx + 1,
         title,
         excerpt: excerpt || content.slice(0, 140),
-        content: content || excerpt || 'Opera sperimentale realizzata nel laboratorio MVCCA.',
+        content: content || excerpt || '',
         contentHtml: contentObj?.rendered || '',
         featuredImageUrl,
         img3d: null,
@@ -470,275 +493,61 @@ export function parseWpMuseumData(
     });
   }
 
-  const usedCategories = Array.from(catMap.values()).filter((c) =>
-    artworks.some((a) => a.categoryIds.includes(c.id) || a.categoryNames.includes(c.name))
-  );
+  if (artworks.length === 0) {
+    return {
+      categories: [],
+      artworks: [],
+      source: 'empty',
+      errorMessage: 'Nessuna opera pubblicata presente nel database Museo MVCCA.',
+    };
+  }
 
-  if (usedCategories.length === 0 && artworks.length > 0) {
-    const names = Array.from(new Set(artworks.flatMap((a) => a.categoryNames)));
-    names.forEach((n, i) => {
-      usedCategories.push({ id: i + 1, name: n, slug: n.toLowerCase(), count: 1 });
+  const usedCategories = Array.from(catMap.values());
+  if (artworks.some((a) => a.categoryNames.includes('Archivio Generale'))) {
+    usedCategories.push({
+      id: 999999,
+      name: 'Archivio Generale',
+      slug: 'archivio-generale',
+      count: artworks.filter((a) => a.categoryNames.includes('Archivio Generale')).length,
     });
   }
 
   return {
     categories: usedCategories,
     artworks,
-    source: artworks.length > 0 ? 'wordpress' : 'fallback',
+    source: 'wordpress',
   };
 }
 
-export const FALLBACK_MUSEUM_DATA: MuseumExhibitionData = {
-  source: 'fallback',
-  categories: [
-    { id: 1, name: 'POSTER', slug: 'poster', count: 3 },
-    { id: 2, name: 'FOTO', slug: 'foto', count: 3 },
-    { id: 3, name: 'TIPOGRAFIA', slug: 'tipografia', count: 3 },
-    { id: 4, name: 'VIDEO', slug: 'video', count: 2 },
-  ],
-  artworks: [
-    {
-      id: 101,
-      title: 'Manifesto Chianina Fuori-Registro',
-      excerpt: 'Serigrafia e stampa Risograph a due inchiostri per il brand MVCCA.',
-      content:
-        'Studio di identità visiva realizzato in laboratorio: la mucca Chianina con cappello da clown diventa emblema della comunicazione sperimentale a Chiusi.',
-      featuredImageUrl: null,
-      contentHtml: '',
-      img3d: null,
-      imgFull: null,
-      ratio: 0.72,
-      categoryIds: [1],
-      categoryNames: ['POSTER'],
-      tags: ['Risograph', 'Identità', 'Rosa Fluo'],
-      authors: ['Quinta 25-26'],
-      acfEntries: [
-        { key: 'tecnica', value: 'Stampa Risograph 2 colori' },
-        { key: 'formato', value: 'A3 · Carta Avorio 240g' },
-      ],
-      link: 'https://mvcca.altervista.org/museo-3/',
-      date: '2026-03-14',
-      accentHex: '#FF48B0',
-    },
-    {
-      id: 102,
-      title: 'Via delle Fontanelle · Geometrie',
-      excerpt: 'Manifesto architettonico dedicato alla salita verso l IIS Valdichiana.',
-      content:
-        'Un omaggio grafico alle linee essenziali del palazzo a chiostro e della torre panoramica di Chiusi, tra curve di livello e caratteri grotteschi.',
-      featuredImageUrl: null,
-      contentHtml: '',
-      img3d: null,
-      imgFull: null,
-      ratio: 1.4,
-      categoryIds: [1],
-      categoryNames: ['POSTER'],
-      tags: ['Architettura', 'Chiusi', 'Poster'],
-      authors: ['Quarta 25-26'],
-      acfEntries: [{ key: 'tecnica', value: 'Vettoriale + Retino Halftone' }],
-      link: 'https://mvcca.altervista.org/museo-3/',
-      date: '2026-02-22',
-      accentHex: '#0078BF',
-    },
-    {
-      id: 103,
-      title: 'Ogni Progetto È Un Esperimento',
-      excerpt: 'Locandina manifesto per la mostra di fine anno del dipartimento.',
-      content:
-        'Composizione tipografica ad alto contrasto che celebra l errore creativo come punto di partenza di ogni brief d agenzia.',
-      featuredImageUrl: null,
-      contentHtml: '',
-      img3d: null,
-      imgFull: null,
-      ratio: 0.75,
-      categoryIds: [1],
-      categoryNames: ['POSTER'],
-      tags: ['Brief', 'Esperimento', 'Mostra'],
-      authors: ['Terza 25-26'],
-      acfEntries: [{ key: 'anno', value: '2025/26' }],
-      link: 'https://mvcca.altervista.org/museo-3/',
-      date: '2026-04-02',
-      accentHex: '#FFB511',
-    },
-    {
-      id: 201,
-      title: 'Mattina in Valdichiana · Luce Calda',
-      excerpt: 'Reportage fotografico sulle colline dorate tra Chiusi e il lago.',
-      content:
-        'Serie di scatti dedicati alla luce radente dell alba toscana, usata come riferimento cromatico per le palette naturali del territorio.',
-      featuredImageUrl: null,
-      contentHtml: '',
-      img3d: null,
-      imgFull: null,
-      ratio: 1.5,
-      categoryIds: [2],
-      categoryNames: ['FOTO'],
-      tags: ['Paesaggio', 'Toscana', 'Luce'],
-      authors: ['Quinta 25-26'],
-      acfEntries: [{ key: 'camera', value: 'Mirrorless 35mm f/2' }],
-      link: 'https://mvcca.altervista.org/museo-3/',
-      date: '2026-01-19',
-      accentHex: '#E85D4A',
-    },
-    {
-      id: 202,
-      title: 'Dietro le Quinte del Lab',
-      excerpt: 'Ritratti in bianco e nero e inchiostro rosa tra tavolette e caffè.',
-      content:
-        'Documentazione ironica della vita quotidiana all ultimo piano dell IIS Valdichiana: deadline, prove colore e scadenze improvvisate.',
-      featuredImageUrl: null,
-      contentHtml: '',
-      img3d: null,
-      imgFull: null,
-      ratio: 1.33,
-      categoryIds: [2],
-      categoryNames: ['FOTO'],
-      tags: ['Backstage', 'Laboratorio', 'Reportage'],
-      authors: ['Marzio Rospi'],
-      acfEntries: [{ key: 'luogo', value: 'Ultimo Piano · Chiusi' }],
-      link: 'https://mvcca.altervista.org/museo-3/',
-      date: '2026-02-08',
-      accentHex: '#4DB870',
-    },
-    {
-      id: 203,
-      title: 'Oggetti Trovati in Archivio',
-      excerpt: 'Still life di vecchi caratteri mobili e bozzetti su carta.',
-      content:
-        'Esplorazione macro di texture tipografiche, carte usurate e macchie d inchiostro recuperate dagli armadi del laboratorio.',
-      featuredImageUrl: null,
-      contentHtml: '',
-      img3d: null,
-      imgFull: null,
-      ratio: 1.0,
-      categoryIds: [2],
-      categoryNames: ['FOTO'],
-      tags: ['Still Life', 'Macro', 'Archivio'],
-      authors: ['Quarta 25-26'],
-      acfEntries: [{ key: 'serie', value: 'Archivio Vivo #04' }],
-      link: 'https://mvcca.altervista.org/museo-3/',
-      date: '2026-03-01',
-      accentHex: '#0078BF',
-    },
-    {
-      id: 301,
-      title: 'Specimen Grotesk MVCCA',
-      excerpt: 'Tavola tipografica sperimentale su griglia modulare.',
-      content:
-        'Studio su pesi, crenature e leggibilità estrema per titoli da manifesto e segnaletica museale.',
-      featuredImageUrl: null,
-      contentHtml: '',
-      img3d: null,
-      imgFull: null,
-      ratio: 1.33,
-      categoryIds: [3],
-      categoryNames: ['TIPOGRAFIA'],
-      tags: ['Type', 'Griglia', 'Specimen'],
-      authors: ['Quinta 25-26'],
-      acfEntries: [{ key: 'font', value: 'Manrope + Display Custom' }],
-      link: 'https://mvcca.altervista.org/museo-3/',
-      date: '2026-01-28',
-      accentHex: '#FF48B0',
-    },
-    {
-      id: 302,
-      title: 'Si Scrive MVCCA, Si Legge Muu',
-      excerpt: 'Fanzine pieghevole sulla fonetica immaginaria dell agenzia.',
-      content:
-        'Sedici pagine rilegate a punto metallico rosa, tra onomatopee rurali e riflessioni di semiotica visiva.',
-      featuredImageUrl: null,
-      contentHtml: '',
-      img3d: null,
-      imgFull: null,
-      ratio: 1.4,
-      categoryIds: [3],
-      categoryNames: ['TIPOGRAFIA'],
-      tags: ['Zine', 'Editoria', 'Ironia'],
-      authors: ['Zia Marica'],
-      acfEntries: [{ key: 'tiratura', value: '120 copie numerate' }],
-      link: 'https://mvcca.altervista.org/museo-3/',
-      date: '2026-02-11',
-      accentHex: '#FFB511',
-    },
-    {
-      id: 303,
-      title: 'La Lettera A Segreta',
-      excerpt: 'Glifo decostruito e ricomposto in quattro varianti cromatiche.',
-      content:
-        'Qual è il vero significato della A finale? Un indagine tipografica tra geometria, mistero e leggenda scolastica.',
-      featuredImageUrl: null,
-      contentHtml: '',
-      img3d: null,
-      imgFull: null,
-      ratio: 0.85,
-      categoryIds: [3],
-      categoryNames: ['TIPOGRAFIA'],
-      tags: ['Glifo', 'Enigma', 'Lettera A'],
-      authors: ['Terza 25-26'],
-      acfEntries: [{ key: 'livello', value: 'Top Secret' }],
-      link: 'https://mvcca.altervista.org/museo-3/',
-      date: '2026-03-20',
-      accentHex: '#0078BF',
-    },
-    {
-      id: 401,
-      title: 'Rally su Via delle Fontanelle (Teaser)',
-      excerpt: 'Motion graphic 24fps ispirato ai tornanti verso la scuola.',
-      content:
-        'Animazione frame-by-frame che mescola linee vettoriali nette, scie di polvere toscana e titoli cinetici.',
-      featuredImageUrl: null,
-      contentHtml: '',
-      img3d: null,
-      imgFull: null,
-      ratio: 1.77,
-      categoryIds: [4],
-      categoryNames: ['VIDEO'],
-      tags: ['Motion', 'Rally', 'Animazione'],
-      authors: ['Quinta 25-26'],
-      acfEntries: [{ key: 'durata', value: '01:18 min' }],
-      link: 'https://mvcca.altervista.org/museo-3/',
-      date: '2026-04-05',
-      accentHex: '#E85D4A',
-    },
-    {
-      id: 402,
-      title: 'Pixel, Non Polvere · Spot Agenzia',
-      excerpt: 'Corto ironico girato interamente tra i banchi di grafica.',
-      content:
-        'Uno sguardo brillante sul mestiere del grafico tra brief impossibili dell ultimo minuto e render che scaldano la stanza.',
-      featuredImageUrl: null,
-      contentHtml: '',
-      img3d: null,
-      imgFull: null,
-      ratio: 1.77,
-      categoryIds: [4],
-      categoryNames: ['VIDEO'],
-      tags: ['Spot', 'Regia', 'Agenzia'],
-      authors: ['Quarta 25-26'],
-      acfEntries: [{ key: 'durata', value: '02:04 min' }],
-      link: 'https://mvcca.altervista.org/museo-3/',
-      date: '2026-03-29',
-      accentHex: '#4DB870',
-    },
-  ],
-};
-
 export async function fetchMuseumExhibition(): Promise<MuseumExhibitionData> {
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 5000);
+  const timeout = window.setTimeout(() => controller.abort(), 7000);
   try {
-    const res = await fetch('https://mvcca.altervista.org/wp-json/mvcca/v1/museum-data', {
-      signal: controller.signal,
-      headers: { Accept: 'application/json' },
-    });
+    const res = await fetch(
+      `https://mvcca.altervista.org/wp-json/mvcca/v1/museum-data?t=${Date.now()}`,
+      {
+        signal: controller.signal,
+        headers: { Accept: 'application/json' },
+      }
+    );
     window.clearTimeout(timeout);
-    if (res.ok) {
-      const json = (await res.json()) as unknown;
-      const parsed = parseMvccaMuseumData(json);
-      if (parsed.artworks.length > 0) return parsed;
+    if (!res.ok) {
+      return {
+        categories: [],
+        artworks: [],
+        source: 'error',
+        errorMessage: `Impossibile caricare le opere dal Museo WordPress (HTTP ${res.status}).`,
+      };
     }
+    const json = (await res.json()) as unknown;
+    return parseMvccaMuseumData(json);
   } catch {
     window.clearTimeout(timeout);
+    return {
+      categories: [],
+      artworks: [],
+      source: 'error',
+      errorMessage: 'Connessione al Museo WordPress non riuscita. Verifica la rete o riprova.',
+    };
   }
-  return FALLBACK_MUSEUM_DATA;
 }
