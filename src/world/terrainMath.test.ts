@@ -16,8 +16,12 @@ import {
   POND_CENTER,
   POND_RADIUS,
   TUNNEL_FLOOR_Y,
+  ROAD_PATHS,
+  ROUNDABOUTS,
+  SAMPLED_ROADS,
   PIANO_ZONE_POS,
 } from './terrainMath';
+import { GOKART_TRACK_SAMPLES, GOKART_TRACK_Y } from './gokartTrack';
 
 test('school plateau sits accurately at 11.5m', () => {
   const h = groundHeightAt(SCHOOL_POS.x, SCHOOL_POS.z);
@@ -59,8 +63,6 @@ test('south coastal roundabout and piano zone are dry', () => {
   assert.equal(isPointInWater(PIANO_ZONE_POS.x, PIANO_ZONE_POS.z), false);
 });
 
-import { GOKART_TRACK_SAMPLES, GOKART_TRACK_Y } from './gokartTrack';
-
 test('tunnel portal entrances sit flat at TUNNEL_FLOOR_Y without hill cover', () => {
   const portals: [number, number][] = [
     [0, -14], // South entrance approach
@@ -71,6 +73,35 @@ test('tunnel portal entrances sit flat at TUNNEL_FLOOR_Y without hill cover', ()
   for (const [px, pz] of portals) {
     const h = groundHeightAt(px, pz);
     assert.ok(Math.abs(h - TUNNEL_FLOOR_Y) < 0.35, `Portal (${px}, ${pz}) obstructed by hill height ${h}`);
+  }
+});
+
+test('all open roads terminate cleanly at roundabouts or hubs with zero orphan dead-ends', () => {
+  const validTerminals = [
+    ...ROUNDABOUTS.map((r) => ({ x: r.x, z: r.z })),
+    { x: PARKING_POS.x, z: -32 }, // Parking lot South entrance
+    { x: 0, z: -182 }, // Go-Kart paddock
+  ];
+  for (const road of ROAD_PATHS) {
+    if (road.closed) continue;
+    for (const endPt of [road.points[0], road.points[road.points.length - 1]]) {
+      const minD = Math.min(...validTerminals.map((t) => Math.hypot(endPt.x - t.x, endPt.z - t.z)));
+      assert.ok(minD < 1.0, `Road ${road.id} endpoint (${endPt.x}, ${endPt.z}) disconnected (dist=${minD})`);
+    }
+  }
+});
+
+test('Via delle Fontanelle climbs monotonically from 2.4m to 11.5m without intersecting tunnel cuts', () => {
+  const font = SAMPLED_ROADS.find((r) => r.id === 'fontanelle');
+  assert.ok(font && font.samples.length > 10);
+  const heights = font.samples.map((p) => groundHeightAt(p.x, p.z));
+  assert.ok(Math.abs(heights[0] - TUNNEL_FLOOR_Y) < 0.35, `Start height ${heights[0]}`);
+  assert.ok(Math.abs(heights[heights.length - 1] - SCHOOL_HEIGHT) < 0.35, `End height ${heights[heights.length - 1]}`);
+  for (let i = 1; i < heights.length; i++) {
+    assert.ok(
+      heights[i] >= heights[i - 1] - 0.15,
+      `Fontanelle dipped unexpectedly at step ${i}: ${heights[i - 1].toFixed(2)} -> ${heights[i].toFixed(2)}`
+    );
   }
 });
 

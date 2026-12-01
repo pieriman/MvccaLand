@@ -39,10 +39,15 @@ export const CRYSTAL_COORDS: [number, number, number][] = [
 export const ROUNDABOUTS: { x: number; z: number; radius: number }[] = [
   { x: 0, z: 142, radius: 10.5 }, // South Coastal Gateway
   { x: 0, z: 10, radius: 9.0 }, // South Tunnel Plaza (Mid Ring)
+  { x: 56, z: 12, radius: 7.5 }, // South-East Valley Junction
   { x: 138, z: 32, radius: 9.5 }, // East Coastal Luna Park Junction
+  { x: 102, z: 98, radius: 9.0 }, // Luna Park Plaza Terminal
   { x: -146, z: 16, radius: 9.5 }, // West Coastal Junction
+  { x: -72, z: 16, radius: 7.5 }, // South-West Valley Risograph Junction
+  { x: -64, z: 136, radius: 7.5 }, // South Coastal Piano Junction
+  { x: -46, z: 42, radius: 8.0 }, // South-West Valley Piano & Via delle Fontanelle Base
   { x: -72, z: -46, radius: 8.5 }, // West Tunnel Portal Junction
-  { x: 60, z: -46, radius: 9.0 }, // East Tunnel Portal / Fontanelle Base
+  { x: 60, z: -46, radius: 9.0 }, // East Tunnel Portal & Pond Blvd Junction
   { x: 0, z: -102, radius: 8.5 }, // North Tunnel Portal Junction
   { x: 0, z: -138, radius: 8.5 }, // North Coastal Gateway to Go-Kart Peninsula
 ];
@@ -68,7 +73,7 @@ export const TUNNEL_PATHS: { id: string; width: number; points: Point2D[] }[] = 
   },
 ];
 
-// Surface road network (outer coastal ring + inner valley ring + Via delle Fontanelle + Pond Blvd + Branches)
+// Surface road network (outer coastal ring + inner valley ring + Via delle Fontanelle + Pond Blvd + Spokes/Branches)
 export const ROAD_PATHS: { id: string; width: number; closed: boolean; points: Point2D[] }[] = [
   {
     id: 'coastal_ring',
@@ -81,7 +86,8 @@ export const ROAD_PATHS: { id: string; width: number; closed: boolean; points: P
       { x: 138, z: 32 },
       { x: 144, z: -72 },
       { x: 74, z: -136 },
-      { x: -58, z: -138 },
+      { x: 0, z: -138 },
+      { x: -66, z: -136 },
       { x: -138, z: -78 },
       { x: -146, z: 16 },
       { x: -126, z: 98 },
@@ -109,12 +115,11 @@ export const ROAD_PATHS: { id: string; width: number; closed: boolean; points: P
     width: 6.4,
     closed: false,
     points: [
-      { x: 60, z: -46 },
-      { x: 52, z: -68 },
-      { x: 26, z: -84 },
-      { x: -8, z: -76 },
-      { x: -30, z: -68 },
-      { x: -30, z: -46 },
+      { x: -46, z: 42 },
+      { x: -38, z: 22 },
+      { x: -32, z: 2 },
+      { x: -30, z: -18 },
+      { x: -30, z: -32 },
     ],
   },
   {
@@ -123,11 +128,12 @@ export const ROAD_PATHS: { id: string; width: number; closed: boolean; points: P
     closed: false,
     points: [
       { x: 60, z: -46 },
-      { x: 72, z: -10 },
-      { x: 112, z: -4 },
+      { x: 74, z: -12 },
+      { x: 112, z: -6 },
       { x: 128, z: -34 },
-      { x: 110, z: -62 },
-      { x: 66, z: -60 },
+      { x: 112, z: -62 },
+      { x: 76, z: -60 },
+      { x: 60, z: -46 },
     ],
   },
   {
@@ -137,7 +143,7 @@ export const ROAD_PATHS: { id: string; width: number; closed: boolean; points: P
     points: [
       { x: 138, z: 32 },
       { x: 122, z: 66 },
-      { x: 102, z: 92 },
+      { x: 102, z: 98 },
     ],
   },
   {
@@ -158,6 +164,16 @@ export const ROAD_PATHS: { id: string; width: number; closed: boolean; points: P
       { x: 0, z: 142 },
       { x: 0, z: 78 },
       { x: 0, z: 10 },
+    ],
+  },
+  {
+    id: 'north_spokes',
+    width: 6.8,
+    closed: false,
+    points: [
+      { x: 0, z: -102 },
+      { x: 0, z: -120 },
+      { x: 0, z: -138 },
     ],
   },
   {
@@ -245,12 +261,15 @@ function samplePolylinePoints(pts: Point2D[], closed: boolean, stepsPerSeg = 8):
   return out;
 }
 
-const SAMPLED_ROADS = ROAD_PATHS.map((r) => ({
+export const SAMPLED_ROADS = ROAD_PATHS.map((r) => ({
   id: r.id,
   width: r.width,
   closed: r.closed,
   samples: samplePolylinePoints(r.points, r.closed, 10),
 }));
+
+const FONTANELLE_SAMPLES =
+  SAMPLED_ROADS.find((r) => r.id === 'fontanelle')?.samples ?? [];
 
 export function distanceToRoadNetwork(x: number, z: number): { dist: number; width: number } {
   let minDist = Infinity;
@@ -365,21 +384,20 @@ export function groundHeightAt(x: number, z: number): number {
   let h = baseElevation + rolling * (1 - coastT) * (1 - hillMask * 0.9);
   h = lerp(h, SCHOOL_HEIGHT, hillMask);
 
-  // Via delle Fontanelle smooth climb ramp up to 11.5m
-  const fontanelle = SAMPLED_ROADS[2].samples;
+  // Via delle Fontanelle smooth climb ramp up to 11.5m along SW hill flank
   let minFontDist = Infinity;
   let fontProgress = 0;
-  for (let i = 0; i < fontanelle.length; i++) {
-    const d = Math.hypot(x - fontanelle[i].x, z - fontanelle[i].z);
+  for (let i = 0; i < FONTANELLE_SAMPLES.length; i++) {
+    const d = Math.hypot(x - FONTANELLE_SAMPLES[i].x, z - FONTANELLE_SAMPLES[i].z);
     if (d < minFontDist) {
       minFontDist = d;
-      fontProgress = i / (fontanelle.length - 1);
+      fontProgress = i / Math.max(1, FONTANELLE_SAMPLES.length - 1);
     }
   }
   if (minFontDist < 12) {
-    const roadBlend = 1 - smoothstep(3.5, 12, minFontDist);
-    const targetRoadH = lerp(TUNNEL_FLOOR_Y, SCHOOL_HEIGHT, smoothstep(0.05, 0.88, fontProgress));
-    h = lerp(h, targetRoadH, roadBlend * 0.92);
+    const roadBlend = 1 - smoothstep(3.6, 12, minFontDist);
+    const targetRoadH = lerp(TUNNEL_FLOOR_Y, SCHOOL_HEIGHT, smoothstep(0.06, 0.88, fontProgress));
+    h = lerp(h, targetRoadH, roadBlend * 0.96);
   }
 
   // Open portal approach cuts right outside the 4 tunnel mouths
@@ -392,7 +410,7 @@ export function groundHeightAt(x: number, z: number): number {
   const dLuna = Math.hypot(x - LUNA_PARK_POS.x, z - LUNA_PARK_POS.z);
   if (dLuna < 38) {
     const w = 1 - smoothstep(24, 38, dLuna);
-    h = lerp(h, 2.3, w);
+    h = lerp(h, TUNNEL_FLOOR_Y, w);
   }
 
   // Flatten Risograph / Studio Zone (West)

@@ -240,6 +240,8 @@ export default function App() {
   const [museumCategories, setMuseumCategories] = useState<string[]>([]);
   const [nearArtwork, setNearArtwork] = useState<MuseumArtwork | null>(null);
   const [selectedArtwork, setSelectedArtwork] = useState<MuseumArtwork | null>(null);
+  const [nearElevator, setNearElevator] = useState(false);
+  const [elevatorFloor, setElevatorFloor] = useState<string | null>(null);
   const [weather, setWeather] = useState<ChiusiWeather | null>(null);
 
   const [hud, setHud] = useState<WorldHudSnapshot>({
@@ -469,8 +471,12 @@ export default function App() {
       museumEngine = new MuseumInteriorEngine(el, data, timeMode, {
         onSelectArtwork: (art) => setSelectedArtwork(art),
         onNearArtwork: (art) => setNearArtwork(art),
+        onNearElevator: (near) => setNearElevator(near),
+        onElevatorFloorChange: (label) => setElevatorFloor(label),
         onExitMuseum: () => {
           setSelectedArtwork(null);
+          setNearElevator(false);
+          setElevatorFloor(null);
           setViewMode('island');
           engineRef.current?.teleportTo(PARKING_POS.x, PARKING_POS.z + 10, Math.PI);
         },
@@ -487,6 +493,8 @@ export default function App() {
       museumEngine?.dispose();
       museumEngineRef.current = null;
       setNearArtwork(null);
+      setNearElevator(false);
+      setElevatorFloor(null);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewMode, museumData]);
@@ -1581,7 +1589,27 @@ export default function App() {
               </div>
 
               <div className="flex flex-col items-center gap-2 pointer-events-auto">
-                {nearArtwork && (
+                {elevatorFloor && (
+                  <div
+                    data-testid="museum-elevator-floor"
+                    className="px-5 py-2.5 text-sm font-extrabold bg-[#002FA7] text-white rounded-2xl border-2 border-[#FF48B0] shadow-xl flex items-center gap-2"
+                  >
+                    <span>🛗 Ascensore Panoramico · {elevatorFloor}</span>
+                  </div>
+                )}
+
+                {nearElevator && !elevatorFloor && (
+                  <button
+                    type="button"
+                    data-testid="btn-museum-elevator"
+                    onClick={() => museumEngineRef.current?.triggerElevatorExit()}
+                    className="riso-btn-pink px-5 py-2.5 text-sm font-extrabold flex items-center gap-2"
+                  >
+                    <span>🛗 [E] Prendi Ascensore (Piano 4 → Piano 0)</span>
+                  </button>
+                )}
+
+                {nearArtwork && !elevatorFloor && (
                   <button
                     type="button"
                     data-testid="btn-open-near-artwork"
@@ -1594,10 +1622,23 @@ export default function App() {
                 )}
               </div>
 
-              {/* Category Quick Jump Panel */}
+              {/* Category Quick Jump Panel & Direct Elevator Call */}
               <div className="riso-box p-2.5 pointer-events-auto hidden md:block">
-                <div className="text-[10px] font-extrabold uppercase opacity-70 mb-1.5">
-                  Sale per Categoria ({museumData?.artworks.length ?? FALLBACK_MUSEUM_DATA.artworks.length} opere)
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <div className="text-[10px] font-extrabold uppercase opacity-70">
+                    Sale Principali ({museumData?.artworks.length ?? FALLBACK_MUSEUM_DATA.artworks.length} opere)
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="btn-panel-elevator"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      museumEngineRef.current?.triggerElevatorExit();
+                    }}
+                    className="px-2 py-0.5 text-[10px] font-extrabold rounded bg-[#002FA7] text-white hover:opacity-90 cursor-pointer"
+                  >
+                    🛗 Piano 0
+                  </button>
                 </div>
                 <div className="flex flex-wrap gap-1.5 max-w-[260px]">
                   {museumCategories.map((cat) => (

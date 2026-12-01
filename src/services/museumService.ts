@@ -158,12 +158,16 @@ export function parseMvccaMuseumData(raw: unknown): MuseumExhibitionData {
   const categoriesRaw = Array.isArray(obj.categories) ? obj.categories : [];
   const postsRaw = Array.isArray(obj.posts) ? obj.posts : [];
 
-  const catMap = new Map<string, MuseumCategory>();
+  const mainCatByKey = new Map<string, MuseumCategory>();
+  const allRawCatsById = new Map<number, { id: number; name: string; slug: string; parent: number; count: number }>();
+
   categoriesRaw.forEach((c, idx) => {
     if (typeof c === 'string') {
       const name = stripHtmlEntities(c);
       if (name && name.toLowerCase() !== 'senza categoria') {
-        catMap.set(name.toLowerCase(), { id: idx + 1, name, slug: name.toLowerCase(), count: 0 });
+        const entry = { id: idx + 1, name, slug: name.toLowerCase(), count: 0 };
+        mainCatByKey.set(name.toLowerCase(), entry);
+        allRawCatsById.set(entry.id, { ...entry, parent: 0 });
       }
       return;
     }
@@ -173,10 +177,29 @@ export function parseMvccaMuseumData(raw: unknown): MuseumExhibitionData {
     const name = typeof rec.name === 'string' ? stripHtmlEntities(rec.name) : '';
     const slug = typeof rec.slug === 'string' ? rec.slug : name.toLowerCase();
     const count = typeof rec.count === 'number' ? rec.count : 0;
+    const parent = Number(rec.parent) || 0;
     if (!name || slug === 'uncategorized' || name.toLowerCase() === 'senza categoria') return;
-    catMap.set(name.toLowerCase(), { id, name, slug, count });
+    allRawCatsById.set(id, { id, name, slug, parent, count });
+    if (parent === 0) {
+      mainCatByKey.set(name.toLowerCase(), { id, name, slug, count });
+    }
   });
 
+  const resolveRootCategoryById = (catId: number): MuseumCategory | null => {
+    let cur = allRawCatsById.get(catId);
+    let guard = 0;
+    while (cur && cur.parent > 0 && guard < 8) {
+      cur = allRawCatsById.get(cur.parent);
+      guard++;
+    }
+    if (!cur || cur.parent > 0) return null;
+    return mainCatByKey.get(cur.name.toLowerCase()) ?? { id: cur.id, name: cur.name, slug: cur.slug, count: cur.count };
+  };
+
+  const rawByName = new Map<string, number>();
+  allRawCatsById.forEach((v) => rawByName.set(v.name.toLowerCase(), v.id));
+
+  const hasExplicitMainCats = mainCatByKey.size > 0;
   const artworks: MuseumArtwork[] = [];
   postsRaw.forEach((item, idx) => {
     if (!item || typeof item !== 'object') return;
@@ -210,22 +233,56 @@ export function parseMvccaMuseumData(raw: unknown): MuseumExhibitionData {
       img3d ||
       (typeof p.featuredImageUrl === 'string' && p.featuredImageUrl.trim() ? p.featuredImageUrl.trim() : null);
 
+    const resolvedNames: string[] = [];
+    const resolvedIds: number[] = [];
+
+    const addMainEntry = (entry: MuseumCategory) => {
+      if (!resolvedNames.some((n) => n.toLowerCase() === entry.name.toLowerCase())) {
+        resolvedNames.push(entry.name);
+        resolvedIds.push(entry.id);
+      }
+    };
+
+    if (Array.isArray(p.categoryIds)) {
+      for (const rawId of p.categoryIds) {
+        const root = resolveRootCategoryById(Number(rawId));
+        if (root) addMainEntry(root);
+      }
+    }
+
     const catList = normalizeStringList(p.categories).filter(
       (c) => c.toLowerCase() !== 'senza categoria' && c.toLowerCase() !== 'uncategorized'
     );
-    const categoryNames = catList.length > 0 ? catList : ['Progetti'];
-    const categoryIds: number[] = [];
-
-    categoryNames.forEach((cn) => {
+    for (const cn of catList) {
       const key = cn.toLowerCase();
-      let entry = catMap.get(key);
-      if (!entry) {
-        entry = { id: catMap.size + 100, name: cn, slug: key, count: 0 };
-        catMap.set(key, entry);
+      const existingMain = mainCatByKey.get(key);
+      if (existingMain) {
+        addMainEntry(existingMain);
+        continue;
       }
-      entry.count += 1;
-      categoryIds.push(entry.id);
-    });
+      const rawId = rawByName.get(key);
+      if (rawId !== undefined) {
+        const root = resolveRootCategoryById(rawId);
+        if (root) addMainEntry(root);
+        continue;
+      }
+      if (!hasExplicitMainCats) {
+        const entry = { id: mainCatByKey.size + 100, name: cn, slug: key, count: 0 };
+        mainCatByKey.set(key, entry);
+        addMainEntry(entry);
+      }
+    }
+
+    const fallbackMain = Array.from(mainCatByKey.values())[0];
+    if (resolvedNames.length === 0) {
+      if (fallbackMain) {
+        addMainEntry(fallbackMain);
+      } else {
+        const entry = { id: 100, name: 'Progetti', slug: 'progetti', count: 0 };
+        mainCatByKey.set('progetti', entry);
+        addMainEntry(entry);
+      }
+    }
 
     const tags = normalizeStringList(p.tags);
     const authors = extractAuthors(p, embedded);
@@ -242,8 +299,8 @@ export function parseMvccaMuseumData(raw: unknown): MuseumExhibitionData {
       img3d,
       imgFull,
       ratio,
-      categoryIds,
-      categoryNames,
+      categoryIds: resolvedIds,
+      categoryNames: resolvedNames,
       tags,
       authors,
       acfEntries,
@@ -253,7 +310,7 @@ export function parseMvccaMuseumData(raw: unknown): MuseumExhibitionData {
     });
   });
 
-  const usedCategories = Array.from(catMap.values()).filter((c) =>
+  const usedCategories = Array.from(mainCatByKey.values()).filter((c) =>
     artworks.some((a) => a.categoryNames.some((n) => n.toLowerCase() === c.name.toLowerCase()))
   );
 
@@ -269,6 +326,8 @@ export function parseWpMuseumData(
   postsRaw: unknown[]
 ): MuseumExhibitionData {
   const catMap = new Map<number, MuseumCategory>();
+  const allCatsById = new Map<number, { id: number; name: string; slug: string; parent: number; count: number }>();
+
   if (Array.isArray(categoriesRaw)) {
     for (const c of categoriesRaw) {
       if (!c || typeof c !== 'object') continue;
@@ -277,12 +336,27 @@ export function parseWpMuseumData(
       const name = typeof rec.name === 'string' ? stripHtmlEntities(rec.name) : '';
       const slug = typeof rec.slug === 'string' ? rec.slug : '';
       const count = typeof rec.count === 'number' ? rec.count : 0;
+      const parent = Number(rec.parent) || 0;
       if (!id || !name || slug === 'uncategorized' || name.toLowerCase() === 'senza categoria') {
         continue;
       }
-      catMap.set(id, { id, name, slug, count });
+      allCatsById.set(id, { id, name, slug, parent, count });
+      if (parent === 0) {
+        catMap.set(id, { id, name, slug, count });
+      }
     }
   }
+
+  const resolveRootCat = (cid: number): MuseumCategory | null => {
+    let cur = allCatsById.get(cid);
+    let guard = 0;
+    while (cur && cur.parent > 0 && guard < 8) {
+      cur = allCatsById.get(cur.parent);
+      guard++;
+    }
+    if (!cur || cur.parent > 0) return catMap.get(cid) ?? null;
+    return catMap.get(cur.id) ?? { id: cur.id, name: cur.name, slug: cur.slug, count: cur.count };
+  };
 
   const artworks: MuseumArtwork[] = [];
   if (Array.isArray(postsRaw)) {
@@ -316,11 +390,22 @@ export function parseWpMuseumData(
           null;
       }
 
-      const categoryIds: number[] = Array.isArray(p.categories)
+      const rawCatIds: number[] = Array.isArray(p.categories)
         ? p.categories.map((n) => Number(n)).filter((n) => !Number.isNaN(n))
         : [];
+      const categoryIds: number[] = [];
       const categoryNames: string[] = [];
       const tags: string[] = [];
+
+      const pushMainCat = (entry: MuseumCategory) => {
+        if (!categoryIds.includes(entry.id)) categoryIds.push(entry.id);
+        if (!categoryNames.includes(entry.name)) categoryNames.push(entry.name);
+      };
+
+      rawCatIds.forEach((cid) => {
+        const root = resolveRootCat(cid);
+        if (root) pushMainCat(root);
+      });
 
       const wpTerms = embedded['wp:term'];
       if (Array.isArray(wpTerms)) {
@@ -328,14 +413,23 @@ export function parseWpMuseumData(
           if (!Array.isArray(group)) continue;
           for (const term of group) {
             if (!term || typeof term !== 'object') continue;
-            const t = term as { id?: number; taxonomy?: string; name?: string; slug?: string };
+            const t = term as { id?: number; parent?: number; taxonomy?: string; name?: string; slug?: string };
             if (!t.name) continue;
             const cleanName = stripHtmlEntities(t.name);
             if (t.taxonomy === 'category') {
               if (t.slug !== 'uncategorized' && cleanName.toLowerCase() !== 'senza categoria') {
-                categoryNames.push(cleanName);
-                if (t.id && !catMap.has(t.id)) {
-                  catMap.set(t.id, { id: t.id, name: cleanName, slug: t.slug || cleanName.toLowerCase(), count: 1 });
+                if (t.id) {
+                  const root = resolveRootCat(t.id);
+                  if (root) {
+                    pushMainCat(root);
+                    continue;
+                  }
+                }
+                if ((Number(t.parent) || 0) === 0 && categoriesRaw.length === 0) {
+                  const id = t.id || catMap.size + 1;
+                  const entry = { id, name: cleanName, slug: t.slug || cleanName.toLowerCase(), count: 1 };
+                  catMap.set(id, entry);
+                  pushMainCat(entry);
                 }
               }
             } else if (t.taxonomy === 'post_tag') {
@@ -346,13 +440,12 @@ export function parseWpMuseumData(
       }
 
       if (categoryNames.length === 0) {
-        categoryIds.forEach((cid) => {
-          const found = catMap.get(cid);
-          if (found) categoryNames.push(found.name);
-        });
-      }
-      if (categoryNames.length === 0) {
-        categoryNames.push('Progetti');
+        const firstMain = Array.from(catMap.values())[0];
+        if (firstMain) {
+          pushMainCat(firstMain);
+        } else {
+          categoryNames.push('Progetti');
+        }
       }
 
       artworks.push({

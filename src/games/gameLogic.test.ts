@@ -32,7 +32,11 @@ import {
   resolveWheelSegment,
   shouldResetBowlingPinsForNextRoll,
 } from './gameLogic';
-import { buildOmnichordBank } from './omnichordChords';
+import {
+  OMNICHORD_EFFECT_PRESETS,
+  buildOmnichordBank,
+  buildWaveShaperCurve,
+} from './omnichordChords';
 import { DEFAULT_CONFIG } from '../services/configService';
 
 test('Ghigliottina validates solution, randomizes pairs, and halves prize', () => {
@@ -109,7 +113,7 @@ test('Slot Machine enforces 5-coin cost and tiered payouts up to +150 jackpot', 
   assert.equal(evaluateSlotOutcome(['RISO', 'CMYK', 'MUU']).coinsWon, 0);
 });
 
-test('buildOmnichordBank builds 36 chords (12 roots x Major/Minor/7th) with 14 ascending harp notes', () => {
+test('buildOmnichordBank builds 36 chords (12 roots x Major/Minor/7th) with accurate intervals and 14 ascending harp notes', () => {
   const bank = buildOmnichordBank(14);
   assert.equal(bank.length, 36);
   const cMaj = bank.find((c) => c.name === 'C');
@@ -120,9 +124,33 @@ test('buildOmnichordBank builds 36 chords (12 roots x Major/Minor/7th) with 14 a
   assert.equal(aMin.chordFreqs.length, 3);
   assert.equal(g7.chordFreqs.length, 4);
   assert.equal(cMaj.harpFreqs.length, 14);
-  for (let i = 1; i < cMaj.harpFreqs.length; i++) {
-    assert.ok(cMaj.harpFreqs[i] > cMaj.harpFreqs[i - 1]);
+
+  // Verify exact semitone ratios on every single one of the 36 chords
+  for (const ch of bank) {
+    const [r, t, f, s] = ch.chordFreqs;
+    const expectedThirdRatio = Math.pow(2, (ch.quality === 'minor' ? 3 : 4) / 12);
+    const expectedFifthRatio = Math.pow(2, 7 / 12);
+    assert.ok(Math.abs(t / r - expectedThirdRatio) < 0.002, `${ch.name} 3rd ratio`);
+    assert.ok(Math.abs(f / r - expectedFifthRatio) < 0.002, `${ch.name} 5th ratio`);
+    if (ch.quality === '7th') {
+      assert.ok(Math.abs(s / r - Math.pow(2, 10 / 12)) < 0.002, `${ch.name} 7th ratio`);
+    }
+    for (let i = 1; i < ch.harpFreqs.length; i++) {
+      assert.ok(ch.harpFreqs[i] > ch.harpFreqs[i - 1], `${ch.name} harp not ascending`);
+    }
   }
+
+  // Verify all 5 Distortion/FX presets & WaveShaper curves
+  assert.equal(OMNICHORD_EFFECT_PRESETS.length, 5);
+  const clean = buildWaveShaperCurve('clean', 0.8, 257);
+  const od = buildWaveShaperCurve('overdrive', 0.8, 257);
+  const fuzz = buildWaveShaperCurve('fuzz', 0.8, 257);
+  const crush = buildWaveShaperCurve('bitcrush', 0.9, 257);
+  assert.ok(Math.abs(clean[128]) < 1e-5);
+  assert.ok(od[192] > 0.5 && od[192] < 1.0); // soft-clipped lift at +0.5 input
+  assert.ok(Math.abs(fuzz[192] - fuzz[256]) < 0.12); // heavy saturation plateau
+  const uniqueLevels = new Set(Array.from(crush).map((v) => Math.round(v * 1000)));
+  assert.ok(uniqueLevels.size <= 16, `Expected stepped bitcrush curve, got ${uniqueLevels.size}`);
 });
 
 test('Bowling Tipografico 3-frame scoring handles strikes, spares, final bonus roll, and payouts', () => {

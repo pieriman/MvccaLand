@@ -8,6 +8,13 @@ import { MuseumArtwork, MuseumExhibitionData } from '../services/museumService';
 import { ChiusiWeather, classifySeaState } from '../services/weatherService';
 import { RALLY_HEX, RISO_HEX } from './materials';
 import {
+  AnimatedVisitor,
+  GalleryCollider,
+  buildTrackLightingRails,
+  buildTriennaleAtriumFurniture,
+  buildTwentiethCenturyVisitors,
+} from './museumTriennaleProps';
+import {
   ISLAND_SIZE,
   LUNA_PARK_POS,
   PIANO_ZONE_POS,
@@ -30,16 +37,13 @@ interface FramedArtworkEntry {
   normal: THREE.Vector3;
 }
 
-interface PartitionBoxCollider {
-  minX: number;
-  maxX: number;
-  minZ: number;
-  maxZ: number;
-}
+type PartitionBoxCollider = GalleryCollider;
 
 export interface MuseumCallbacks {
   onSelectArtwork: (artwork: MuseumArtwork) => void;
   onNearArtwork: (artwork: MuseumArtwork | null) => void;
+  onNearElevator?: (near: boolean) => void;
+  onElevatorFloorChange?: (floorLabel: string | null) => void;
   onExitMuseum: () => void;
 }
 
@@ -114,30 +118,30 @@ function createCategoryHeaderTexture(
   return tex;
 }
 
-function createExitDoorSignTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 640;
-  canvas.height = 140;
+function drawElevatorSignCanvas(
+  canvas: HTMLCanvasElement,
+  floorTitle: string,
+  subtitle: string,
+  activeGlow: boolean
+): void {
   const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#0F1629';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  ctx.fillStyle = '#1E242E';
-  ctx.fillRect(0, 0, 640, 140);
+  ctx.fillStyle = activeGlow ? '#FF48B0' : '#002FA7';
+  ctx.fillRect(0, 0, canvas.width, 14);
   ctx.fillStyle = '#FF48B0';
-  ctx.fillRect(0, 0, 640, 10);
+  ctx.fillRect(0, canvas.height - 8, canvas.width, 8);
 
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = '800 34px "PP Mori", Manrope, sans-serif';
+  ctx.font = '800 38px "PP Mori", Manrope, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('← TORNA IN STRADA · ESCI SU CHIUSI', 320, 56);
+  ctx.fillText(floorTitle, canvas.width / 2, 58);
 
   ctx.fillStyle = '#FFB511';
   ctx.font = '700 20px "PP Mori", Manrope, sans-serif';
-  ctx.fillText('ATTRAVERSA LA PORTA PER TORNARE ALL’AUTO', 320, 102);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+  ctx.fillText(subtitle, canvas.width / 2, 108);
 }
 
 function createArtworkPosterTexture(artwork: MuseumArtwork): THREE.CanvasTexture {
@@ -219,7 +223,20 @@ export class MuseumInteriorEngine {
 
   private framedEntries: FramedArtworkEntry[] = [];
   private colliders: PartitionBoxCollider[] = [];
+  private visitors: AnimatedVisitor[] = [];
   private categoryAnchors = new Map<string, { x: number; z: number; yaw: number }>();
+
+  // Panoramic Glass Elevator state (Piano 4 -> Piano 0)
+  private elevatorDoorL: THREE.Mesh | null = null;
+  private elevatorDoorR: THREE.Mesh | null = null;
+  private elevatorSignCanvas: HTMLCanvasElement | null = null;
+  private elevatorSignTex: THREE.CanvasTexture | null = null;
+  private elevatorCabinGroup: THREE.Group | null = null;
+  private elevatorDoorOpen = 1;
+  private nearElevator = false;
+  private elevatorActive = false;
+  private elevatorStartMs = 0;
+  private elevatorFloorIdx = -1;
 
   // Walkable Multi-Room Explorer State (Room 0 Atrium z in [9..21], Rooms 1..N going North -Z)
   private pos = new THREE.Vector3(0, 1.72, 16.5);
@@ -228,6 +245,7 @@ export class MuseumInteriorEngine {
 
   private readonly ROOM_HALF_X = 8.4;
   private readonly ATRIUM_MAX_Z = 21.0;
+  private readonly ELEVATOR_BACK_Z = 22.55;
   private northBoundZ = -20.0;
   private exitTriggered = false;
 
@@ -358,14 +376,16 @@ export class MuseumInteriorEngine {
     const floorMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: terrazzoTex,
-      roughness: 0.72,
+      emissive: 0xf7f7f3,
+      emissiveIntensity: 0.18,
+      roughness: 0.68,
       metalness: 0.03,
     });
     const wallMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      emissive: 0xffffff,
-      emissiveIntensity: 0.16,
-      roughness: 0.85,
+      emissive: 0xfbfbfa,
+      emissiveIntensity: 0.3,
+      roughness: 0.82,
     });
     const wallTopCapMat = new THREE.MeshStandardMaterial({ color: 0xededeb, roughness: 0.65 });
     const ceilingMat = new THREE.MeshStandardMaterial({ color: 0xfafaf8, roughness: 0.8 });
@@ -447,7 +467,7 @@ export class MuseumInteriorEngine {
       this.scene.add(mullion);
     }
 
-    // 5. South Atrium Exit Wall (at z = 21.0) with Walkable Exit Doorway!
+    // 5. South Atrium Wall (at z = 21.0) & Panoramic Glass Elevator Shaft (Piano 4 -> Piano 0)
     const doorHalfW = 1.9;
     const southSideW = this.ROOM_HALF_X - doorHalfW;
     for (const side of [-1, 1] as const) {
@@ -458,55 +478,126 @@ export class MuseumInteriorEngine {
         minX: side === -1 ? -this.ROOM_HALF_X - 1 : doorHalfW - 0.2,
         maxX: side === -1 ? -doorHalfW + 0.2 : this.ROOM_HALF_X + 1,
         minZ: this.ATRIUM_MAX_Z - 0.5,
-        maxZ: this.ATRIUM_MAX_Z + 1.0,
+        maxZ: this.ATRIUM_MAX_Z + 2.4,
       });
     }
     const southLintel = new THREE.Mesh(new THREE.BoxGeometry(doorHalfW * 2, wallH - 3.6, 0.36), wallMat);
     southLintel.position.set(0, 3.6 + (wallH - 3.6) / 2, this.ATRIUM_MAX_Z + 0.15);
     this.scene.add(southLintel);
 
-    // Sleek Pink/Anthracite Exit Portal Frame + Sign
-    const doorPortalMat = new THREE.MeshStandardMaterial({ color: 0xff48b0, roughness: 0.35 });
-    const jambL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 3.6, 0.44), doorPortalMat);
-    jambL.position.set(-doorHalfW, 1.8, this.ATRIUM_MAX_Z);
-    const jambR = new THREE.Mesh(new THREE.BoxGeometry(0.18, 3.6, 0.44), doorPortalMat);
-    jambR.position.set(doorHalfW, 1.8, this.ATRIUM_MAX_Z);
-    const topBar = new THREE.Mesh(new THREE.BoxGeometry(doorHalfW * 2 + 0.36, 0.18, 0.44), doorPortalMat);
-    topBar.position.set(0, 3.6, this.ATRIUM_MAX_Z);
+    // Klein Blue & MVCCA Pink Elevator Portal Frame + Panoramic Glass Shaft
+    const portalKleinMat = new THREE.MeshStandardMaterial({ color: 0x002fa7, roughness: 0.38 });
+    const portalPinkMat = new THREE.MeshStandardMaterial({ color: 0xff48b0, roughness: 0.32 });
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x1d2332, roughness: 0.35, metalness: 0.65 });
+
+    const jambL = new THREE.Mesh(new THREE.BoxGeometry(0.22, 3.65, 0.48), portalKleinMat);
+    jambL.position.set(-doorHalfW, 1.825, this.ATRIUM_MAX_Z);
+    const jambR = new THREE.Mesh(new THREE.BoxGeometry(0.22, 3.65, 0.48), portalKleinMat);
+    jambR.position.set(doorHalfW, 1.825, this.ATRIUM_MAX_Z);
+    const topBar = new THREE.Mesh(new THREE.BoxGeometry(doorHalfW * 2 + 0.44, 0.22, 0.48), portalPinkMat);
+    topBar.position.set(0, 3.65, this.ATRIUM_MAX_Z);
     this.scene.add(jambL, jambR, topBar);
 
+    this.elevatorSignCanvas = document.createElement('canvas');
+    this.elevatorSignCanvas.width = 640;
+    this.elevatorSignCanvas.height = 148;
+    drawElevatorSignCanvas(
+      this.elevatorSignCanvas,
+      'PIANO 4 · GALLERIA MVCCA',
+      'ASCENSORE PANORAMICO · ENTRA O PREMI [E] → PIANO 0',
+      false
+    );
+    this.elevatorSignTex = new THREE.CanvasTexture(this.elevatorSignCanvas);
+    this.elevatorSignTex.colorSpace = THREE.SRGBColorSpace;
     const exitSign = new THREE.Mesh(
-      new THREE.PlaneGeometry(3.6, 0.78),
-      new THREE.MeshBasicMaterial({ map: createExitDoorSignTexture() })
+      new THREE.PlaneGeometry(3.75, 0.86),
+      new THREE.MeshBasicMaterial({ map: this.elevatorSignTex })
     );
     exitSign.rotation.y = Math.PI;
-    exitSign.position.set(0, 4.18, this.ATRIUM_MAX_Z - 0.08);
+    exitSign.position.set(0, 4.28, this.ATRIUM_MAX_Z - 0.08);
     this.scene.add(exitSign);
 
-    const exitFloorMat = new THREE.MeshBasicMaterial({ color: 0xff48b0, transparent: true, opacity: 0.28 });
-    const exitThreshold = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 1.2), exitFloorMat);
+    // Panoramic Glass Elevator Cabin & Moving Platform (z in [21.0..23.0])
+    this.elevatorCabinGroup = new THREE.Group();
+    const cabDepth = 1.95;
+    const cabCenterZ = this.ATRIUM_MAX_Z + cabDepth / 2 + 0.05;
+    const cabFloor = new THREE.Mesh(
+      new THREE.BoxGeometry(doorHalfW * 2 - 0.16, 0.12, cabDepth),
+      new THREE.MeshStandardMaterial({ color: 0xf4f4f0, roughness: 0.45 })
+    );
+    cabFloor.position.set(0, -0.04, cabCenterZ);
+    const cabRoof = new THREE.Mesh(
+      new THREE.BoxGeometry(doorHalfW * 2, 0.14, cabDepth + 0.1),
+      steelMat
+    );
+    cabRoof.position.set(0, 3.55, cabCenterZ);
+    const cabBackGlass = new THREE.Mesh(
+      new THREE.PlaneGeometry(doorHalfW * 2 - 0.1, 3.5),
+      glassMat
+    );
+    cabBackGlass.rotation.y = Math.PI;
+    cabBackGlass.position.set(0, 1.75, cabCenterZ + cabDepth / 2);
+    const cabLeftGlass = new THREE.Mesh(new THREE.PlaneGeometry(cabDepth, 3.5), glassMat);
+    cabLeftGlass.rotation.y = Math.PI / 2;
+    cabLeftGlass.position.set(-doorHalfW + 0.06, 1.75, cabCenterZ);
+    const cabRightGlass = new THREE.Mesh(new THREE.PlaneGeometry(cabDepth, 3.5), glassMat);
+    cabRightGlass.rotation.y = -Math.PI / 2;
+    cabRightGlass.position.set(doorHalfW - 0.06, 1.75, cabCenterZ);
+
+    // Corner panoramic steel mullions + glowing pink call panel
+    for (const cx of [-doorHalfW + 0.08, doorHalfW - 0.08]) {
+      const backPost = new THREE.Mesh(new THREE.BoxGeometry(0.11, 3.55, 0.11), portalKleinMat);
+      backPost.position.set(cx, 1.77, cabCenterZ + cabDepth / 2);
+      this.elevatorCabinGroup.add(backPost);
+    }
+    const handrail = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.03, 0.03, doorHalfW * 2 - 0.4, 10),
+      new THREE.MeshStandardMaterial({ color: 0xdce0e5, roughness: 0.18, metalness: 0.85 })
+    );
+    handrail.rotation.z = Math.PI / 2;
+    handrail.position.set(0, 0.96, cabCenterZ + cabDepth / 2 - 0.14);
+    const callColumn = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.9, 0.24), steelMat);
+    callColumn.position.set(-doorHalfW + 0.22, 1.25, cabCenterZ - 0.2);
+    const callBtn = new THREE.Mesh(
+      new THREE.BoxGeometry(0.04, 0.12, 0.12),
+      new THREE.MeshBasicMaterial({ color: 0xff48b0 })
+    );
+    callBtn.position.set(-doorHalfW + 0.29, 1.32, cabCenterZ - 0.2);
+    this.elevatorCabinGroup.add(cabFloor, cabRoof, cabBackGlass, cabLeftGlass, cabRightGlass, handrail, callColumn, callBtn);
+    this.scene.add(this.elevatorCabinGroup);
+
+    // Animated Sliding Glass Doors with visible chrome/Klein vertical stiles
+    const slidingGlassMat = new THREE.MeshStandardMaterial({
+      color: 0xd8f1ff,
+      transparent: true,
+      opacity: 0.36,
+      roughness: 0.08,
+      metalness: 0.2,
+      side: THREE.DoubleSide,
+    });
+    const doorStileMat = new THREE.MeshStandardMaterial({ color: 0x002fa7, roughness: 0.35 });
+    this.elevatorDoorL = new THREE.Mesh(new THREE.BoxGeometry(1.88, 3.45, 0.05), slidingGlassMat);
+    const stileL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 3.45, 0.08), doorStileMat);
+    stileL.position.x = 0.9;
+    this.elevatorDoorL.add(stileL);
+    this.elevatorDoorL.position.set(-1.82, 1.74, this.ATRIUM_MAX_Z - 0.02);
+
+    this.elevatorDoorR = new THREE.Mesh(new THREE.BoxGeometry(1.88, 3.45, 0.05), slidingGlassMat);
+    const stileR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 3.45, 0.08), doorStileMat);
+    stileR.position.x = -0.9;
+    this.elevatorDoorR.add(stileR);
+    this.elevatorDoorR.position.set(1.82, 1.74, this.ATRIUM_MAX_Z - 0.02);
+    this.scene.add(this.elevatorDoorL, this.elevatorDoorR);
+
+    const exitFloorMat = new THREE.MeshBasicMaterial({ color: 0x002fa7, transparent: true, opacity: 0.24 });
+    const exitThreshold = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 1.4), exitFloorMat);
     exitThreshold.rotation.x = -Math.PI / 2;
-    exitThreshold.position.set(0, 0.02, this.ATRIUM_MAX_Z - 0.55);
+    exitThreshold.position.set(0, 0.02, this.ATRIUM_MAX_Z - 0.65);
     this.scene.add(exitThreshold);
 
-    // White & Chrome Design Benches in Room 0 Atrium
-    const chromeMat = new THREE.MeshStandardMaterial({ color: 0xd8dce0, roughness: 0.16, metalness: 0.85 });
-    const seatMat = new THREE.MeshStandardMaterial({ color: 0xf2f2ee, roughness: 0.65 });
-    for (const bx of [-3.8, 3.8]) {
-      const bz = 13.5;
-      const bg = new THREE.Group();
-      bg.position.set(bx, 0, bz);
-      const seat = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.14, 0.72), seatMat);
-      seat.position.y = 0.45;
-      bg.add(seat);
-      for (const lx of [-0.85, 0.85]) {
-        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.42, 10), chromeMat);
-        leg.position.set(lx, 0.21, 0);
-        bg.add(leg);
-      }
-      this.scene.add(bg);
-      this.colliders.push({ minX: bx - 1.3, maxX: bx + 1.3, minZ: bz - 0.55, maxZ: bz + 0.55 });
-    }
+    // Triennale di Milano Design Architecture & Track Spotlights in Atrium + Galleries
+    buildTrackLightingRails(this.scene, lastRoomMinZ, this.ATRIUM_MAX_Z, wallH);
+    buildTriennaleAtriumFurniture(this.scene, this.colliders, this.isSoftwareGl);
 
     // 6. Build One Dedicated Gallery Room per WordPress Category + Portal Dividers
     const hungIds = new Set<number>();
@@ -707,6 +798,9 @@ export class MuseumInteriorEngine {
     redSculpture.position.set(4.8, 1.04, overlookZ);
     this.scene.add(redSculpture);
     this.colliders.push({ minX: 3.3, maxX: 6.3, minZ: overlookZ - 1.0, maxZ: overlookZ + 1.0 });
+
+    // 8. 8 Iconic 20th-Century Pop & Art Visitors strolling/observing around the rooms
+    this.visitors = buildTwentiethCenturyVisitors(this.scene, this.colliders, this.northBoundZ);
   }
 
   /**
@@ -716,7 +810,8 @@ export class MuseumInteriorEngine {
    */
   private buildRealChiusiIslandVista(): void {
     const vistaGroup = new THREE.Group();
-    const yOffset = -22.2;
+    // IIS Valdichiana roof peaks at SCHOOL_HEIGHT + 10.95 (= 22.45m); -25.2 keeps roof cleanly 2.75m below glass museum floor
+    const yOffset = -25.2;
     vistaGroup.position.set(-SCHOOL_POS.x, yOffset, -SCHOOL_POS.z);
 
     // 1. Real Chiusi Island Heightfield Mesh
@@ -1112,10 +1207,14 @@ export class MuseumInteriorEngine {
   }
 
   private onKeyDown = (e: KeyboardEvent) => {
-    if (this.modalOpen) return;
+    if (this.modalOpen || this.elevatorActive) return;
     const k = e.key.toLowerCase();
     this.keys.add(k);
     if (k === 'e') {
+      if (this.nearElevator) {
+        this.triggerElevatorExit();
+        return;
+      }
       const near = this.findNearestArtwork();
       if (near) this.callbacks.onSelectArtwork(near);
     }
@@ -1201,6 +1300,28 @@ export class MuseumInteriorEngine {
     return best;
   }
 
+  public triggerElevatorExit(): void {
+    if (this.elevatorActive || this.exitTriggered) return;
+    this.elevatorActive = true;
+    this.elevatorStartMs = performance.now();
+    this.elevatorFloorIdx = 0;
+    this.keys.clear();
+    if (this.nearElevator) {
+      this.nearElevator = false;
+      this.callbacks.onNearElevator?.(false);
+    }
+    this.callbacks.onElevatorFloorChange?.('Piano 4 · Galleria MVCCA');
+    if (this.elevatorSignCanvas && this.elevatorSignTex) {
+      drawElevatorSignCanvas(
+        this.elevatorSignCanvas,
+        'PIANO 4 · GALLERIA MVCCA',
+        'PORTE IN CHIUSURA · DISCESA VERSO LA STRADA',
+        true
+      );
+      this.elevatorSignTex.needsUpdate = true;
+    }
+  }
+
   private stepMovement(dt: number): void {
     const sea = classifySeaState(this.weather?.windSpeedKmh ?? 10);
     this.oceanUniforms.uWavePhase.value += dt * sea.waveSpeed;
@@ -1208,7 +1329,77 @@ export class MuseumInteriorEngine {
       this.vistaFerrisWheel.rotation.x = this.elapsed * 0.25;
     }
 
-    if (this.modalOpen || this.exitTriggered) return;
+    // Subtle idle life & gallery promenade animation for 20th-century visitors
+    for (const v of this.visitors) {
+      const t = this.elapsed + v.phase;
+      v.head.rotation.y = Math.sin(t * 0.9) * 0.24;
+      v.body.position.y = Math.sin(t * 1.8) * 0.012;
+      if (v.armR) {
+        v.armR.rotation.x = Math.sin(t * 1.3) * 0.14;
+      }
+      if (v.walkAmp > 0) {
+        v.group.position.z = v.baseZ + Math.sin(t * 0.55) * v.walkAmp;
+      }
+    }
+
+    if (this.exitTriggered) return;
+
+    if (this.elevatorActive) {
+      const frac = Math.min(1, (performance.now() - this.elevatorStartMs) / 950);
+      // Close sliding doors smoothly
+      this.elevatorDoorOpen = Math.max(0, 1 - frac * 3.2);
+      if (this.elevatorDoorL && this.elevatorDoorR) {
+        const shift = 0.92 + this.elevatorDoorOpen * 0.95;
+        this.elevatorDoorL.position.x = -shift;
+        this.elevatorDoorR.position.x = shift;
+      }
+
+      // Guide player inside panoramic cabin looking out South over Chiusi vista
+      this.pos.x += (0 - this.pos.x) * Math.min(1, dt * 8 + 0.22);
+      this.pos.z += (21.65 - this.pos.z) * Math.min(1, dt * 8 + 0.22);
+      const yawDiff = Math.atan2(Math.sin(Math.PI - this.yaw), Math.cos(Math.PI - this.yaw));
+      this.yaw += yawDiff * Math.min(1, dt * 7 + 0.22);
+      this.pitch += (-0.14 - this.pitch) * Math.min(1, dt * 7 + 0.22);
+
+      const cabinY = -frac * 4.2;
+      this.pos.y = 1.72 + cabinY;
+      if (this.elevatorCabinGroup) {
+        this.elevatorCabinGroup.position.y = cabinY;
+      }
+
+      const floorNames = [
+        'Piano 4 · Galleria MVCCA',
+        'Piano 3 · Lab Grafica',
+        'Piano 2 · Aula Magna',
+        'Piano 1 · Chiostro Chiusi',
+        'Piano 0 · Uscita Strada',
+      ];
+      const nextFloorIdx = Math.min(floorNames.length - 1, Math.floor(frac * floorNames.length));
+      if (nextFloorIdx !== this.elevatorFloorIdx) {
+        this.elevatorFloorIdx = nextFloorIdx;
+        const label = floorNames[nextFloorIdx];
+        this.callbacks.onElevatorFloorChange?.(label);
+        if (this.elevatorSignCanvas && this.elevatorSignTex) {
+          drawElevatorSignCanvas(
+            this.elevatorSignCanvas,
+            label.toUpperCase(),
+            'DISCESA ASCENSORE PANORAMICO IN CORSO...',
+            true
+          );
+          this.elevatorSignTex.needsUpdate = true;
+        }
+      }
+
+      this.syncCamera();
+      if (frac >= 1) {
+        this.exitTriggered = true;
+        this.callbacks.onElevatorFloorChange?.(null);
+        this.callbacks.onExitMuseum();
+      }
+      return;
+    }
+
+    if (this.modalOpen) return;
 
     let fwd = 0;
     let strafe = 0;
@@ -1238,7 +1429,7 @@ export class MuseumInteriorEngine {
       const moveZ = (-cosY * fwd - sinY * strafe) * speed;
 
       const nx = THREE.MathUtils.clamp(this.pos.x + moveX, -this.ROOM_HALF_X + 0.55, this.ROOM_HALF_X - 0.55);
-      const nz = THREE.MathUtils.clamp(this.pos.z + moveZ, this.northBoundZ + 0.65, this.ATRIUM_MAX_Z + 0.4);
+      const nz = THREE.MathUtils.clamp(this.pos.z + moveZ, this.northBoundZ + 0.65, this.ELEVATOR_BACK_Z);
 
       let blockedX = false;
       let blockedZ = false;
@@ -1249,12 +1440,26 @@ export class MuseumInteriorEngine {
       if (!blockedX) this.pos.x = nx;
       if (!blockedZ) this.pos.z = nz;
 
-      // Walkable Atrium Exit Doorway -> returns player cleanly to Chiusi road outside IIS Valdichiana!
-      if (this.pos.z > this.ATRIUM_MAX_Z - 0.85 && Math.abs(this.pos.x) < 2.0) {
-        this.exitTriggered = true;
-        this.callbacks.onExitMuseum();
+      // Stepping into the Panoramic Glass Elevator Cabin starts smooth Piano 4 -> Piano 0 descent
+      if (this.pos.z > this.ATRIUM_MAX_Z + 0.15 && Math.abs(this.pos.x) < 1.75) {
+        this.triggerElevatorExit();
         return;
       }
+    }
+
+    // Smooth sliding doors open when approaching elevator portal
+    const targetOpen = this.pos.z > 15.0 ? 1 : 0.12;
+    this.elevatorDoorOpen += (targetOpen - this.elevatorDoorOpen) * Math.min(1, dt * 6);
+    if (this.elevatorDoorL && this.elevatorDoorR) {
+      const shift = 0.92 + this.elevatorDoorOpen * 0.95;
+      this.elevatorDoorL.position.x = -shift;
+      this.elevatorDoorR.position.x = shift;
+    }
+
+    const isNearElev = this.pos.z > 17.6 && Math.abs(this.pos.x) < 3.4;
+    if (isNearElev !== this.nearElevator) {
+      this.nearElevator = isNearElev;
+      this.callbacks.onNearElevator?.(isNearElev);
     }
 
     this.syncCamera();

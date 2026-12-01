@@ -1,3 +1,8 @@
+import {
+  OmnichordDistortionMode,
+  buildWaveShaperCurve,
+} from '../games/omnichordChords';
+
 class MvccaAudioSynth {
   private ctx: AudioContext | null = null;
   private enabled = false;
@@ -8,9 +13,18 @@ class MvccaAudioSynth {
   private rotorNoise: AudioBufferSourceNode | null = null;
   private rotorGain: GainNode | null = null;
 
-  // Sustained Omnichord chord pad nodes
+  // Sustained Omnichord chord pad nodes & real WaveShaper FX bus
   private sustainOscs: OscillatorNode[] = [];
   private sustainGain: GainNode | null = null;
+  private omniInputGain: GainNode | null = null;
+  private omniPreGain: GainNode | null = null;
+  private omniShaper: WaveShaperNode | null = null;
+  private omniToneFilter: BiquadFilterNode | null = null;
+  private omniChorusWetGain: GainNode | null = null;
+  private omniOutGain: GainNode | null = null;
+  private omniFxMode: OmnichordDistortionMode = 'clean';
+  private omniFxDrive = 0.45;
+  private omniFxTone = 0.72;
 
   // Cooldowns to prevent physics jitter spamming SFX
   private lastBoingAt = 0;
@@ -494,14 +508,128 @@ class MvccaAudioSynth {
     }
   }
 
+  private ensureOmnichordBus(): AudioNode {
+    this.ensureContext();
+    if (!this.ctx) return null as unknown as AudioNode;
+    if (this.omniInputGain) return this.omniInputGain;
+
+    const input = this.ctx.createGain();
+    input.gain.value = 1.0;
+
+    const pre = this.ctx.createGain();
+    const shaper = this.ctx.createWaveShaper();
+    shaper.oversample = '2x';
+
+    const toneFilter = this.ctx.createBiquadFilter();
+    toneFilter.type = 'lowpass';
+    toneFilter.Q.value = 0.85;
+
+    const out = this.ctx.createGain();
+    out.gain.value = 0.92;
+
+    // Parallel Space Chorus Delay + Triangle LFO
+    const chorusDelay = this.ctx.createDelay(0.1);
+    chorusDelay.delayTime.value = 0.019;
+    const chorusLfo = this.ctx.createOscillator();
+    chorusLfo.type = 'sine';
+    chorusLfo.frequency.value = 0.52;
+    const chorusDepth = this.ctx.createGain();
+    chorusDepth.gain.value = 0.0055;
+    const chorusWet = this.ctx.createGain();
+    chorusWet.gain.value = 0;
+
+    chorusLfo.connect(chorusDepth);
+    chorusDepth.connect(chorusDelay.delayTime);
+    chorusLfo.start();
+
+    input.connect(pre);
+    pre.connect(shaper);
+    shaper.connect(toneFilter);
+    toneFilter.connect(out);
+
+    toneFilter.connect(chorusDelay);
+    chorusDelay.connect(chorusWet);
+    chorusWet.connect(out);
+
+    out.connect(this.ctx.destination);
+
+    this.omniInputGain = input;
+    this.omniPreGain = pre;
+    this.omniShaper = shaper;
+    this.omniToneFilter = toneFilter;
+    this.omniChorusWetGain = chorusWet;
+    this.omniOutGain = out;
+
+    this.applyOmnichordFxParams();
+    return input;
+  }
+
+  private applyOmnichordFxParams(): void {
+    if (!this.ctx || !this.omniShaper || !this.omniPreGain || !this.omniToneFilter || !this.omniChorusWetGain || !this.omniOutGain) {
+      return;
+    }
+    const t = this.ctx.currentTime;
+    const drive = Math.max(0, Math.min(1, this.omniFxDrive));
+    const tone = Math.max(0, Math.min(1, this.omniFxTone));
+
+    this.omniShaper.curve = buildWaveShaperCurve(this.omniFxMode, drive);
+
+    // Balance output level so heavy distortions don't clip loudly compared to Clean
+    const preVal =
+      this.omniFxMode === 'clean'
+        ? 1.0
+        : this.omniFxMode === 'chorus'
+          ? 1.05
+          : this.omniFxMode === 'overdrive'
+            ? 1.15 + drive * 0.85
+            : this.omniFxMode === 'fuzz'
+              ? 1.3 + drive * 1.1
+              : 1.1 + drive * 0.4;
+    const outVal =
+      this.omniFxMode === 'fuzz'
+        ? 0.62
+        : this.omniFxMode === 'overdrive'
+          ? 0.78
+          : this.omniFxMode === 'bitcrush'
+            ? 0.72
+            : 0.94;
+
+    this.omniPreGain.gain.setTargetAtTime(preVal, t, 0.02);
+    this.omniOutGain.gain.setTargetAtTime(outVal, t, 0.02);
+
+    const minCutoff = this.omniFxMode === 'fuzz' || this.omniFxMode === 'overdrive' ? 700 : 950;
+    const maxCutoff = this.omniFxMode === 'bitcrush' ? 6800 : 7600;
+    const cutoff = minCutoff * Math.pow(maxCutoff / minCutoff, tone);
+    this.omniToneFilter.frequency.setTargetAtTime(cutoff, t, 0.025);
+
+    const chorusMix = this.omniFxMode === 'chorus' ? 0.58 + drive * 0.35 : 0;
+    this.omniChorusWetGain.gain.setTargetAtTime(chorusMix, t, 0.03);
+  }
+
+  public setOmnichordFx(
+    mode: OmnichordDistortionMode,
+    drive01: number,
+    tone01: number
+  ): void {
+    this.omniFxMode = mode;
+    this.omniFxDrive = drive01;
+    this.omniFxTone = tone01;
+    if (this.ctx) {
+      this.ensureOmnichordBus();
+      this.applyOmnichordFxParams();
+    }
+  }
+
   /**
-   * Warm Suzuki Omnichord / Electric Piano note.
+   * Warm Suzuki Omnichord / Electric Piano note (routed through active FX bus).
    */
   public playPianoNote(freq: number, dur = 0.55, vol = 0.12): void {
+    this.enableIfDisabled();
     this.ensureContext();
     if (this.ctx?.state === 'suspended') void this.ctx.resume();
     if (!this.enabled || !this.ctx) return;
     const t = this.ctx.currentTime;
+    const dest = this.ensureOmnichordBus() || this.ctx.destination;
 
     const fundamental = this.ctx.createOscillator();
     const overtone = this.ctx.createOscillator();
@@ -524,7 +652,7 @@ class MvccaAudioSynth {
     fundamental.connect(filter);
     overtone.connect(filter);
     filter.connect(gain);
-    gain.connect(this.ctx.destination);
+    gain.connect(dest);
 
     fundamental.start(t);
     overtone.start(t);
@@ -533,38 +661,50 @@ class MvccaAudioSynth {
   }
 
   /**
-   * Sustained warm organ synth pad for Suzuki Omnichord HOLD / press-and-hold chords.
+   * Sustained warm Suzuki organ synth pad for HOLD / press-and-hold chords.
    */
   public startSustainedChord(freqs: number[]): void {
     this.enableIfDisabled();
     this.ensureContext();
     if (this.ctx?.state === 'suspended') void this.ctx.resume();
-    if (!this.ctx) return;
+    if (!this.ctx || freqs.length === 0) return;
 
     this.stopSustainedChord();
 
     const t = this.ctx.currentTime;
+    const dest = this.ensureOmnichordBus() || this.ctx.destination;
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(1180, t);
-    filter.Q.value = 0.7;
+    filter.frequency.setValueAtTime(1450, t);
+    filter.Q.value = 0.8;
 
     const masterGain = this.ctx.createGain();
     masterGain.gain.setValueAtTime(0.0001, t);
-    masterGain.gain.linearRampToValueAtTime(0.095, t + 0.06);
+    masterGain.gain.linearRampToValueAtTime(0.11, t + 0.045);
 
     filter.connect(masterGain);
-    masterGain.connect(this.ctx.destination);
+    masterGain.connect(dest);
 
     const oscs: OscillatorNode[] = [];
+    // Add warm sub-root octave bass anchor for full OM-84 chord presence
+    const subOsc = this.ctx.createOscillator();
+    subOsc.type = 'triangle';
+    subOsc.frequency.setValueAtTime(freqs[0] * 0.5, t);
+    const subGain = this.ctx.createGain();
+    subGain.gain.value = 0.34;
+    subOsc.connect(subGain);
+    subGain.connect(filter);
+    subOsc.start(t);
+    oscs.push(subOsc);
+
     freqs.forEach((f, idx) => {
       if (!this.ctx) return;
       const osc = this.ctx.createOscillator();
       osc.type = idx === 0 ? 'triangle' : 'sawtooth';
       osc.frequency.setValueAtTime(f, t);
-      osc.detune.setValueAtTime((idx % 2 === 0 ? -4 : 4), t);
+      osc.detune.setValueAtTime(idx % 2 === 0 ? -4.5 : 4.5, t);
       const voiceGain = this.ctx.createGain();
-      voiceGain.gain.value = idx === 0 ? 0.42 : 0.25;
+      voiceGain.gain.value = idx === 0 ? 0.38 : 0.24;
       osc.connect(voiceGain);
       voiceGain.connect(filter);
       osc.start(t);
@@ -591,7 +731,7 @@ class MvccaAudioSynth {
       try {
         gain.gain.cancelScheduledValues(t);
         gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), t);
-        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.07);
       } catch {
         // ignore audio node state errors
       }
@@ -609,7 +749,7 @@ class MvccaAudioSynth {
         } catch {
           // ignore
         }
-      }, 110);
+      }, 90);
     }
   }
 
@@ -621,7 +761,7 @@ class MvccaAudioSynth {
   }
 
   /**
-   * Crystalline electronic harp chime for Suzuki Omnichord Strumplate.
+   * Crystalline electronic harp chime for Suzuki Omnichord Strumplate (routed through FX bus).
    */
   public playHarpStrumNote(freq: number): void {
     this.enableIfDisabled();
@@ -630,6 +770,7 @@ class MvccaAudioSynth {
     if (!this.enabled || !this.ctx) return;
 
     const t = this.ctx.currentTime;
+    const dest = this.ensureOmnichordBus() || this.ctx.destination;
     const dur = 0.85;
     const osc1 = this.ctx.createOscillator();
     const osc2 = this.ctx.createOscillator();
@@ -645,13 +786,13 @@ class MvccaAudioSynth {
     g2.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
 
     gain.gain.setValueAtTime(0.001, t);
-    gain.gain.linearRampToValueAtTime(0.095, t + 0.008);
+    gain.gain.linearRampToValueAtTime(0.11, t + 0.008);
     gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
 
     osc1.connect(gain);
     osc2.connect(g2);
     g2.connect(gain);
-    gain.connect(this.ctx.destination);
+    gain.connect(dest);
 
     osc1.start(t);
     osc2.start(t);

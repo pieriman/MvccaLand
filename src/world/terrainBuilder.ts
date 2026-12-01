@@ -283,22 +283,24 @@ export function buildTerrainAndNature(
   });
 
   for (const road of ROAD_PATHS) {
-    const pts3 = road.points.map((p) => new THREE.Vector3(p.x, groundHeightAt(p.x, p.z) + 0.14, p.z));
+    const isClimb = road.id === 'fontanelle';
+    const lift = isClimb ? 0.22 : 0.14;
+    const pts3 = road.points.map((p) => new THREE.Vector3(p.x, groundHeightAt(p.x, p.z) + lift, p.z));
     const curve = new THREE.CatmullRomCurve3(pts3, road.closed, 'catmullrom', 0.5);
     const divisions = road.closed ? 260 : 120;
 
-    const ribbonGeo = buildRoadRibbonGeometry(curve, divisions, road.width, 0.14);
+    const ribbonGeo = buildRoadRibbonGeometry(curve, divisions, road.width, lift);
     const ribbonMesh = new THREE.Mesh(ribbonGeo, roadMat);
     ribbonMesh.receiveShadow = !isSoftwareGl;
     group.add(ribbonMesh);
 
-    const leftBorderGeo = buildRoadSideStripGeometry(curve, divisions, road.width * 0.5, 0.44, 0.105, 1);
+    const leftBorderGeo = buildRoadSideStripGeometry(curve, divisions, road.width * 0.5, 0.44, lift - 0.035, 1);
     group.add(new THREE.Mesh(leftBorderGeo, roadBorderLeftMat));
 
-    const rightBorderGeo = buildRoadSideStripGeometry(curve, divisions, road.width * 0.5, 0.44, 0.105, -1);
+    const rightBorderGeo = buildRoadSideStripGeometry(curve, divisions, road.width * 0.5, 0.44, lift - 0.035, -1);
     group.add(new THREE.Mesh(rightBorderGeo, roadBorderRightMat));
 
-    const centerGeo = buildRoadDashedLineGeometry(curve, divisions, 0.3, 0.175);
+    const centerGeo = buildRoadDashedLineGeometry(curve, divisions, 0.3, lift + 0.035);
     group.add(new THREE.Mesh(centerGeo, roadLineMat));
   }
 

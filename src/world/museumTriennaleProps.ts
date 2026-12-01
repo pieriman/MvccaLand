@@ -1,0 +1,674 @@
+import * as THREE from 'three';
+
+export interface GalleryCollider {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export interface AnimatedVisitor {
+  group: THREE.Group;
+  head: THREE.Object3D;
+  body: THREE.Object3D;
+  armR?: THREE.Object3D;
+  baseX: number;
+  baseZ: number;
+  baseYaw: number;
+  phase: number;
+  walkAmp: number;
+}
+
+function createFloorPlaqueTexture(name: string, subtitle: string, accentHex: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 384;
+  canvas.height = 112;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, 384, 112);
+  ctx.fillStyle = accentHex;
+  ctx.fillRect(0, 0, 14, 112);
+  ctx.strokeStyle = '#181818';
+  ctx.lineWidth = 5;
+  ctx.strokeRect(2.5, 2.5, 379, 107);
+
+  ctx.fillStyle = '#181818';
+  ctx.font = '800 28px "PP Mori", Manrope, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(name, 28, 40);
+
+  ctx.fillStyle = '#4B5563';
+  ctx.font = '700 18px "PP Mori", Manrope, sans-serif';
+  ctx.fillText(subtitle.toUpperCase(), 28, 80);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function addPlaque(
+  parent: THREE.Group,
+  name: string,
+  subtitle: string,
+  accentHex: string,
+  zOffset = 0.56
+): void {
+  const tex = createFloorPlaqueTexture(name, subtitle, accentHex);
+  const plaque = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.96, 0.28),
+    new THREE.MeshBasicMaterial({ map: tex })
+  );
+  plaque.rotation.x = -Math.PI / 2.6;
+  plaque.position.set(0, 0.14, zOffset);
+  parent.add(plaque);
+}
+
+/**
+ * Adds sleek black/chrome Triennale track lighting rails + spotlight cans across the ceiling.
+ */
+export function buildTrackLightingRails(
+  scene: THREE.Scene,
+  startZ: number,
+  endZ: number,
+  wallH: number
+): void {
+  const railLen = endZ - startZ;
+  const midZ = (startZ + endZ) / 2;
+  const railMat = new THREE.MeshStandardMaterial({ color: 0x1d2026, roughness: 0.35, metalness: 0.65 });
+  const bulbMat = new THREE.MeshBasicMaterial({ color: 0xfff6e5 });
+
+  for (const rx of [-5.2, 5.2]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.06, railLen - 2.0), railMat);
+    rail.position.set(rx, wallH - 0.18, midZ);
+    scene.add(rail);
+
+    for (let z = startZ + 2.4; z <= endZ - 2.0; z += 4.2) {
+      const can = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.09, 0.24, 10), railMat);
+      can.position.set(rx, wallH - 0.3, z);
+      can.rotation.z = rx < 0 ? 0.42 : -0.42;
+      scene.add(can);
+
+      const lens = new THREE.Mesh(new THREE.CircleGeometry(0.068, 10), bulbMat);
+      lens.position.set(rx + (rx < 0 ? -0.05 : 0.05), wallH - 0.4, z);
+      lens.rotation.x = Math.PI / 2;
+      scene.add(lens);
+    }
+  }
+}
+
+/**
+ * Builds the Room 0 Triennale di Milano Feature Architecture:
+ * - Yves Klein Blue (#002FA7) & MVCCA Pink (#FF48B0) architectural monolith
+ * - Castiglioni Arco Lamp over Crimson Bocca Pop Sofa (West Atrium Lounge)
+ * - Ettore Sottsass Memphis Carlton Geometric Room Divider & Panton S-Chair (East Atrium Design Zone)
+ */
+export function buildTriennaleAtriumFurniture(
+  scene: THREE.Scene,
+  colliders: GalleryCollider[],
+  isSoftwareGl: boolean
+): void {
+  const kleinMat = new THREE.MeshStandardMaterial({
+    color: 0x002fa7,
+    emissive: 0x001b66,
+    emissiveIntensity: 0.12,
+    roughness: 0.92,
+    metalness: 0.02,
+  });
+  const pinkMat = new THREE.MeshStandardMaterial({
+    color: 0xff48b0,
+    roughness: 0.42,
+    metalness: 0.06,
+  });
+  const yellowMat = new THREE.MeshStandardMaterial({ color: 0xffb511, roughness: 0.4 });
+  const tealMat = new THREE.MeshStandardMaterial({ color: 0x00a8b5, roughness: 0.42 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: 0x1d2028, roughness: 0.45 });
+  const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf7f7f5, roughness: 0.65 });
+  const chromeMat = new THREE.MeshStandardMaterial({ color: 0xdce0e5, roughness: 0.14, metalness: 0.9 });
+  const marbleMat = new THREE.MeshStandardMaterial({ color: 0xf0efeb, roughness: 0.25 });
+
+  // 1. Yves Klein Blue Architectural Monolith + MVCCA Pink Strip (West Atrium backdrop)
+  const kleinGroup = new THREE.Group();
+  kleinGroup.position.set(-5.6, 0, 11.4);
+  const kleinWall = new THREE.Mesh(new THREE.BoxGeometry(3.2, 4.1, 0.34), kleinMat);
+  kleinWall.position.y = 2.05;
+  kleinWall.castShadow = !isSoftwareGl;
+  kleinWall.receiveShadow = !isSoftwareGl;
+  kleinGroup.add(kleinWall);
+
+  const pinkEdge = new THREE.Mesh(new THREE.BoxGeometry(0.14, 4.12, 0.38), pinkMat);
+  pinkEdge.position.set(1.62, 2.06, 0);
+  kleinGroup.add(pinkEdge);
+
+  const kleinPlaqueTex = createFloorPlaqueTexture('IKB · KLEIN BLUE', 'Omaggio Triennale Milano', '#002FA7');
+  const kleinPlaque = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.15, 0.34),
+    new THREE.MeshBasicMaterial({ map: kleinPlaqueTex })
+  );
+  kleinPlaque.position.set(0, 1.55, 0.185);
+  kleinGroup.add(kleinPlaque);
+
+  scene.add(kleinGroup);
+  colliders.push({ minX: -7.45, maxX: -3.8, minZ: 11.0, maxZ: 11.95 });
+
+  // 2. Castiglioni Arco Lamp + Bocca Pop Crimson Lip Sofa on West Lounge Plinth (x=-5.0, z=14.6)
+  const westLounge = new THREE.Group();
+  westLounge.position.set(-5.2, 0, 14.8);
+  const westPlinth = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.12, 2.4), whiteMat);
+  westPlinth.position.y = 0.06;
+  westLounge.add(westPlinth);
+
+  // Arco Carrara marble block + arching chrome tube + spun aluminum dome shade
+  const marbleBase = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.56, 0.32), marbleMat);
+  marbleBase.position.set(-1.18, 0.4, -0.62);
+  westLounge.add(marbleBase);
+
+  const arcCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-1.18, 0.68, -0.62),
+    new THREE.Vector3(-0.92, 2.35, -0.35),
+    new THREE.Vector3(-0.25, 3.05, 0.0),
+    new THREE.Vector3(0.38, 2.82, 0.16),
+    new THREE.Vector3(0.45, 2.48, 0.18),
+  ]);
+  const arcStem = new THREE.Mesh(new THREE.TubeGeometry(arcCurve, 24, 0.025, 8, false), chromeMat);
+  westLounge.add(arcStem);
+
+  const shade = new THREE.Mesh(
+    new THREE.SphereGeometry(0.24, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.55),
+    chromeMat
+  );
+  shade.position.set(0.45, 2.46, 0.18);
+  westLounge.add(shade);
+
+  const shadeGlow = new THREE.Mesh(
+    new THREE.CircleGeometry(0.21, 14),
+    new THREE.MeshBasicMaterial({ color: 0xfff3d4, side: THREE.DoubleSide })
+  );
+  shadeGlow.rotation.x = Math.PI / 2;
+  shadeGlow.position.set(0.45, 2.38, 0.18);
+  westLounge.add(shadeGlow);
+
+  // Crimson Bocca Pop Lip Sofa
+  const lipMat = new THREE.MeshStandardMaterial({ color: 0xd91c3c, roughness: 0.36 });
+  const sofaSeat = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.38, 0.72), lipMat);
+  sofaSeat.position.set(0.25, 0.31, 0.15);
+  westLounge.add(sofaSeat);
+
+  const upperLipL = new THREE.Mesh(new THREE.SphereGeometry(0.44, 14, 10), lipMat);
+  upperLipL.scale.set(1.15, 0.85, 0.48);
+  upperLipL.position.set(-0.14, 0.64, -0.14);
+  const upperLipR = upperLipL.clone();
+  upperLipR.position.x = 0.64;
+  westLounge.add(upperLipL, upperLipR);
+
+  addPlaque(westLounge, 'ARCO + BOCCA SOFA', 'Castiglioni · Studio 65', '#E85D4A', 1.32);
+  scene.add(westLounge);
+  colliders.push({ minX: -7.0, maxX: -3.4, minZ: 13.4, maxZ: 16.2 });
+
+  // 3. Ettore Sottsass Memphis Carlton-Style Room Divider (East Atrium x=+5.0, z=12.4)
+  const carltonGroup = new THREE.Group();
+  carltonGroup.position.set(5.1, 0, 12.2);
+  carltonGroup.rotation.y = -0.22;
+
+  const carltonPlinth = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.14, 0.88), whiteMat);
+  carltonPlinth.position.y = 0.07;
+  carltonGroup.add(carltonPlinth);
+
+  // Central base column + horizontal shelves + diagonal Memphis wings
+  const baseBlock = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.42, 0.42), darkMat);
+  baseBlock.position.set(0, 0.35, 0);
+  const midSpine = new THREE.Mesh(new THREE.BoxGeometry(0.42, 1.95, 0.38), kleinMat);
+  midSpine.position.set(0, 1.35, 0);
+  const shelfLow = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.11, 0.44), yellowMat);
+  shelfLow.position.set(0, 0.92, 0);
+  const shelfMid = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.11, 0.44), pinkMat);
+  shelfMid.position.set(0, 1.56, 0);
+  const shelfTop = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.11, 0.42), tealMat);
+  shelfTop.position.set(0, 2.22, 0);
+
+  const diagL = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.95, 0.42), pinkMat);
+  diagL.position.set(-0.62, 1.25, 0);
+  diagL.rotation.z = 0.42;
+  const diagR = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.95, 0.42), yellowMat);
+  diagR.position.set(0.62, 1.88, 0);
+  diagR.rotation.z = -0.42;
+  const crownBox = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.38, 0.42), tealMat);
+  crownBox.position.set(0, 2.46, 0);
+
+  carltonGroup.add(baseBlock, midSpine, shelfLow, shelfMid, shelfTop, diagL, diagR, crownBox);
+  addPlaque(carltonGroup, 'CARLTON DIVIDER', 'Ettore Sottsass · Memphis 1981', '#FF48B0', 0.62);
+  scene.add(carltonGroup);
+  colliders.push({ minX: 3.6, maxX: 6.6, minZ: 11.4, maxZ: 13.1 });
+
+  // 4. Verner Panton S-Chair + Chrome Table (East Atrium Design Zone x=+5.4, z=15.8)
+  const pantonZone = new THREE.Group();
+  pantonZone.position.set(5.4, 0, 15.8);
+  const eastPlinth = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.12, 2.0), whiteMat);
+  eastPlinth.position.y = 0.06;
+  pantonZone.add(eastPlinth);
+
+  const sCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.35, 0.15, 0.25),
+    new THREE.Vector3(-0.35, 0.15, -0.18),
+    new THREE.Vector3(-0.35, 0.48, -0.16),
+    new THREE.Vector3(-0.35, 0.5, 0.24),
+    new THREE.Vector3(-0.35, 0.96, 0.3),
+  ]);
+  const pantonMat = new THREE.MeshStandardMaterial({ color: 0xff48b0, roughness: 0.22 });
+  // Build sculpted ribbon via 3 parallel smooth tubes
+  for (const ox of [-0.14, 0, 0.14]) {
+    const ribbon = new THREE.Mesh(new THREE.TubeGeometry(sCurve, 20, 0.085, 8, false), pantonMat);
+    ribbon.position.x = ox;
+    pantonZone.add(ribbon);
+  }
+
+  // Minimalist chrome glass side table
+  const tableStem = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.48, 10), chromeMat);
+  tableStem.position.set(0.55, 0.36, 0);
+  const tableDisc = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.04, 18), chromeMat);
+  tableDisc.position.set(0.55, 0.6, 0);
+  pantonZone.add(tableStem, tableDisc);
+
+  addPlaque(pantonZone, 'PANTON S-CHAIR', 'Icona Pop Design · 1960', '#FFB511', 1.15);
+  scene.add(pantonZone);
+  colliders.push({ minX: 3.9, maxX: 6.9, minZ: 14.6, maxZ: 17.0 });
+}
+
+interface VisitorStyle {
+  name: string;
+  subtitle: string;
+  accentHex: string;
+  skinHex: number;
+  outfitHex: number;
+  pantsHex: number;
+  hairHex: number;
+  dress?: boolean;
+  glasses?: 'dark' | 'round' | 'frames';
+  hat?: 'rasta' | 'flowers';
+  mustache?: boolean;
+  guitar?: boolean;
+  staff?: boolean;
+  canvasBadge?: boolean;
+  braid?: boolean;
+  cane?: boolean;
+  dreadlocks?: boolean;
+}
+
+function createVisitorMesh(spec: VisitorStyle): {
+  group: THREE.Group;
+  head: THREE.Object3D;
+  body: THREE.Object3D;
+  armR: THREE.Object3D;
+} {
+  const group = new THREE.Group();
+  const body = new THREE.Group();
+  group.add(body);
+
+  const skinMat = new THREE.MeshStandardMaterial({ color: spec.skinHex, roughness: 0.65 });
+  const outfitMat = new THREE.MeshStandardMaterial({ color: spec.outfitHex, roughness: 0.72 });
+  const pantsMat = new THREE.MeshStandardMaterial({ color: spec.pantsHex, roughness: 0.78 });
+  const hairMat = new THREE.MeshStandardMaterial({ color: spec.hairHex, roughness: 0.75 });
+  const discMat = new THREE.MeshStandardMaterial({ color: 0xefefef, roughness: 0.6 });
+
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.45, 0.04, 18), discMat);
+  disc.position.y = 0.02;
+  group.add(disc);
+
+  if (spec.dress) {
+    const skirt = new THREE.Mesh(new THREE.ConeGeometry(0.36, 0.92, 16), outfitMat);
+    skirt.position.y = 0.48;
+    body.add(skirt);
+  } else {
+    for (const lx of [-0.095, 0.095]) {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.056, 0.8, 10), pantsMat);
+      leg.position.set(lx, 0.43, 0);
+      body.add(leg);
+    }
+  }
+
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.145, 0.5, 12), outfitMat);
+  torso.position.y = 1.07;
+  body.add(torso);
+
+  // Connected rounded shoulders + tucked arms + skin hands
+  for (const sx of [-1, 1] as const) {
+    const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.068, 10, 8), outfitMat);
+    shoulder.position.set(sx * 0.195, 1.25, 0);
+    body.add(shoulder);
+  }
+
+  const armL = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.04, 0.44, 8), outfitMat);
+  armL.position.set(-0.21, 1.03, 0);
+  armL.rotation.z = -0.06;
+  const handL = new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 8), skinMat);
+  handL.position.set(-0.215, 0.8, 0);
+  body.add(armL, handL);
+
+  const armR = new THREE.Group();
+  armR.position.set(0.21, 1.24, 0);
+  const armRMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.04, 0.44, 8), outfitMat);
+  armRMesh.position.y = -0.21;
+  const handR = new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 8), skinMat);
+  handR.position.y = -0.44;
+  armR.add(armRMesh, handR);
+  body.add(armR);
+
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.054, 0.062, 0.14, 10), skinMat);
+  neck.position.y = 1.35;
+  body.add(neck);
+
+  const head = new THREE.Group();
+  head.position.set(0, 1.49, 0);
+  body.add(head);
+
+  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.155, 16, 12), skinMat);
+  head.add(cranium);
+
+  if (!spec.glasses) {
+    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a });
+    for (const ex of [-0.048, 0.048]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.014, 6, 6), eyeMat);
+      eye.position.set(ex, 0.02, 0.145);
+      head.add(eye);
+    }
+  }
+
+  if (spec.hairHex !== spec.skinHex) {
+    const hair = new THREE.Mesh(
+      new THREE.SphereGeometry(0.168, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.64),
+      hairMat
+    );
+    hair.position.y = 0.02;
+    hair.rotation.x = -0.15;
+    head.add(hair);
+  }
+
+  if (spec.braid) {
+    const braid = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.025, 0.55, 8), hairMat);
+    braid.position.set(0, -0.22, -0.14);
+    braid.rotation.x = 0.15;
+    head.add(braid);
+  }
+
+  if (spec.dreadlocks) {
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI + Math.PI * 0.5;
+      const loc = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.02, 0.34, 6), hairMat);
+      loc.position.set(Math.cos(a) * 0.14, -0.06, Math.sin(a) * 0.14);
+      head.add(loc);
+    }
+  }
+
+  if (spec.hat === 'rasta') {
+    const beanie = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), new THREE.MeshStandardMaterial({ color: 0x1b7a3d }));
+    beanie.position.set(0, 0.08, -0.02);
+    head.add(beanie);
+    const bandY = new THREE.Mesh(new THREE.TorusGeometry(0.165, 0.024, 6, 14), new THREE.MeshStandardMaterial({ color: 0xf7c927 }));
+    bandY.rotation.x = Math.PI / 2;
+    bandY.position.y = 0.03;
+    head.add(bandY);
+  } else if (spec.hat === 'flowers') {
+    const flowerColors = [0xe81e5a, 0xffb511, 0x00a8b5, 0xff48b0];
+    flowerColors.forEach((col, i) => {
+      const f = new THREE.Mesh(new THREE.SphereGeometry(0.048, 8, 8), new THREE.MeshStandardMaterial({ color: col }));
+      f.position.set((i - 1.5) * 0.085, 0.165, 0.06);
+      head.add(f);
+    });
+  }
+
+  if (spec.glasses) {
+    const frameHex = spec.glasses === 'dark' ? 0x111111 : spec.glasses === 'round' ? 0xc8a44d : 0x181818;
+    const gMat = new THREE.MeshStandardMaterial({
+      color: frameHex,
+      roughness: 0.25,
+      metalness: 0.4,
+    });
+    for (const gx of [-0.055, 0.055]) {
+      const lens = new THREE.Mesh(
+        spec.glasses === 'dark'
+          ? new THREE.BoxGeometry(0.075, 0.048, 0.02)
+          : new THREE.TorusGeometry(0.036, 0.008, 6, 12),
+        gMat
+      );
+      lens.position.set(gx, 0.015, 0.15);
+      head.add(lens);
+    }
+  }
+
+  if (spec.mustache) {
+    const mMat = new THREE.MeshStandardMaterial({ color: 0x121212 });
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.13, 0.02, 0.16),
+      new THREE.Vector3(-0.05, -0.05, 0.165),
+      new THREE.Vector3(0.0, -0.035, 0.17),
+      new THREE.Vector3(0.05, -0.05, 0.165),
+      new THREE.Vector3(0.13, 0.02, 0.16),
+    ]);
+    const stache = new THREE.Mesh(new THREE.TubeGeometry(curve, 14, 0.011, 6, false), mMat);
+    head.add(stache);
+  }
+
+  if (spec.guitar) {
+    const gBody = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.16, 0.18, 0.07, 12),
+      new THREE.MeshStandardMaterial({ color: 0xb86d2e, roughness: 0.55 })
+    );
+    gBody.rotation.x = Math.PI / 2;
+    gBody.position.set(0.04, 0.96, 0.18);
+    const neck = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.52, 0.03), new THREE.MeshStandardMaterial({ color: 0x3b2615 }));
+    neck.position.set(0.2, 1.18, 0.18);
+    neck.rotation.z = -0.55;
+    body.add(gBody, neck);
+  }
+
+  if (spec.staff) {
+    const staff = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.018, 0.016, 1.52, 8),
+      new THREE.MeshStandardMaterial({ color: 0x7c542e, roughness: 0.8 })
+    );
+    staff.position.set(0.04, -0.1, 0.08);
+    armR.add(staff);
+  }
+
+  if (spec.cane) {
+    const cane = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.014, 0.011, 0.96, 8),
+      new THREE.MeshStandardMaterial({ color: 0x181818, roughness: 0.3 })
+    );
+    cane.position.set(0.03, -0.52, 0.06);
+    armR.add(cane);
+  }
+
+  if (spec.canvasBadge) {
+    const badge = new THREE.Mesh(
+      new THREE.BoxGeometry(0.18, 0.18, 0.04),
+      new THREE.MeshStandardMaterial({ color: 0xff48b0 })
+    );
+    badge.position.set(0, 1.08, 0.17);
+    body.add(badge);
+  }
+
+  addPlaque(group, spec.name, spec.subtitle, spec.accentHex, 0.56);
+  return { group, head, body, armR };
+}
+
+/**
+ * Populates the Triennale galleries with 8 iconic 20th-century pop/art visitors safely outside doorways.
+ */
+export function buildTwentiethCenturyVisitors(
+  scene: THREE.Scene,
+  colliders: GalleryCollider[],
+  northBoundZ: number
+): AnimatedVisitor[] {
+  const safeDeepZ = Math.max(northBoundZ + 3.4, -9.5);
+  const safeMidZ = Math.max(northBoundZ + 6.0, 2.5);
+
+  const specs: Array<{ spec: VisitorStyle; x: number; z: number; yaw: number; walkAmp: number }> = [
+    {
+      spec: {
+        name: 'MARILYN MONROE',
+        subtitle: 'Pop Icon · 1955',
+        accentHex: '#FF48B0',
+        skinHex: 0xf6d4c2,
+        outfitHex: 0xfafaf5,
+        pantsHex: 0xfafaf5,
+        hairHex: 0xf4dc7a,
+        dress: true,
+      },
+      x: -2.75,
+      z: 16.0,
+      yaw: 0.85,
+      walkAmp: 0,
+    },
+    {
+      spec: {
+        name: 'ANDY WARHOL',
+        subtitle: 'Factory · Pop Art',
+        accentHex: '#002FA7',
+        skinHex: 0xf4dfd2,
+        outfitHex: 0x181818,
+        pantsHex: 0x181818,
+        hairHex: 0xeeeeee,
+        glasses: 'dark',
+        canvasBadge: true,
+      },
+      x: 2.75,
+      z: 14.9,
+      yaw: -0.95,
+      walkAmp: 0,
+    },
+    {
+      spec: {
+        name: 'SALVADOR DALÍ',
+        subtitle: 'Surrealismo · Figueres',
+        accentHex: '#FFB511',
+        skinHex: 0xebc3aa,
+        outfitHex: 0x5c1824,
+        pantsHex: 0x1f1f24,
+        hairHex: 0x181818,
+        mustache: true,
+        cane: true,
+      },
+      x: -2.95,
+      z: 10.6,
+      yaw: 0.45,
+      walkAmp: 0.25,
+    },
+    {
+      spec: {
+        name: 'FRIDA KAHLO',
+        subtitle: 'Casa Azul · 1940',
+        accentHex: '#00A8B5',
+        skinHex: 0xdba582,
+        outfitHex: 0x0b7f8c,
+        pantsHex: 0xd92556,
+        hairHex: 0x141414,
+        dress: true,
+        hat: 'flowers',
+      },
+      x: 3.1,
+      z: 10.6,
+      yaw: -0.5,
+      walkAmp: 0,
+    },
+    {
+      spec: {
+        name: 'BOB MARLEY',
+        subtitle: 'One Love · Kingston',
+        accentHex: '#4DB870',
+        skinHex: 0x8b5a3c,
+        outfitHex: 0x3b6041,
+        pantsHex: 0x26384d,
+        hairHex: 0x141210,
+        hat: 'rasta',
+        dreadlocks: true,
+        guitar: true,
+      },
+      x: -5.85,
+      z: safeMidZ,
+      yaw: 1.05,
+      walkAmp: 0,
+    },
+    {
+      spec: {
+        name: 'MAHATMA GANDHI',
+        subtitle: 'Nonviolenza · 1930',
+        accentHex: '#E85D4A',
+        skinHex: 0xaa734e,
+        outfitHex: 0xf4f1ea,
+        pantsHex: 0xf4f1ea,
+        hairHex: 0xaa734e,
+        glasses: 'round',
+        staff: true,
+      },
+      x: 5.85,
+      z: safeMidZ,
+      yaw: -1.1,
+      walkAmp: 0.35,
+    },
+    {
+      spec: {
+        name: 'MARINA ABRAMOVIĆ',
+        subtitle: 'The Artist Is Present',
+        accentHex: '#D91C3C',
+        skinHex: 0xe6c4b3,
+        outfitHex: 0xb8142c,
+        pantsHex: 0xb8142c,
+        hairHex: 0x19181a,
+        dress: true,
+        braid: true,
+      },
+      x: -5.85,
+      z: safeDeepZ,
+      yaw: 0.75,
+      walkAmp: 0,
+    },
+    {
+      spec: {
+        name: 'KEITH HARING',
+        subtitle: 'Radiant Street · NYC',
+        accentHex: '#FF48B0',
+        skinHex: 0xf2ccb7,
+        outfitHex: 0xffb511,
+        pantsHex: 0x1d2533,
+        hairHex: 0x6b4a33,
+        glasses: 'frames',
+        canvasBadge: true,
+      },
+      x: 5.85,
+      z: safeDeepZ,
+      yaw: -0.85,
+      walkAmp: 0.2,
+    },
+  ];
+
+  const visitors: AnimatedVisitor[] = [];
+  specs.forEach((item, idx) => {
+    const built = createVisitorMesh(item.spec);
+    built.group.position.set(item.x, 0, item.z);
+    built.group.rotation.y = item.yaw;
+    scene.add(built.group);
+
+    colliders.push({
+      minX: item.x - 0.55,
+      maxX: item.x + 0.55,
+      minZ: item.z - 0.55,
+      maxZ: item.z + 0.55,
+    });
+
+    visitors.push({
+      group: built.group,
+      head: built.head,
+      body: built.body,
+      armR: built.armR,
+      baseX: item.x,
+      baseZ: item.z,
+      baseYaw: item.yaw,
+      phase: idx * 0.9,
+      walkAmp: item.walkAmp,
+    });
+  });
+
+  return visitors;
+}

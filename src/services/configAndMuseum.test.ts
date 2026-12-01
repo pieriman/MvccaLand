@@ -112,3 +112,56 @@ test('parseMvccaMuseumData parses img3d, imgFull, ratio, categories, authors, an
   assert.deepEqual(data.artworks[0].authors, ['Quarta 25-26']);
   assert.deepEqual(data.artworks[0].categoryNames, ['POSTER']);
 });
+
+test('parseMvccaMuseumData and parseWpMuseumData include only main categories (parent === 0) and roll up subcategory posts', () => {
+  const mvcca = parseMvccaMuseumData({
+    categories: [
+      { id: 10, name: 'Editoria', slug: 'editoria', parent: 0, count: 2 },
+      { id: 11, name: 'Fanzine', slug: 'fanzine', parent: 10, count: 1 },
+      { id: 20, name: 'Poster', slug: 'poster', parent: 0, count: 1 },
+      { id: 21, name: 'Serigrafia', slug: 'serigrafia', parent: 20, count: 1 },
+    ],
+    posts: [
+      {
+        id: 1,
+        title: 'Zine Subcat',
+        categories: ['Fanzine'],
+        categoryIds: [11],
+      },
+      {
+        id: 2,
+        title: 'Serigrafia Subcat',
+        categories: ['Serigrafia'],
+        categoryIds: [21],
+      },
+    ],
+  });
+
+  assert.deepEqual(
+    mvcca.categories.map((c) => c.name),
+    ['Editoria', 'Poster']
+  );
+  assert.deepEqual(mvcca.artworks[0].categoryNames, ['Editoria']);
+  assert.deepEqual(mvcca.artworks[1].categoryNames, ['Poster']);
+
+  const wp = parseWpMuseumData(
+    [
+      { id: 10, name: 'Editoria', slug: 'editoria', parent: 0, count: 2 },
+      { id: 11, name: 'Fanzine', slug: 'fanzine', parent: 10, count: 1 },
+    ],
+    [
+      {
+        id: 50,
+        title: { rendered: 'Opera Sottocategoria' },
+        categories: [11],
+      },
+    ]
+  );
+
+  assert.deepEqual(
+    wp.categories.map((c) => c.name),
+    ['Editoria']
+  );
+  assert.deepEqual(wp.artworks[0].categoryNames, ['Editoria']);
+});
+
