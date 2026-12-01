@@ -2,6 +2,7 @@ import {
   GOKART_CONNECTOR_POINTS,
   GOKART_TRACK_Y,
   distanceToGokartTrack,
+  isInGokartRunoffSand,
 } from './gokartTrack';
 
 export interface Point2D {
@@ -436,11 +437,11 @@ export function groundHeightAt(x: number, z: number): number {
     }
   }
 
-  // Flatten Go-Kart Peninsula Track (North Peninsula z in [-362, -165])
-  if (z < -150 && z > -385 && Math.abs(x) < 195) {
+  // Flatten Go-Kart Peninsula Track + Sand Runoff Aprons (North Peninsula z in [-375, -162])
+  if (z < -150 && z > -388 && Math.abs(x) < 198) {
     const { dist: gkDist } = distanceToGokartTrack(x, z);
-    if (gkDist < 24) {
-      const w = 1 - smoothstep(6, 24, gkDist);
+    if (gkDist < 26) {
+      const w = 1 - smoothstep(10.5, 26, gkDist);
       h = lerp(h, GOKART_TRACK_Y, w);
     } else if (z >= -335 && z <= -180 && Math.abs(x) < 135) {
       // Gentle flat infield inside Go-Kart circuit
@@ -506,12 +507,13 @@ export function getSurfaceType(x: number, z: number): SurfaceType {
     return 'parking';
   }
 
+  if (z < -160 && Math.abs(x) < 188) {
+    if (distanceToGokartTrack(x, z).dist <= 0.2) return 'road';
+    if (isInGokartRunoffSand(x, z)) return 'sand';
+  }
+
   const { dist } = distanceToRoadNetwork(x, z);
   if (dist <= 0.1) return 'road';
-
-  if (z < -160 && Math.abs(x) < 178 && distanceToGokartTrack(x, z).dist <= 0.2) {
-    return 'road';
-  }
 
   if (h < 0.95) return 'sand';
 

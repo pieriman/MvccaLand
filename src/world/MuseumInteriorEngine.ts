@@ -815,7 +815,23 @@ export class MuseumInteriorEngine {
     this.scene.add(redSculpture);
     this.colliders.push({ minX: 3.3, maxX: 6.3, minZ: overlookZ - 1.0, maxZ: overlookZ + 1.0 });
 
-    // 8. 8 Iconic 20th-Century Pop & Art Visitors walking naturally across rooms & admiring artworks
+    // Panoramic Window Viewpoints along West (-X), East (+X), and North (-Z) glass walls
+    artworkTargets.push(
+      { x: -6.8, z: 18.4, lookYaw: -Math.PI / 2, roomIdx: 0 },
+      { x: 6.8, z: 18.4, lookYaw: Math.PI / 2, roomIdx: 0 },
+      { x: -1.8, z: lastRoomMinZ + 2.2, lookYaw: Math.PI, roomIdx: roomCount },
+      { x: 1.8, z: lastRoomMinZ + 2.2, lookYaw: Math.PI, roomIdx: roomCount }
+    );
+    for (let cIdx = 0; cIdx < roomCount; cIdx++) {
+      const roomMaxZ = atriumMinZ - cIdx * roomDepth;
+      const roomCenterZ = roomMaxZ - roomDepth * 0.5;
+      artworkTargets.push(
+        { x: -6.8, z: roomCenterZ, lookYaw: -Math.PI / 2, roomIdx: cIdx + 1 },
+        { x: 6.8, z: roomCenterZ, lookYaw: Math.PI / 2, roomIdx: cIdx + 1 }
+      );
+    }
+
+    // 8. 8 Iconic 20th-Century Pop & Art Visitors walking naturally across rooms & admiring artworks/windows
     this.visitors = buildTwentiethCenturyVisitors(
       this.scene,
       this.colliders,

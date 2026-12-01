@@ -9,6 +9,17 @@ interface WalkingCow {
   angle: number;
   radius: number;
   speed: number;
+  dodgeX: number;
+  dodgeZ: number;
+  dodgeVx: number;
+  dodgeVz: number;
+  hopY: number;
+  hopVy: number;
+  dodgeDecayTimer: number;
+  bumpCooldown: number;
+  worldX: number;
+  worldZ: number;
+  headingYaw: number;
 }
 
 interface SwimmingDuck {
@@ -39,6 +50,12 @@ export interface WildlifeSystem {
   update: (dt: number, elapsed: number) => void;
   getCowPositions: () => { x: number; z: number }[];
   getDuckPositions: () => { x: number; z: number }[];
+  bumpCow: (
+    index: number,
+    carX: number,
+    carZ: number,
+    dropPoopChance?: number
+  ) => { dodged: boolean; droppedPoop: boolean };
 }
 
 function pickPondTarget(margin = 4.2): { x: number; z: number } {
@@ -76,8 +93,10 @@ export function buildWildlifeSystem(): WildlifeSystem {
 
   cowZones.forEach(([cx, cz, rad], idx) => {
     const cow = buildChianinaWithClownHat(idx);
-    const y = groundHeightAt(cx + rad, cz);
-    cow.position.set(cx + rad, y, cz);
+    const startX = cx + rad;
+    const startZ = cz;
+    const y = groundHeightAt(startX, startZ);
+    cow.position.set(startX, y, startZ);
     group.add(cow);
     cows.push({
       group: cow,
@@ -86,8 +105,38 @@ export function buildWildlifeSystem(): WildlifeSystem {
       angle: idx * 1.3,
       radius: rad,
       speed: 0.18 + idx * 0.03,
+      dodgeX: 0,
+      dodgeZ: 0,
+      dodgeVx: 0,
+      dodgeVz: 0,
+      hopY: 0,
+      hopVy: 0,
+      dodgeDecayTimer: 0,
+      bumpCooldown: 0,
+      worldX: startX,
+      worldZ: startZ,
+      headingYaw: 0,
     });
   });
+
+  // Pooled 3D Pink Spiral Poops (#FF48B0) dropped playfully behind bumped cows
+  const POOP_POOL_CAP = 24;
+  const poops: THREE.Group[] = [];
+  for (let i = 0; i < POOP_POOL_CAP; i++) {
+    const p = buildPinkSpiralPoop();
+    p.visible = false;
+    group.add(p);
+    poops.push(p);
+  }
+  let poopCursor = 0;
+  const spawnPinkPoop = (x: number, z: number) => {
+    const p = poops[poopCursor];
+    poopCursor = (poopCursor + 1) % POOP_POOL_CAP;
+    p.position.set(x, groundHeightAt(x, z), z);
+    p.rotation.y = Math.random() * Math.PI * 2;
+    p.scale.setScalar(1.0);
+    p.visible = true;
+  };
 
   // 2. 4 Ducks swimming forward along fluid random wandering paths in the East Pond
   for (let i = 0; i < 4; i++) {
@@ -139,16 +188,48 @@ export function buildWildlifeSystem(): WildlifeSystem {
   }
 
   const update = (dt: number, elapsed: number) => {
-    // Cows walk forward along circular meadow paths & stay grounded
+    // Cows walk forward along circular meadow paths, dodge cars with a startled hop, & stay grounded
     for (const c of cows) {
+      c.bumpCooldown = Math.max(0, c.bumpCooldown - dt);
+      c.dodgeDecayTimer = Math.max(0, c.dodgeDecayTimer - dt);
+
       c.angle += c.speed * dt;
-      const nx = c.centerX + Math.cos(c.angle) * c.radius;
-      const nz = c.centerZ + Math.sin(c.angle) * c.radius;
+      c.dodgeX += c.dodgeVx * dt;
+      c.dodgeZ += c.dodgeVz * dt;
+      const dampVel = Math.exp(-5.5 * dt);
+      c.dodgeVx *= dampVel;
+      c.dodgeVz *= dampVel;
+      if (c.dodgeDecayTimer <= 0) {
+        const recover = Math.exp(-1.5 * dt);
+        c.dodgeX *= recover;
+        c.dodgeZ *= recover;
+      }
+
+      if (c.hopY > 0 || c.hopVy > 0) {
+        c.hopVy -= 16 * dt;
+        c.hopY += c.hopVy * dt;
+        if (c.hopY <= 0) {
+          c.hopY = 0;
+          c.hopVy = 0;
+        }
+      }
+
+      const baseX = c.centerX + Math.cos(c.angle) * c.radius;
+      const baseZ = c.centerZ + Math.sin(c.angle) * c.radius;
+      const nx = baseX + c.dodgeX;
+      const nz = baseZ + c.dodgeZ;
       const ny = groundHeightAt(nx, nz);
-      const tx = c.centerX + Math.cos(c.angle + 0.05) * c.radius;
-      const tz = c.centerZ + Math.sin(c.angle + 0.05) * c.radius;
-      c.group.position.set(nx, ny + Math.abs(Math.sin(elapsed * 4 + c.angle)) * 0.06, nz);
-      c.group.lookAt(tx, ny, tz);
+      const tx = c.centerX + Math.cos(c.angle + 0.05) * c.radius + c.dodgeX;
+      const tz = c.centerZ + Math.sin(c.angle + 0.05) * c.radius + c.dodgeZ;
+      c.worldX = nx;
+      c.worldZ = nz;
+      c.headingYaw = Math.atan2(tx - nx, tz - nz);
+      c.group.position.set(
+        nx,
+        ny + c.hopY + Math.abs(Math.sin(elapsed * 4 + c.angle)) * 0.06,
+        nz
+      );
+      c.group.lookAt(tx, ny + c.hopY, tz);
     }
 
     // Ducks swim forward smoothly toward fluid randomized pond waypoints
@@ -204,12 +285,84 @@ export function buildWildlifeSystem(): WildlifeSystem {
     }
   };
 
+  const bumpCow = (
+    index: number,
+    carX: number,
+    carZ: number,
+    dropPoopChance = 0.35
+  ): { dodged: boolean; droppedPoop: boolean } => {
+    const c = cows[index];
+    if (!c || c.bumpCooldown > 0) {
+      return { dodged: false, droppedPoop: false };
+    }
+    c.bumpCooldown = 1.1;
+    c.dodgeDecayTimer = 2.2;
+
+    let awayX = c.worldX - carX;
+    let awayZ = c.worldZ - carZ;
+    const len = Math.hypot(awayX, awayZ);
+    if (len > 0.05) {
+      awayX /= len;
+      awayZ /= len;
+    } else {
+      awayX = Math.cos(c.headingYaw + Math.PI / 2);
+      awayZ = Math.sin(c.headingYaw + Math.PI / 2);
+    }
+
+    // Add perpendicular sidestep so cow hops cleanly out of vehicle path
+    const sideSign = index % 2 === 0 ? 1 : -1;
+    const sidestepX = awayX * 0.72 - awayZ * 0.68 * sideSign;
+    const sidestepZ = awayZ * 0.72 + awayX * 0.68 * sideSign;
+    const sLen = Math.hypot(sidestepX, sidestepZ) || 1;
+    c.dodgeVx = (sidestepX / sLen) * 8.4;
+    c.dodgeVz = (sidestepZ / sLen) * 8.4;
+    c.hopVy = 5.2;
+
+    let droppedPoop = false;
+    if (Math.random() < dropPoopChance) {
+      const behindX = c.worldX - Math.sin(c.headingYaw) * 1.15;
+      const behindZ = c.worldZ - Math.cos(c.headingYaw) * 1.15;
+      spawnPinkPoop(behindX, behindZ);
+      droppedPoop = true;
+    }
+
+    return { dodged: true, droppedPoop };
+  };
+
   return {
     group,
     update,
-    getCowPositions: () => cows.map((c) => ({ x: c.group.position.x, z: c.group.position.z })),
+    getCowPositions: () => cows.map((c) => ({ x: c.worldX, z: c.worldZ })),
     getDuckPositions: () => ducks.map((d) => ({ x: d.x, z: d.z })),
+    bumpCow,
   };
+}
+
+function buildPinkSpiralPoop(): THREE.Group {
+  const g = new THREE.Group();
+  const pinkMat = new THREE.MeshStandardMaterial({
+    color: RISO_HEX.pink,
+    roughness: 0.36,
+    metalness: 0.05,
+  });
+
+  const baseCoil = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.085, 8, 16), pinkMat);
+  baseCoil.rotation.x = Math.PI / 2;
+  baseCoil.position.y = 0.085;
+  addInkEdges(baseCoil);
+
+  const midCoil = new THREE.Mesh(new THREE.TorusGeometry(0.135, 0.068, 8, 14), pinkMat);
+  midCoil.rotation.x = Math.PI / 2;
+  midCoil.position.y = 0.21;
+  addInkEdges(midCoil);
+
+  const topSwirl = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.19, 10), pinkMat);
+  topSwirl.position.set(0.015, 0.34, 0);
+  topSwirl.rotation.z = -0.14;
+  addInkEdges(topSwirl);
+
+  g.add(baseCoil, midCoil, topSwirl);
+  return g;
 }
 
 function buildChianinaWithClownHat(idx: number): THREE.Group {

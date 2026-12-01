@@ -48,7 +48,7 @@ export const ISLAND_ATTRACTIONS: IslandAttraction[] = [
     shortLabel: 'GO-KART',
     color: '#FF48B0',
     category: 'hub',
-    coords: { x: GOKART_START_GATE.x, z: GOKART_START_GATE.z - 12 },
+    coords: { x: GOKART_START_GATE.x, z: GOKART_START_GATE.z },
     airliftTarget: { x: 10, z: -182, yaw: Math.PI / 2 },
   },
   {

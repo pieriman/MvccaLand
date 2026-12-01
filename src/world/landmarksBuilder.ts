@@ -11,12 +11,15 @@ import {
   SCHOOL_HEIGHT,
   SCHOOL_POS,
   groundHeightAt,
+  distanceToRoadNetwork,
 } from './terrainMath';
 import {
+  GOKART_MIN_OBSTACLE_CLEARANCE,
   GOKART_START_GATE,
   GOKART_TRACK_WIDTH,
   GOKART_TRACK_Y,
   GOKART_ZONE_CENTER,
+  distanceToGokartTrack,
 } from './gokartTrack';
 import {
   RALLY_HEX,
@@ -1009,13 +1012,18 @@ export function buildLandmarksAndProps(
   // ============================================================================
   // 7. SOLID IRONIC ROAD SIGNS & INTERACTIVE STREET LAMPS
   // ============================================================================
-  const signSpots: [number, number, number][] = [
+  const rawSignSpots: [number, number, number][] = [
     [16, 134, -0.3],
     [66, -34, 0.8],
     [-92, 22, 1.4],
     [110, 74, -0.6],
     [-46, 86, 0.25],
   ];
+  const signSpots = rawSignSpots.filter(
+    ([sx, sz]) =>
+      distanceToGokartTrack(sx, sz).dist >= GOKART_MIN_OBSTACLE_CLEARANCE &&
+      distanceToRoadNetwork(sx, sz).dist >= 1.2
+  );
 
   signSpots.forEach(([sx, sz, rot], idx) => {
     const text = config.signs[idx % config.signs.length];
@@ -1062,7 +1070,7 @@ export function buildLandmarksAndProps(
     });
   });
 
-  const lampCoords: [number, number][] = [
+  const rawLampCoords: [number, number][] = [
     [16, 136],
     [126, 78],
     [128, 16],
@@ -1070,12 +1078,17 @@ export function buildLandmarksAndProps(
     [-34, -74],
     [-124, 10],
     [-8, -158],
-    [12, -172],
-    [46, -172],
-    [-46, -192],
-    [132, -224],
-    [-130, -264],
+    [46, -166],
+    [168, -214],
+    [-168, -276],
+    [98, -364],
+    [-98, -364],
   ];
+  const lampCoords = rawLampCoords.filter(
+    ([lxPos, lzPos]) =>
+      distanceToGokartTrack(lxPos, lzPos).dist >= GOKART_MIN_OBSTACLE_CLEARANCE &&
+      distanceToRoadNetwork(lxPos, lzPos).dist >= 1.2
+  );
 
   lampCoords.forEach(([lxPos, lzPos]) => {
     const lyPos = groundHeightAt(lxPos, lzPos);
@@ -1219,23 +1232,24 @@ export function buildLandmarksAndProps(
     sb.quaternion.setFromEuler(0, rotY, 0);
     staticColliders.push(sb);
   };
-  buildGrandstand(24, -168.5, Math.PI);
+  buildGrandstand(24, -166.0, Math.PI);
   buildGrandstand(-6, -203, 0);
 
-  // Tire Barriers ("Barriere di Gomme") outside key curves with rubber bounce physics
+  // Tire Barriers ("Barriere di Gomme") cleanly outside outer sand runoff traps with rubber bounce physics
   const tireMat = new THREE.MeshStandardMaterial({ color: 0x202226, roughness: 0.85 });
   const tireRedMat = new THREE.MeshStandardMaterial({ color: 0xe1392d, roughness: 0.62 });
   const tireWhiteMat = new THREE.MeshStandardMaterial({ color: 0xfaf7f0, roughness: 0.62 });
   const tireGeo = new THREE.CylinderGeometry(0.68, 0.68, 0.52, 12);
   const barrierClusters: [number, number, number][] = [
-    [159, -224, 0.15],
-    [162, -245, -0.15],
-    [144, -342, 0.7],
-    [-100, -354, 0.05],
-    [-160, -270, 1.55],
-    [-148, -214, 0.9],
+    [166, -222, 0.15],
+    [168, -246, -0.15],
+    [149, -347, 0.7],
+    [-100, -359, 0.05],
+    [-168, -268, 1.55],
+    [-156, -212, 0.9],
   ];
   for (const [bx, bz, rot] of barrierClusters) {
+    if (distanceToGokartTrack(bx, bz).dist < GOKART_MIN_OBSTACLE_CLEARANCE) continue;
     const by = groundHeightAt(bx, bz);
     const cluster = new THREE.Group();
     cluster.position.set(bx, by, bz);

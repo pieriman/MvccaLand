@@ -330,16 +330,24 @@ function createVisitorMesh(spec: VisitorStyle): {
   const hairMat = new THREE.MeshStandardMaterial({ color: spec.hairHex, roughness: 0.75 });
   const shoeMat = new THREE.MeshStandardMaterial({ color: 0x1b1d22, roughness: 0.65 });
 
-  // Articulated Hip-Pivoted Legs (so both trousers and dress figures walk naturally!)
+  // Articulated Hip-Pivoted Legs (dress figures use opaque skirt above hem so skin legs begin strictly below skirt hem)
   const createLeg = (hipX: number): THREE.Group => {
     const legPivot = new THREE.Group();
     legPivot.position.set(hipX, 0.82, 0);
-    const legMat = spec.dress ? skinMat : pantsMat;
-    const legCyl = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.052, 0.74, 10), legMat);
-    legCyl.position.y = -0.37;
-    const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 0.21), shoeMat);
-    shoe.position.set(0, -0.78, 0.04);
-    legPivot.add(legCyl, shoe);
+    if (spec.dress) {
+      // Exposed lower leg begins strictly below the skirt hem (world y <= 0.45)
+      const shinCyl = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.048, 0.37, 10), skinMat);
+      shinCyl.position.y = -0.555;
+      const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 0.21), shoeMat);
+      shoe.position.set(0, -0.78, 0.04);
+      legPivot.add(shinCyl, shoe);
+    } else {
+      const legCyl = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.052, 0.74, 10), pantsMat);
+      legCyl.position.y = -0.37;
+      const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 0.21), shoeMat);
+      shoe.position.set(0, -0.78, 0.04);
+      legPivot.add(legCyl, shoe);
+    }
     return legPivot;
   };
 
@@ -348,12 +356,14 @@ function createVisitorMesh(spec: VisitorStyle): {
   body.add(legL, legR);
 
   if (spec.dress) {
-    const skirt = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.62, 16), outfitMat);
-    skirt.position.y = 0.7;
-    body.add(skirt);
+    const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.335, 0.56, 18), outfitMat);
+    skirt.position.y = 0.7; // Spans y = 0.42..0.98 seamlessly meeting torso waist
+    const waistSash = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.06, 16), outfitMat);
+    waistSash.position.y = 0.96;
+    body.add(skirt, waistSash);
   }
 
-  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.145, 0.5, 12), outfitMat);
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.152, 0.5, 12), outfitMat);
   torso.position.y = 1.07;
   body.add(torso);
 
@@ -393,23 +403,35 @@ function createVisitorMesh(spec: VisitorStyle): {
   const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.155, 16, 12), skinMat);
   head.add(cranium);
 
-  if (!spec.glasses) {
-    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a });
-    for (const ex of [-0.048, 0.048]) {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.014, 6, 6), eyeMat);
-      eye.position.set(ex, 0.02, 0.145);
-      head.add(eye);
-    }
+  // Subtle nose bridge + clear eyes on the +Z face
+  const nose = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.042, 0.032), skinMat);
+  nose.position.set(0, -0.01, 0.152);
+  head.add(nose);
+
+  const eyeMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a });
+  for (const ex of [-0.048, 0.048]) {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.015, 6, 6), eyeMat);
+    eye.position.set(ex, 0.022, 0.146);
+    head.add(eye);
   }
 
   if (spec.hairHex !== spec.skinHex) {
-    const hair = new THREE.Mesh(
-      new THREE.SphereGeometry(0.168, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.64),
+    // Top crown cap (tilted slightly back so forehead & eyes remain 100% open)
+    const hairCrown = new THREE.Mesh(
+      new THREE.SphereGeometry(0.162, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.4),
       hairMat
     );
-    hair.position.y = 0.02;
-    hair.rotation.x = -0.15;
-    head.add(hair);
+    hairCrown.position.set(0, 0.036, -0.015);
+    hairCrown.rotation.x = -0.22;
+    head.add(hairCrown);
+
+    // Back-and-sides hair wrap behind the ears (phi = PI/2 is +Z face; 0.92*PI..2.08*PI covers -X, -Z, +X rear hemisphere)
+    const hairBack = new THREE.Mesh(
+      new THREE.SphereGeometry(0.163, 14, 10, Math.PI * 0.92, Math.PI * 1.16, Math.PI * 0.25, Math.PI * 0.62),
+      hairMat
+    );
+    hairBack.position.set(0, 0.01, -0.01);
+    head.add(hairBack);
   }
 
   if (spec.braid) {
@@ -783,8 +805,8 @@ export function buildTwentiethCenturyVisitors(
       waypointIdx: 0,
       targetLookYaw: item.yaw,
       targetRoomIdx: getRoomIdxFromZ(item.z),
-      pauseTimer: idx % 3 === 0 ? 1.2 + (idx % 4) * 0.4 : 0, // Most start walking right away
-      speed: 1.05 + (idx % 4) * 0.14,
+      pauseTimer: idx % 2 === 0 ? 12 + idx * 5.5 : 0, // Mix of visitors admiring artworks/windows and strolling slowly
+      speed: 0.76 + (idx % 4) * 0.05,
       stridePhase: idx * 0.85,
       laneOffsetX: -0.9 + (idx % 5) * 0.45,
       hasPropArmR: Boolean(item.spec.cane || item.spec.staff),
@@ -837,7 +859,7 @@ export function updateMuseumVisitors(
 
     const wp = v.waypoints[v.waypointIdx];
     if (!wp) {
-      v.pauseTimer = 4.0 + Math.random() * 2.0;
+      v.pauseTimer = 30 + Math.random() * 90;
       continue;
     }
 
@@ -850,8 +872,8 @@ export function updateMuseumVisitors(
     if (dist < 0.24) {
       v.waypointIdx++;
       if (v.waypointIdx >= v.waypoints.length) {
-        // Reached destination in target room: stop 4-6s facing artwork
-        v.pauseTimer = 4.0 + Math.random() * 2.0;
+        // Reached destination facing artwork or panoramic window: stop 30-120s
+        v.pauseTimer = 30 + Math.random() * 90;
       }
       continue;
     }
@@ -907,11 +929,12 @@ export function updateMuseumVisitors(
     // Realistic bipedal leg/arm stride & natural vertical step bounce
     v.stridePhase += dt * v.speed * 5.8;
     const swing = Math.sin(v.stridePhase);
-    v.legL.rotation.x = swing * 0.52;
-    v.legR.rotation.x = -swing * 0.52;
-    v.armL.rotation.x = v.hasGuitar ? -0.18 : -swing * 0.38;
-    v.armR.rotation.x = v.hasPropArmR ? swing * 0.2 : v.hasGuitar ? -0.18 : swing * 0.38;
-    v.body.position.y = Math.abs(swing) * 0.035;
+    const legAmp = v.hasPropArmR ? 0.42 : 0.46;
+    v.legL.rotation.x = swing * legAmp;
+    v.legR.rotation.x = -swing * legAmp;
+    v.armL.rotation.x = v.hasGuitar ? -0.18 : -swing * 0.35;
+    v.armR.rotation.x = v.hasPropArmR ? swing * 0.2 : v.hasGuitar ? -0.18 : swing * 0.35;
+    v.body.position.y = Math.abs(swing) * 0.028;
     v.head.rotation.y = Math.sin(t * 0.5) * 0.08;
   }
 }

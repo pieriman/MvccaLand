@@ -29,10 +29,12 @@ import {
 } from './terrainMath';
 import {
   GOKART_CONTROL_POINTS,
+  GOKART_MIN_OBSTACLE_CLEARANCE,
   GOKART_START_GATE,
   GOKART_TRACK_WIDTH,
   GOKART_TRACK_Y,
   distanceToGokartTrack,
+  sampleGokartPointAtS,
 } from './gokartTrack';
 import {
   RALLY_HEX,
@@ -285,19 +287,25 @@ export function buildTerrainAndNature(
   for (const road of ROAD_PATHS) {
     const isClimb = road.id === 'fontanelle';
     const lift = isClimb ? 0.22 : 0.14;
-    const pts3 = road.points.map((p) => new THREE.Vector3(p.x, groundHeightAt(p.x, p.z) + lift, p.z));
+    const roadPts =
+      road.id === 'gokart_connector'
+        ? road.points.map((p, idx) =>
+            idx === road.points.length - 1 ? { x: p.x, z: -175.3 } : p
+          )
+        : road.points;
+    const pts3 = roadPts.map((p) => new THREE.Vector3(p.x, groundHeightAt(p.x, p.z) + lift, p.z));
     const curve = new THREE.CatmullRomCurve3(pts3, road.closed, 'catmullrom', 0.5);
     const divisions = road.closed ? 260 : 120;
 
-    const ribbonGeo = buildRoadRibbonGeometry(curve, divisions, road.width, lift);
+    const ribbonGeo = buildRoadRibbonGeometry(curve, divisions, road.width, lift, undefined, road.closed);
     const ribbonMesh = new THREE.Mesh(ribbonGeo, roadMat);
     ribbonMesh.receiveShadow = !isSoftwareGl;
     group.add(ribbonMesh);
 
-    const leftBorderGeo = buildRoadSideStripGeometry(curve, divisions, road.width * 0.5, 0.44, lift - 0.035, 1);
+    const leftBorderGeo = buildRoadSideStripGeometry(curve, divisions, road.width * 0.5, 0.44, lift - 0.035, 1, undefined, road.closed);
     group.add(new THREE.Mesh(leftBorderGeo, roadBorderLeftMat));
 
-    const rightBorderGeo = buildRoadSideStripGeometry(curve, divisions, road.width * 0.5, 0.44, lift - 0.035, -1);
+    const rightBorderGeo = buildRoadSideStripGeometry(curve, divisions, road.width * 0.5, 0.44, lift - 0.035, -1, undefined, road.closed);
     group.add(new THREE.Mesh(rightBorderGeo, roadBorderRightMat));
 
     const centerGeo = buildRoadDashedLineGeometry(curve, divisions, 0.3, lift + 0.035);
@@ -341,10 +349,10 @@ export function buildTerrainAndNature(
     group.add(centerIsland);
   }
 
-  // 3a. ~1000m GO-KART PENINSULA CIRCUIT + RED/WHITE RACING CURBS ("Cordoli") + CHECKERED LINE
+  // 3a. ~1000m GO-KART PENINSULA CIRCUIT + RED/WHITE RACING CURBS ("Cordoli") + SAND RUNOFFS ("Vie di Fuga") + CHECKERED LINE
   const gkPts3 = GOKART_CONTROL_POINTS.map((p) => new THREE.Vector3(p.x, GOKART_TRACK_Y + 0.13, p.z));
   const gkCurve = new THREE.CatmullRomCurve3(gkPts3, true, 'catmullrom', 0.5);
-  const gkDivisions = 324;
+  const gkDivisions = 432;
 
   const gokartTrackMat = new THREE.MeshStandardMaterial({
     color: 0x2f333b,
@@ -354,10 +362,24 @@ export function buildTerrainAndNature(
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
   });
-  const gkRibbonGeo = buildRoadRibbonGeometry(gkCurve, gkDivisions, GOKART_TRACK_WIDTH, 0.0, GOKART_TRACK_Y + 0.13);
+  const gkRibbonGeo = buildRoadRibbonGeometry(gkCurve, gkDivisions, GOKART_TRACK_WIDTH, 0.0, GOKART_TRACK_Y + 0.13, true);
   const gkTrackMesh = new THREE.Mesh(gkRibbonGeo, gokartTrackMat);
   gkTrackMesh.receiveShadow = !isSoftwareGl;
   group.add(gkTrackMesh);
+
+  // Smooth gravel/sand runoff traps outside corner curbs ("Vie di fuga in sabbia")
+  const sandRunoffMat = new THREE.MeshStandardMaterial({
+    color: 0xe6d3a7,
+    roughness: 0.94,
+    metalness: 0.0,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const gkRunoffGeo = buildGokartSandRunoffGeometry(gkCurve, gkDivisions, GOKART_TRACK_WIDTH * 0.5 + 0.78, GOKART_TRACK_Y + 0.075);
+  const gkRunoffMesh = new THREE.Mesh(gkRunoffGeo, sandRunoffMat);
+  gkRunoffMesh.receiveShadow = !isSoftwareGl;
+  group.add(gkRunoffMesh);
 
   const curbMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -366,8 +388,8 @@ export function buildTerrainAndNature(
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
-  group.add(buildAlternatingCurbGeometry(gkCurve, gkDivisions, GOKART_TRACK_WIDTH * 0.5, 0.85, GOKART_TRACK_Y + 0.145, 1, curbMat));
-  group.add(buildAlternatingCurbGeometry(gkCurve, gkDivisions, GOKART_TRACK_WIDTH * 0.5, 0.85, GOKART_TRACK_Y + 0.145, -1, curbMat));
+  group.add(buildAlternatingCurbGeometry(gkCurve, gkDivisions, GOKART_TRACK_WIDTH * 0.5, 0.85, GOKART_TRACK_Y + 0.145, 1, curbMat, true));
+  group.add(buildAlternatingCurbGeometry(gkCurve, gkDivisions, GOKART_TRACK_WIDTH * 0.5, 0.85, GOKART_TRACK_Y + 0.145, -1, curbMat, true));
 
   const gkWhiteLineMat = new THREE.MeshBasicMaterial({
     color: 0xfaf7f0,
@@ -375,9 +397,25 @@ export function buildTerrainAndNature(
     polygonOffsetFactor: -3,
     polygonOffsetUnits: -3,
   });
-  const gkLeftLine = buildRoadSideStripGeometry(gkCurve, gkDivisions, GOKART_TRACK_WIDTH * 0.48, 0.22, 0.15, 1, GOKART_TRACK_Y);
-  const gkRightLine = buildRoadSideStripGeometry(gkCurve, gkDivisions, GOKART_TRACK_WIDTH * 0.48, 0.22, 0.15, -1, GOKART_TRACK_Y);
+  const gkLeftLine = buildRoadSideStripGeometry(gkCurve, gkDivisions, GOKART_TRACK_WIDTH * 0.48, 0.22, 0.15, 1, GOKART_TRACK_Y, true);
+  const gkRightLine = buildRoadSideStripGeometry(gkCurve, gkDivisions, GOKART_TRACK_WIDTH * 0.48, 0.22, 0.15, -1, GOKART_TRACK_Y, true);
   group.add(new THREE.Mesh(gkLeftLine, gkWhiteLineMat), new THREE.Mesh(gkRightLine, gkWhiteLineMat));
+
+  // 3 Painted Sector Checkpoint Timing Lines (visualizing the 3 invisible timing checkpoints)
+  const cpLineMat = new THREE.MeshBasicMaterial({
+    color: 0xffb511,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
+  });
+  for (const sNormTarget of [0.26, 0.52, 0.78]) {
+    const pt = sampleGokartPointAtS(sNormTarget * 1000);
+    const cpBar = new THREE.Mesh(new THREE.PlaneGeometry(GOKART_TRACK_WIDTH - 0.8, 0.42), cpLineMat);
+    cpBar.rotation.x = -Math.PI / 2;
+    cpBar.rotation.z = Math.atan2(pt.tx, pt.tz);
+    cpBar.position.set(pt.x, GOKART_TRACK_Y + 0.165, pt.z);
+    group.add(cpBar);
+  }
 
   // Checkered Start / Finish Line across the straight at GOKART_START_GATE
   const checkCanvas = document.createElement('canvas');
@@ -805,7 +843,7 @@ export function buildTerrainAndNature(
     if (Math.hypot(x - RISO_ZONE_POS.x, z - RISO_ZONE_POS.z) < 28) continue;
     if (Math.hypot(x - PIANO_ZONE_POS.x, z - PIANO_ZONE_POS.z) < 24) continue;
     if (tunnelCorridorMask(x, z) > 0.05) continue;
-    if (z < -158 && distanceToGokartTrack(x, z).dist < 9.5) continue;
+    if (z < -158 && distanceToGokartTrack(x, z).dist < Math.max(9.5, GOKART_MIN_OBSTACLE_CLEARANCE)) continue;
     if (Math.abs(x - GOKART_START_GATE.x) < 24 && Math.abs(z - GOKART_START_GATE.z) < 24) continue;
     treeSpots.push({ x, z, scale: 0.88 + rand() * 0.72 });
   }
@@ -1005,6 +1043,7 @@ export function buildTerrainAndNature(
       roadBorderRightMat.color.setHex(RISO_HEX.blue);
       rbCenterMat.color.setHex(RISO_HEX.green);
       gokartTrackMat.color.setHex(0x3a3e48);
+      sandRunoffMat.color.setHex(0xf2e4c7);
       tunnelWallMat.color.setHex(0xf1ece0);
       tunnelPortalMat.color.setHex(0xdfd4bd);
       tunnelCeilingMat.color.setHex(0x282b33);
@@ -1015,6 +1054,7 @@ export function buildTerrainAndNature(
       roadBorderRightMat.color.setHex(RALLY_HEX.dirt);
       rbCenterMat.color.setHex(RALLY_HEX.green);
       gokartTrackMat.color.setHex(0x2b2e35);
+      sandRunoffMat.color.setHex(0xdcc393);
       tunnelWallMat.color.setHex(0xc8bba4);
       tunnelPortalMat.color.setHex(0xb4a48a);
       tunnelCeilingMat.color.setHex(0x2d3038);
@@ -1122,12 +1162,24 @@ export function buildSoftTree(
   return tree;
 }
 
+function computeWrappedTangent(pts: THREE.Vector3[], i: number, closed: boolean): { nx: number; nz: number } {
+  const uniqueLen = closed ? pts.length - 1 : pts.length;
+  const idx = closed ? i % uniqueLen : i;
+  const prev = closed ? pts[(idx - 1 + uniqueLen) % uniqueLen] : pts[Math.max(0, idx - 1)];
+  const next = closed ? pts[(idx + 1) % uniqueLen] : pts[Math.min(pts.length - 1, idx + 1)];
+  const tx = next.x - prev.x;
+  const tz = next.z - prev.z;
+  const len = Math.hypot(tx, tz) || 1;
+  return { nx: -tz / len, nz: tx / len };
+}
+
 function buildRoadRibbonGeometry(
   curve: THREE.CatmullRomCurve3,
   divisions: number,
   width: number,
   yOffset: number,
-  fixedY?: number
+  fixedY?: number,
+  closed = false
 ): THREE.BufferGeometry {
   const half = width * 0.5;
   const positions: number[] = [];
@@ -1136,13 +1188,7 @@ function buildRoadRibbonGeometry(
 
   for (let i = 0; i < pts.length; i++) {
     const curr = pts[i];
-    const prev = pts[Math.max(0, i - 1)];
-    const next = pts[Math.min(pts.length - 1, i + 1)];
-    const tx = next.x - prev.x;
-    const tz = next.z - prev.z;
-    const len = Math.hypot(tx, tz) || 1;
-    const nx = -tz / len;
-    const nz = tx / len;
+    const { nx, nz } = computeWrappedTangent(pts, i, closed);
 
     const lx = curr.x + nx * half;
     const lz = curr.z + nz * half;
@@ -1176,7 +1222,8 @@ function buildRoadSideStripGeometry(
   stripWidth: number,
   yOffset: number,
   side: 1 | -1,
-  fixedY?: number
+  fixedY?: number,
+  closed = false
 ): THREE.BufferGeometry {
   const positions: number[] = [];
   const indices: number[] = [];
@@ -1184,13 +1231,9 @@ function buildRoadSideStripGeometry(
 
   for (let i = 0; i < pts.length; i++) {
     const curr = pts[i];
-    const prev = pts[Math.max(0, i - 1)];
-    const next = pts[Math.min(pts.length - 1, i + 1)];
-    const tx = next.x - prev.x;
-    const tz = next.z - prev.z;
-    const len = Math.hypot(tx, tz) || 1;
-    const nx = (-tz / len) * side;
-    const nz = (tx / len) * side;
+    const t = computeWrappedTangent(pts, i, closed);
+    const nx = t.nx * side;
+    const nz = t.nz * side;
 
     const ix = curr.x + nx * (innerOffset - 0.05);
     const iz = curr.z + nz * (innerOffset - 0.05);
@@ -1226,7 +1269,8 @@ function buildAlternatingCurbGeometry(
   curbWidth: number,
   fixedY: number,
   side: 1 | -1,
-  mat: THREE.Material
+  mat: THREE.Material,
+  closed = false
 ): THREE.Mesh {
   const positions: number[] = [];
   const colors: number[] = [];
@@ -1239,21 +1283,22 @@ function buildAlternatingCurbGeometry(
   for (let i = 0; i < pts.length - 1; i++) {
     const a = pts[i];
     const b = pts[i + 1];
-    const tx = b.x - a.x;
-    const tz = b.z - a.z;
-    const len = Math.hypot(tx, tz) || 1;
-    const nx = (-tz / len) * side;
-    const nz = (tx / len) * side;
+    const ta = computeWrappedTangent(pts, i, closed);
+    const tb = computeWrappedTangent(pts, i + 1, closed);
+    const nax = ta.nx * side;
+    const naz = ta.nz * side;
+    const nbx = tb.nx * side;
+    const nbz = tb.nz * side;
 
-    const axIn = a.x + nx * innerOffset;
-    const azIn = a.z + nz * innerOffset;
-    const axOut = a.x + nx * (innerOffset + curbWidth);
-    const azOut = a.z + nz * (innerOffset + curbWidth);
+    const axIn = a.x + nax * innerOffset;
+    const azIn = a.z + naz * innerOffset;
+    const axOut = a.x + nax * (innerOffset + curbWidth);
+    const azOut = a.z + naz * (innerOffset + curbWidth);
 
-    const bxIn = b.x + nx * innerOffset;
-    const bzIn = b.z + nz * innerOffset;
-    const bxOut = b.x + nx * (innerOffset + curbWidth);
-    const bzOut = b.z + nz * (innerOffset + curbWidth);
+    const bxIn = b.x + nbx * innerOffset;
+    const bzIn = b.z + nbz * innerOffset;
+    const bxOut = b.x + nbx * (innerOffset + curbWidth);
+    const bzOut = b.z + nbz * (innerOffset + curbWidth);
 
     positions.push(
       axIn, fixedY, azIn,
@@ -1279,6 +1324,81 @@ function buildAlternatingCurbGeometry(
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return new THREE.Mesh(geo, mat);
+}
+
+/**
+ * Builds crisp gravel/sand runoff trap strips ("vie di fuga in sabbia") outside curved sections of the Go-Kart track.
+ */
+function buildGokartSandRunoffGeometry(
+  curve: THREE.CatmullRomCurve3,
+  divisions: number,
+  innerOffset: number,
+  fixedY: number
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const pts = curve.getSpacedPoints(divisions);
+  const uniqueLen = pts.length - 1;
+  let vertOffset = 0;
+
+  const sampleTrapAt = (i: number): { outerSide: 1 | -1; width: number } => {
+    const idx = ((i % uniqueLen) + uniqueLen) % uniqueLen;
+    const prev = pts[(idx - 1 + uniqueLen) % uniqueLen];
+    const curr = pts[idx];
+    const next = pts[(idx + 1) % uniqueLen];
+    const t1x = curr.x - prev.x;
+    const t1z = curr.z - prev.z;
+    const t2x = next.x - curr.x;
+    const t2z = next.z - curr.z;
+    const len1 = Math.hypot(t1x, t1z) || 1;
+    const len2 = Math.hypot(t2x, t2z) || 1;
+    const cross = (t1x / len1) * (t2z / len2) - (t1z / len1) * (t2x / len2);
+    const dot = Math.max(-1, Math.min(1, (t1x / len1) * (t2x / len2) + (t1z / len1) * (t2z / len2)));
+    const arc = (len1 + len2) * 0.5 || 1;
+    const curv = Math.atan2(cross, dot) / arc;
+    const absCurv = Math.abs(curv);
+    const outerSide: 1 | -1 = curv >= 0 ? -1 : 1;
+    const width = absCurv >= 0.011 ? Math.min(9.8, 3.8 + absCurv * 140) : 0;
+    return { outerSide, width };
+  };
+
+  for (let i = 0; i < uniqueLen; i++) {
+    const tA = sampleTrapAt(i);
+    const tB = sampleTrapAt(i + 1);
+    if (tA.width <= 0.2 && tB.width <= 0.2) continue;
+
+    const side = tA.width >= tB.width ? tA.outerSide : tB.outerSide;
+    const wA = tA.outerSide === side ? tA.width : 0;
+    const wB = tB.outerSide === side ? tB.width : 0;
+    const a = pts[i];
+    const b = pts[i + 1];
+    const na = computeWrappedTangent(pts, i, true);
+    const nb = computeWrappedTangent(pts, i + 1, true);
+    const nax = na.nx * side;
+    const naz = na.nz * side;
+    const nbx = nb.nx * side;
+    const nbz = nb.nz * side;
+
+    positions.push(
+      a.x + nax * innerOffset, fixedY, a.z + naz * innerOffset,
+      a.x + nax * (innerOffset + wA), fixedY, a.z + naz * (innerOffset + wA),
+      b.x + nbx * innerOffset, fixedY, b.z + nbz * innerOffset,
+      b.x + nbx * (innerOffset + wB), fixedY, b.z + nbz * (innerOffset + wB)
+    );
+
+    if (side === 1) {
+      indices.push(vertOffset, vertOffset + 1, vertOffset + 2, vertOffset + 1, vertOffset + 3, vertOffset + 2);
+    } else {
+      indices.push(vertOffset, vertOffset + 2, vertOffset + 1, vertOffset + 1, vertOffset + 2, vertOffset + 3);
+    }
+    vertOffset += 4;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
 }
 
 function buildRoadDashedLineGeometry(

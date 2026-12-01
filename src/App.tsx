@@ -346,10 +346,13 @@ export default function App() {
       : 'title';
     document.body.dataset.theme = themeStyle;
     if (engineRef.current) {
-      engineRef.current.setPaused(
-        viewMode === 'museum' || activeModal === 'bowling' || activeModal === 'cans'
-      );
+      const shouldPause =
+        viewMode === 'museum' || activeModal === 'bowling' || activeModal === 'cans';
+      engineRef.current.setPaused(shouldPause);
       engineRef.current.setMode(started ? (isModalOrMuseum ? 'modal' : 'playing') : 'title');
+    }
+    if (viewMode === 'museum') {
+      audioSynth.silenceEngine();
     }
   }, [started, activeModal, viewMode, themeStyle]);
 
@@ -460,7 +463,9 @@ export default function App() {
 
   // Mount/Dispose 3D Interior Museum Engine when viewMode === 'museum'
   useEffect(() => {
-    if (viewMode !== 'museum' || !museumData) return;
+    if (viewMode !== 'museum') return;
+    audioSynth.silenceEngine();
+    if (!museumData) return;
     const el = museumMountRef.current;
     if (!el) return;
 

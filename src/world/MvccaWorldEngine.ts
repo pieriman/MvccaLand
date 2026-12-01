@@ -39,10 +39,19 @@ import { buildMvccaHelicopter, HelicopterRig } from './helicopterBuilder';
 import { audioSynth } from './audioSynth';
 import { ChiusiWeather, classifySeaState } from '../services/weatherService';
 import {
+  GOKART_TRACK_Y,
   LapTrackerState,
   createLapTrackerState,
+  getSurfaceSpeedMultiplier,
   stepLapTracker,
 } from './gokartTrack';
+import {
+  AiKartState,
+  applyPlayerBumpToKart,
+  createAiKartsState,
+  stepGokartAi,
+} from './gokartAi';
+import { AiKartVisualRig, buildAiKartVisual } from './gokartBuilder';
 
 export interface EngineCallbacks {
   onHudUpdate: (snap: WorldHudSnapshot) => void;
@@ -105,10 +114,15 @@ export class MvccaWorldEngine {
 
   // Gentle acceleration & Reward perks
   private throttleRamp = 0;
+  private currentHasThrottle = false;
   private boostUnlocked = false;
   private confettiTrailUnlocked = false;
   private turboActiveTimer = 0;
   private turboCooldownTimer = 0;
+
+  // 4 Autonomous Racing AI Go-Karts
+  private aiKarts: AiKartState[] = [];
+  private aiKartRigs: AiKartVisualRig[] = [];
 
   // Splash & Thrown Ball Pool
   private splashParticles!: THREE.InstancedMesh;
@@ -459,6 +473,15 @@ export class MvccaWorldEngine {
 
     this.wildlife = buildWildlifeSystem();
     this.scene.add(this.wildlife.group);
+
+    this.aiKarts = createAiKartsState();
+    this.aiKartRigs = this.aiKarts.map((k) => {
+      const rig = buildAiKartVisual(k, this.isSoftwareGl);
+      rig.root.position.set(k.worldX, GOKART_TRACK_Y + 0.13, k.worldZ);
+      rig.root.rotation.y = k.yaw;
+      this.scene.add(rig.root);
+      return rig;
+    });
 
     this.helicopter = buildMvccaHelicopter();
     this.scene.add(this.helicopter.group);
@@ -843,7 +866,9 @@ export class MvccaWorldEngine {
 
   public setPaused(paused: boolean): void {
     this.paused = paused;
-    if (!paused) {
+    if (paused) {
+      audioSynth.silenceEngine();
+    } else {
       this.lastTime = performance.now();
     }
   }
@@ -853,6 +878,8 @@ export class MvccaWorldEngine {
     this.mode = next;
     if (next !== 'playing') {
       this.keys.clear();
+      this.currentHasThrottle = false;
+      audioSynth.silenceEngine();
     }
     if (wasTitle && next === 'playing' && this.chassisBody) {
       this.orbitYawOffset = 0;
@@ -925,6 +952,7 @@ export class MvccaWorldEngine {
     this.landmarks.applyTheme(theme);
     this.helicopter.applyTheme(theme);
     this.rebuildVehicleVisual();
+    this.aiKartRigs.forEach((rig) => setInkEdgesVisible(rig.root, isRiso));
     setInkEdgesVisible(this.scene, isRiso);
 
     for (const rp of this.landmarks.rallyPhysicsProps) {
@@ -1472,6 +1500,42 @@ export class MvccaWorldEngine {
     }
     this.wildlife.update(dt, this.elapsed);
 
+    // Step 4 AI Go-Karts along continuous 1000m circuit & check player bumper collisions
+    stepGokartAi(this.aiKarts, dt, this.elapsed);
+    for (let i = 0; i < this.aiKarts.length; i++) {
+      const k = this.aiKarts[i];
+      const rig = this.aiKartRigs[i];
+      if (!rig) continue;
+      rig.root.position.set(k.worldX, GOKART_TRACK_Y + 0.13, k.worldZ);
+      rig.root.rotation.y = k.yaw;
+      rig.frontWheelLeftPivot.rotation.y = k.steerAngle;
+      rig.frontWheelRightPivot.rotation.y = k.steerAngle;
+      for (const wm of rig.wheelMeshes) {
+        wm.rotation.x = k.wheelSpin;
+      }
+
+      if (this.heliPhase === 'idle' && Math.abs(this.chassisBody.position.y - GOKART_TRACK_Y) < 2.8) {
+        const bump = applyPlayerBumpToKart(
+          k,
+          this.chassisBody.position.x,
+          this.chassisBody.position.z,
+          this.chassisBody.velocity.x,
+          this.chassisBody.velocity.z
+        );
+        if (bump.hit) {
+          this.chassisBody.position.x += bump.pushPlayerX;
+          this.chassisBody.position.z += bump.pushPlayerZ;
+          this.chassisBody.velocity.x *= 0.86;
+          this.chassisBody.velocity.z *= 0.86;
+          if (bump.impactSpeed > 6) {
+            audioSynth.playImpact(Math.min(1.8, bump.impactSpeed * 0.12));
+          } else {
+            audioSynth.playPlasticClack();
+          }
+        }
+      }
+    }
+
     for (const c of this.landmarks.crystals) {
       if (!c.mesh.visible) continue;
       c.mesh.rotation.y = this.elapsed * 1.9;
@@ -1558,14 +1622,12 @@ export class MvccaWorldEngine {
     if (this.themeStyle === 'riso' || this.confettiTrailUnlocked) {
       this.updateInkTrails();
     }
-    if (this.themeStyle === 'rally') {
-      this.updateDustPuffs(dt);
-    }
+    this.updateDustPuffs(dt);
     this.updateSplashParticles(dt);
     this.updateWeatherStationAndRain(dt);
     this.updateFireworks(dt);
 
-    // 6. Crystal pickup, Cow Moo/Bump, Pond Duck Quack & Giant 3D Piano Keys
+    // 6. Crystal pickup, Interactive Cow Dodge/Moo/Pink Poop, Pond Duck Quack & Giant 3D Piano Keys
     const px = this.chassisBody.position.x;
     const py = this.chassisBody.position.y;
     const pz = this.chassisBody.position.z;
@@ -1581,13 +1643,22 @@ export class MvccaWorldEngine {
 
     const speedMs = this.chassisBody.velocity.length();
     if (this.cowCooldown <= 0 && this.heliPhase === 'idle') {
-      for (const cowPos of this.wildlife.getCowPositions()) {
+      const cowPositions = this.wildlife.getCowPositions();
+      for (let ci = 0; ci < cowPositions.length; ci++) {
+        const cowPos = cowPositions[ci];
         const dCow = Math.hypot(px - cowPos.x, pz - cowPos.z);
-        if (dCow < 4.2 && py < 6.0) {
-          this.cowCooldown = 1.1;
+        if (dCow < 3.8 && py < 6.0) {
+          this.cowCooldown = 0.85;
+          const res = this.wildlife.bumpCow(ci, px, pz, 0.35);
           audioSynth.playCowMoo();
-          if (dCow < 2.25 && speedMs > 1.4) {
-            this.chassisBody.velocity.y += 2.2;
+          if (res.droppedPoop) {
+            window.setTimeout(() => audioSynth.playPlop(), 90);
+          }
+          if (dCow < 2.35 && speedMs > 1.2) {
+            const awayX = (px - cowPos.x) / (dCow || 1);
+            const awayZ = (pz - cowPos.z) / (dCow || 1);
+            this.chassisBody.velocity.x = this.chassisBody.velocity.x * 0.65 + awayX * 2.8;
+            this.chassisBody.velocity.z = this.chassisBody.velocity.z * 0.65 + awayZ * 2.8;
           }
           break;
         }
@@ -1673,7 +1744,14 @@ export class MvccaWorldEngine {
     const onGround = inTunnel
       ? py < TUNNEL_FLOOR_Y + 2.2
       : Math.abs(py - tunnelFloorHeightAt(px, pz)) < 2.4 || py > SCHOOL_HEIGHT - 1.2;
-    audioSynth.updateEngine(speedKmh, this.heliPhase !== 'idle', surf, onGround);
+    audioSynth.updateEngine(
+      speedKmh,
+      this.heliPhase !== 'idle',
+      surf,
+      onGround,
+      this.currentHasThrottle,
+      this.paused || this.mode !== 'playing'
+    );
 
     this.hudEmitAccum += dt;
     if (this.hudEmitAccum >= 0.1) {
@@ -1759,11 +1837,31 @@ export class MvccaWorldEngine {
       this.throttleRamp = 0;
     }
 
+    this.currentHasThrottle =
+      canDrive && (Math.abs(accelInput) > 0.03 || this.turboActiveTimer > 0);
+
+    // Progressive off-asphalt surface speed limits (~40% on Go-Kart sand traps, ~60% on grass/wheat)
+    const p = this.chassisBody.position;
+    const inTun = isPointInTunnel(p.x, p.y, p.z);
+    const surf = inTun ? 'road' : getSurfaceType(p.x, p.z);
+    const surfaceMult = getSurfaceSpeedMultiplier(surf);
+    const baseTopSpeedMs = 26.5 * this.config.driveSpeed * (this.turboActiveTimer > 0 ? 1.45 : 1.0);
+    const surfaceSpeedCapMs = baseTopSpeedMs * surfaceMult;
+    const horizSpeed = Math.hypot(this.chassisBody.velocity.x, this.chassisBody.velocity.z);
+    if (!inTun && surfaceMult < 0.99 && horizSpeed > surfaceSpeedCapMs) {
+      const bleed = Math.exp(-dt * (surf === 'sand' ? 4.4 : 2.8));
+      const nextHoriz = surfaceSpeedCapMs + (horizSpeed - surfaceSpeedCapMs) * bleed;
+      const ratio = nextHoriz / (horizSpeed || 1);
+      this.chassisBody.velocity.x *= ratio;
+      this.chassisBody.velocity.z *= ratio;
+    }
+
     const speed = this.chassisBody.velocity.length();
     const turboMult = this.turboActiveTimer > 0 ? 1.72 : 1.0;
     // Gentle initial push below 7 m/s, ramping up cleanly for hills & cruising speed
     const progressiveForceScale = 0.56 + 0.44 * Math.min(1, speed / 9.0);
-    const maxForce = 1080 * this.config.driveSpeed * progressiveForceScale * turboMult;
+    const offRoadPushScale = horizSpeed > surfaceSpeedCapMs * 0.92 ? 0.12 : 0.65 + 0.35 * surfaceMult;
+    const maxForce = 1080 * this.config.driveSpeed * progressiveForceScale * turboMult * offRoadPushScale;
     const maxSteer = 0.52;
     this.lastSteerInput = steerInput;
     // Note: in cannon-es RaycastVehicle with indexRightAxis=0 & indexUpAxis=1,
@@ -1998,12 +2096,22 @@ export class MvccaWorldEngine {
     this.dustCooldown = Math.max(0, this.dustCooldown - dt);
     const speed = this.chassisBody.velocity.length();
     const p = this.chassisBody.position;
-    const refH = isPointInTunnel(p.x, p.y, p.z) ? TUNNEL_FLOOR_Y : groundHeightAt(p.x, p.z);
+    const inTun = isPointInTunnel(p.x, p.y, p.z);
+    const surf = inTun ? 'road' : getSurfaceType(p.x, p.z);
+    const refH = inTun ? TUNNEL_FLOOR_Y : groundHeightAt(p.x, p.z);
     const nearGround = p.y - refH < 1.7;
-    const drifting = Math.abs(this.lastSteerInput) > 0.15 || speed > 8.0;
+    const onSand = surf === 'sand';
+    const drifting = Math.abs(this.lastSteerInput) > 0.15 || speed > 8.0 || onSand;
 
-    if (this.heliPhase === 'idle' && nearGround && speed > 4.2 && drifting && this.dustCooldown <= 0) {
-      this.dustCooldown = 0.045;
+    if (
+      (this.themeStyle === 'rally' || onSand) &&
+      this.heliPhase === 'idle' &&
+      nearGround &&
+      speed > (onSand ? 2.4 : 4.2) &&
+      drifting &&
+      this.dustCooldown <= 0
+    ) {
+      this.dustCooldown = onSand ? 0.038 : 0.045;
       for (const rearIdx of [2, 3]) {
         const wt = this.vehicle.wheelInfos[rearIdx].worldTransform;
         this.spawnDustPuff(wt.position.x, wt.position.y - 0.25, wt.position.z);
@@ -2026,6 +2134,7 @@ export class MvccaWorldEngine {
       this._dummy.updateMatrix();
       this.dustMesh.setMatrixAt(i, this._dummy.matrix);
     }
+    this.dustMesh.visible = this.themeStyle === 'rally' || anyActive;
     if (anyActive) this.dustMesh.instanceMatrix.needsUpdate = true;
   }
 

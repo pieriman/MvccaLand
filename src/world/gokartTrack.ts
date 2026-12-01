@@ -10,10 +10,14 @@ export interface TrackSamplePoint {
   sNorm: number;
   tx: number;
   tz: number;
+  nx: number;
+  nz: number;
+  curvature: number;
 }
 
 export const GOKART_TRACK_WIDTH = 12.0;
 export const GOKART_TRACK_Y = 2.6;
+export const GOKART_MIN_OBSTACLE_CLEARANCE = 6.0;
 export const GOKART_ZONE_CENTER: TrackPoint2D = { x: 0, z: -266 };
 
 // Access road linking North Coastal Roundabout (0, -138) to Go-Kart Paddock (0, -182)
@@ -83,19 +87,36 @@ function sampleClosedCatmullRom(pts: TrackPoint2D[], stepsPerSeg = 18): TrackSam
   const closingLen = Math.hypot(raw[0].x - raw[raw.length - 1].x, raw[0].z - raw[raw.length - 1].z);
   totalLen += closingLen;
 
-  return raw.map((pt, i) => {
+  const tangents = raw.map((_, i) => {
     const prev = raw[(i - 1 + raw.length) % raw.length];
     const next = raw[(i + 1) % raw.length];
     const dx = next.x - prev.x;
     const dz = next.z - prev.z;
     const len = Math.hypot(dx, dz) || 1;
+    return { tx: dx / len, tz: dz / len };
+  });
+
+  return raw.map((pt, i) => {
+    const prevT = tangents[(i - 1 + raw.length) % raw.length];
+    const nextT = tangents[(i + 1) % raw.length];
+    const prevP = raw[(i - 1 + raw.length) % raw.length];
+    const nextP = raw[(i + 1) % raw.length];
+    const arcStep = Math.hypot(nextP.x - prevP.x, nextP.z - prevP.z) || 1;
+    const { tx, tz } = tangents[i];
+    // Signed curvature: positive = turning toward (+nx, +nz) = left normal (-tz, tx)
+    const cross = prevT.tx * nextT.tz - prevT.tz * nextT.tx;
+    const dot = Math.max(-1, Math.min(1, prevT.tx * nextT.tx + prevT.tz * nextT.tz));
+    const dAngle = Math.atan2(cross, dot);
     return {
       x: pt.x,
       z: pt.z,
       s: cumLen[i],
       sNorm: cumLen[i] / totalLen,
-      tx: dx / len,
-      tz: dz / len,
+      tx,
+      tz,
+      nx: -tz,
+      nz: tx,
+      curvature: dAngle / arcStep,
     };
   });
 }
@@ -115,6 +136,50 @@ export const GOKART_START_GATE = {
   halfWidth: GOKART_TRACK_WIDTH * 0.72,
   rotY: Math.PI / 2,
 };
+
+/**
+ * Samples position, unit tangent, unit left normal (-tz, tx), and signed curvature
+ * smoothly along the closed ~1000m loop at distance `sMeters`.
+ */
+export function sampleGokartPointAtS(sMeters: number): TrackSamplePoint {
+  const samples = GOKART_TRACK_SAMPLES;
+  const total = GOKART_TRACK_LENGTH_M;
+  const sWrap = ((sMeters % total) + total) % total;
+
+  // Binary search on monotonically increasing sample.s
+  let lo = 0;
+  let hi = samples.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (samples[mid].s <= sWrap) lo = mid;
+    else hi = mid - 1;
+  }
+
+  const a = samples[lo];
+  const b = samples[(lo + 1) % samples.length];
+  const segStartS = a.s;
+  const segEndS = lo === samples.length - 1 ? total : b.s;
+  const segLen = Math.max(1e-4, segEndS - segStartS);
+  const t = Math.max(0, Math.min(1, (sWrap - segStartS) / segLen));
+
+  const txRaw = a.tx + (b.tx - a.tx) * t;
+  const tzRaw = a.tz + (b.tz - a.tz) * t;
+  const tLen = Math.hypot(txRaw, tzRaw) || 1;
+  const tx = txRaw / tLen;
+  const tz = tzRaw / tLen;
+
+  return {
+    x: a.x + (b.x - a.x) * t,
+    z: a.z + (b.z - a.z) * t,
+    s: sWrap,
+    sNorm: sWrap / total,
+    tx,
+    tz,
+    nx: -tz,
+    nz: tx,
+    curvature: a.curvature + (b.curvature - a.curvature) * t,
+  };
+}
 
 function pointToSegmentDist(
   px: number,
@@ -163,11 +228,59 @@ export function distanceToGokartTrack(x: number, z: number): {
   };
 }
 
+/**
+ * Returns true when (x, z) lies inside a sand/gravel runoff trap ("via di fuga")
+ * immediately outside the red/white curbs on corners of the Go-Kart circuit.
+ */
+export function isInGokartRunoffSand(x: number, z: number): boolean {
+  if (z > -162 || z < -378 || Math.abs(x) > 188) return false;
+  const { dist, closestIdx } = distanceToGokartTrack(x, z);
+  // Outside the 0.85m curb and within max gravel trap outer border
+  if (dist < 0.72 || dist > 10.5) return false;
+
+  const sample = GOKART_TRACK_SAMPLES[closestIdx];
+  const curv = sample.curvature;
+  const absCurv = Math.abs(curv);
+  if (absCurv < 0.011) return false;
+
+  // Signed lateral position relative to left normal (+nx, +nz):
+  // curvature > 0 curves toward +normal, so the OUTSIDE of the corner is -normal.
+  const lat = (x - sample.x) * sample.nx + (z - sample.z) * sample.nz;
+  const isOuterSide = curv > 0 ? lat < -0.5 : lat > 0.5;
+  if (!isOuterSide) return false;
+
+  const trapWidth = Math.min(10.2, 4.8 + absCurv * 145);
+  return dist <= trapWidth;
+}
+
+export type DrivableSurface = 'road' | 'parking' | 'sand' | 'grass' | 'wheat' | 'water' | 'pond';
+
+/**
+ * Top-speed multiplier per ground surface so off-track sand traps (40%) and grass (60%)
+ * genuinely penalize corner-cutting on the Go-Kart track and meadows.
+ */
+export function getSurfaceSpeedMultiplier(surface: DrivableSurface): number {
+  switch (surface) {
+    case 'sand':
+      return 0.4;
+    case 'grass':
+    case 'wheat':
+      return 0.6;
+    case 'water':
+    case 'pond':
+      return 0.35;
+    case 'road':
+    case 'parking':
+    default:
+      return 1.0;
+  }
+}
+
 export function isInGokartZone(x: number, z: number, y = GOKART_TRACK_Y): boolean {
   if (y > 9.5) return false;
   if (z > -162) return false;
-  if (Math.abs(x) > 175) return false;
-  return z >= -365;
+  if (Math.abs(x) > 182) return false;
+  return z >= -372;
 }
 
 export interface LapTrackerState {
@@ -177,8 +290,9 @@ export interface LapTrackerState {
   bestLapMs: number | null;
   lastLapMs: number | null;
   lapCount: number;
-  sector1Visited: boolean;
-  sector2Visited: boolean;
+  checkpoint1Visited: boolean;
+  checkpoint2Visited: boolean;
+  checkpoint3Visited: boolean;
 }
 
 export interface LapEvent {
@@ -196,8 +310,9 @@ export function createLapTrackerState(bestLapMs: number | null = null): LapTrack
     bestLapMs,
     lastLapMs: null,
     lapCount: 0,
-    sector1Visited: false,
-    sector2Visited: false,
+    checkpoint1Visited: false,
+    checkpoint2Visited: false,
+    checkpoint3Visited: false,
   };
 }
 
@@ -238,8 +353,9 @@ export function stepLapTracker(
         inZone: false,
         lapRunning: false,
         currentLapMs: 0,
-        sector1Visited: false,
-        sector2Visited: false,
+        checkpoint1Visited: false,
+        checkpoint2Visited: false,
+        checkpoint3Visited: false,
       },
       event: null,
     };
@@ -252,17 +368,22 @@ export function stepLapTracker(
   };
   let event: LapEvent | null = null;
 
+  // Validate 3 invisible intermediate track checkpoints so laps cannot be shortcutted
   if (next.lapRunning) {
-    const { sNorm } = distanceToGokartTrack(currX, currZ);
-    if (sNorm >= 0.28 && sNorm <= 0.48) next.sector1Visited = true;
-    if (sNorm >= 0.56 && sNorm <= 0.78) next.sector2Visited = true;
+    const { sNorm, dist } = distanceToGokartTrack(currX, currZ);
+    if (dist <= 9.5) {
+      if (sNorm >= 0.20 && sNorm <= 0.34) next.checkpoint1Visited = true;
+      if (sNorm >= 0.45 && sNorm <= 0.60) next.checkpoint2Visited = true;
+      if (sNorm >= 0.72 && sNorm <= 0.86) next.checkpoint3Visited = true;
+    }
   }
 
   if (crossedStartFinishGate(prevX, prevZ, currX, currZ)) {
     if (
       next.lapRunning &&
-      next.sector1Visited &&
-      next.sector2Visited &&
+      next.checkpoint1Visited &&
+      next.checkpoint2Visited &&
+      next.checkpoint3Visited &&
       next.currentLapMs >= 10_000
     ) {
       const completedMs = Math.round(next.currentLapMs);
@@ -275,8 +396,9 @@ export function stepLapTracker(
         lastLapMs: completedMs,
         bestLapMs: isNewBest ? completedMs : next.bestLapMs,
         lapCount: next.lapCount + 1,
-        sector1Visited: false,
-        sector2Visited: false,
+        checkpoint1Visited: false,
+        checkpoint2Visited: false,
+        checkpoint3Visited: false,
       };
       event = {
         type: 'lap_complete',
@@ -289,8 +411,9 @@ export function stepLapTracker(
         ...next,
         lapRunning: true,
         currentLapMs: 0,
-        sector1Visited: false,
-        sector2Visited: false,
+        checkpoint1Visited: false,
+        checkpoint2Visited: false,
+        checkpoint3Visited: false,
       };
       event = { type: 'lap_started' };
     }

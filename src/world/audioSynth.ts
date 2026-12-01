@@ -52,22 +52,28 @@ class MvccaAudioSynth {
         void this.ctx.resume();
       }
       if (this.engineGain && this.ctx) {
-        this.engineGain.gain.setTargetAtTime(0.032, this.ctx.currentTime, 0.1);
+        this.engineGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
       }
       this.playTone(520, 0.08, 'triangle', 0.08);
     } else {
       this.stopSustainedChord();
-      if (this.engineGain && this.ctx) {
-        this.engineGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
-      }
-      if (this.grassGain && this.ctx) {
-        this.grassGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
-      }
-      if (this.rotorGain && this.ctx) {
-        this.rotorGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
-      }
+      this.silenceEngine();
     }
     return this.enabled;
+  }
+
+  public silenceEngine(): void {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    if (this.engineGain) {
+      this.engineGain.gain.setTargetAtTime(0, t, 0.04);
+    }
+    if (this.grassGain) {
+      this.grassGain.gain.setTargetAtTime(0, t, 0.04);
+    }
+    if (this.rotorGain) {
+      this.rotorGain.gain.setTargetAtTime(0, t, 0.04);
+    }
   }
 
   private ensureContext(): void {
@@ -125,14 +131,27 @@ class MvccaAudioSynth {
     speedKmh: number,
     helicopterActive: boolean,
     surface: 'road' | 'parking' | 'grass' | 'wheat' | 'sand' | 'water' | 'pond' = 'road',
-    onGround = true
+    onGround = true,
+    hasThrottleInput = false,
+    isPaused = false
   ): void {
     if (!this.enabled || !this.ctx || !this.engineOsc || !this.engineGain) return;
     const t = this.ctx.currentTime;
-    const freq = 48 + Math.min(125, speedKmh * 1.55);
+
+    if (isPaused) {
+      this.silenceEngine();
+      return;
+    }
+
+    const isMovingOrRevving = speedKmh >= 1 || hasThrottleInput;
+    const freq = 48 + Math.min(125, speedKmh * 1.55) + (hasThrottleInput && speedKmh < 4 ? 12 : 0);
     this.engineOsc.frequency.setTargetAtTime(freq, t, 0.08);
-    const vol = helicopterActive ? 0.01 : 0.022 + Math.min(0.038, speedKmh * 0.0005);
-    this.engineGain.gain.setTargetAtTime(vol, t, 0.08);
+    const vol = helicopterActive
+      ? 0.008
+      : isMovingOrRevving
+        ? 0.016 + Math.min(0.042, speedKmh * 0.00055) + (hasThrottleInput ? 0.008 : 0)
+        : 0;
+    this.engineGain.gain.setTargetAtTime(vol, t, 0.07);
 
     // Grass / off-road rustle proportional to speed
     if (this.grassGain) {
@@ -330,6 +349,25 @@ class MvccaAudioSynth {
     g.connect(this.ctx.destination);
     osc.start(t);
     osc.stop(t + 0.72);
+  }
+
+  /**
+   * Playful cartoon "Plop" bubble pop SFX for cow pink poop drops.
+   */
+  public playPlop(): void {
+    if (!this.enabled || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(185, t);
+    osc.frequency.exponentialRampToValueAtTime(430, t + 0.085);
+    g.gain.setValueAtTime(0.12, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.095);
+    osc.connect(g);
+    g.connect(this.ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.1);
   }
 
   /**
