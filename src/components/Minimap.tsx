@@ -187,23 +187,23 @@ export const Minimap: React.FC<Props> = ({
       onClick={onOpenMap}
       aria-label="Apri mappa radar grande"
       className={`${
-        isRiso ? 'riso-box-blue p-1.5' : 'riso-box p-2 rounded-2xl'
-      } text-left pointer-events-auto cursor-pointer group`}
+        isRiso ? 'riso-box-blue p-1.5' : 'riso-box p-1.5 sm:p-2 rounded-2xl'
+      } text-left pointer-events-auto cursor-pointer group shrink-0`}
     >
       <canvas
         ref={canvasRef}
         width={132}
         height={132}
-        className={`block w-[108px] h-[108px] sm:w-[132px] sm:h-[132px] ${isRiso ? '' : 'rounded-xl'}`}
+        className={`block w-[94px] h-[94px] sm:w-[132px] sm:h-[132px] ${isRiso ? '' : 'rounded-xl'}`}
       />
-      <div className="px-0.5 pt-1 flex items-center justify-between gap-3 text-[10px] font-extrabold uppercase">
+      <div className="px-0.5 pt-1 flex items-center justify-between gap-1.5 sm:gap-3 text-[9px] sm:text-[10px] font-extrabold uppercase whitespace-nowrap">
         <span>{isRiso ? 'Planimetria' : 'Chiusi'}</span>
         <span
           className={`${
             isRiso ? 'text-[#FF48B0]' : 'text-[#E85D4A]'
           } group-hover:underline`}
         >
-          {isRiso ? 'Mappa Riso' : 'Mappa Valle'}
+          {isRiso ? 'Mappa Riso' : 'Mappa'}
         </span>
       </div>
     </button>

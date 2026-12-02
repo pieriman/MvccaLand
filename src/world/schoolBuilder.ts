@@ -5,7 +5,6 @@ import { PARKING_POS, SCHOOL_HEIGHT, SCHOOL_POS } from './terrainMath';
 import {
   RISO_HEX,
   addInkEdges,
-  createMvccaLogoTexture,
   createRisoColorDensityBarTexture,
   createSchoolFacadeTexture,
 } from './materials';
@@ -45,7 +44,9 @@ export function buildSchoolComplex(
   const facadeTex3Story = createSchoolFacadeTexture(3, 8, maxAniso);
   const facadeTexSide = createSchoolFacadeTexture(3, 4, maxAniso);
   const facadeTexTower = createSchoolFacadeTexture(4, 3, maxAniso);
-  const logoTex = createMvccaLogoTexture(maxAniso);
+  const externalLogoTex = new THREE.TextureLoader().load('/assets/aistudio/logo-v2_0104d3a5.png');
+  externalLogoTex.colorSpace = THREE.SRGBColorSpace;
+  externalLogoTex.anisotropy = maxAniso;
   const densityBarTex = createRisoColorDensityBarTexture(maxAniso);
 
   const wallMatLong = new THREE.MeshStandardMaterial({
@@ -203,15 +204,28 @@ export function buildSchoolComplex(
   blueBand.position.set(pavX + 0.15, pavY - 0.5, pavZ - 0.15);
   group.add(blueBand);
 
-  // MVCCA Logo mounted prominently on the parking-facing (-X) school wall (no emissive white washout!)
-  const logoMat = new THREE.MeshStandardMaterial({
-    map: logoTex,
-    roughness: 0.62,
+  // Discrete MVCCA logo plaque on pure white backing mounted flush on the parking-facing (-X) school wall
+  const logoBackingMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.72,
   });
-  const logoSign = new THREE.Mesh(new THREE.BoxGeometry(0.3, 4.6, 9.2), logoMat);
-  logoSign.position.set(baseX - wingLen / 2 - 0.25, baseY + 5.6, baseZ - 2);
-  addInkEdges(logoSign);
+  const logoSign = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.0, 4.0), logoBackingMat);
+  logoSign.position.set(baseX - wingLen / 2 - 0.14, baseY + 4.8, baseZ - 2);
   group.add(logoSign);
+
+  const logoFaceMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: externalLogoTex,
+    transparent: true,
+    alphaTest: 0.04,
+    roughness: 0.65,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+  });
+  const logoPlane = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 1.75), logoFaceMat);
+  logoPlane.rotation.y = -Math.PI / 2;
+  logoPlane.position.set(baseX - wingLen / 2 - 0.23, baseY + 4.8, baseZ - 2);
+  group.add(logoPlane);
 
   // Adjacent Paved Parking Lot on the left (-30, 11.5, -46)
   const lotW = 24;
@@ -267,15 +281,6 @@ export function buildSchoolComplex(
   risoSpecimenGroup.add(lotDensityStrip);
 
   group.add(risoSpecimenGroup);
-
-  // Glowing parking-zone archway / totem "ULTIMO PIANO MVCCA"
-  const totem = new THREE.Mesh(
-    new THREE.BoxGeometry(0.6, 3.8, 2.2),
-    new THREE.MeshStandardMaterial({ color: RISO_HEX.pink, roughness: 0.45 })
-  );
-  totem.position.set(baseX - wingLen / 2 - 2.2, baseY + 1.9, baseZ + 8);
-  addInkEdges(totem);
-  group.add(totem);
 
   // Meteorological Station (Anemometer + Pink/White Striped Windsock) in the NW corner of the School Parking Lot
   const wx = PARKING_POS.x - 10.5;

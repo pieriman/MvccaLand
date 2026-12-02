@@ -22,6 +22,11 @@ import {
   distanceToGokartTrack,
 } from './gokartTrack';
 import {
+  FOOTBALL_BALL_COLORS,
+  FOOTBALL_PITCH,
+  isInsideFootballPitch,
+} from './footballPitch';
+import {
   RALLY_HEX,
   RISO_HEX,
   addInkEdges,
@@ -113,6 +118,7 @@ export interface LandmarksBuildResult {
   loversHeart: THREE.Mesh;
   risoDrum: THREE.Mesh;
   wireframes: THREE.Object3D[];
+  setGiantBallColor: (hex: number) => void;
   resetBowling: () => void;
   resetCans: () => void;
   applyTheme: (theme: ThemeStyle) => void;
@@ -420,19 +426,26 @@ export function buildLandmarksAndProps(
   addStuntRamp(rx + 14, rz + 14, 0, RISO_HEX.yellow);
   addStuntRamp(26, 108, 0.25, 0xe85d4a); // Stunt ramp #2 on South Meadow!
 
-  // Giant Pushable Ball
-  const ballX = rx + 11;
-  const ballZ = rz - 12;
-  const ballY = groundHeightAt(ballX, ballZ) + 2.3;
-  const giantBallMat = new THREE.MeshStandardMaterial({ color: RISO_HEX.pink, roughness: 0.4 });
-  const ballMesh = new THREE.Mesh(new THREE.SphereGeometry(2.2, 20, 16), giantBallMat);
+  // Giant Pushable Ball centered on the Football Pitch center spot (with 6-color respawn support)
+  const ballX = FOOTBALL_PITCH.centerX;
+  const ballZ = FOOTBALL_PITCH.centerZ;
+  const ballY = FOOTBALL_PITCH.groundY + FOOTBALL_PITCH.ballRadius + 0.05;
+  const giantBallMat = new THREE.MeshStandardMaterial({
+    color: FOOTBALL_BALL_COLORS[0],
+    roughness: 0.36,
+    metalness: 0.06,
+  });
+  const ballMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(FOOTBALL_PITCH.ballRadius, 22, 18),
+    giantBallMat
+  );
   ballMesh.position.set(ballX, ballY, ballZ);
   addInkEdges(ballMesh, 22);
   group.add(ballMesh);
 
   const ballBody = new CANNON.Body({
     mass: 18,
-    shape: new CANNON.Sphere(2.2),
+    shape: new CANNON.Sphere(FOOTBALL_PITCH.ballRadius),
     position: new CANNON.Vec3(ballX, ballY, ballZ),
     linearDamping: 0.25,
     angularDamping: 0.3,
@@ -443,6 +456,207 @@ export function buildLandmarksAndProps(
     initialPos: new CANNON.Vec3(ballX, ballY, ballZ),
     initialQuat: new CANNON.Quaternion(),
   };
+  const setGiantBallColor = (hex: number) => {
+    giantBallMat.color.setHex(hex);
+  };
+
+  // Football Pitch ("Campo da Calcio MVCCA") 44m x 28m around the Giant Ball + 2 White Goals (1.5x ball height = 6.6m)
+  {
+    const pitchGroup = new THREE.Group();
+    const pxC = FOOTBALL_PITCH.centerX;
+    const pzC = FOOTBALL_PITCH.centerZ;
+    const pyFloor = FOOTBALL_PITCH.groundY + 0.04;
+    const halfL = FOOTBALL_PITCH.lengthX * 0.5;
+    const halfW = FOOTBALL_PITCH.widthZ * 0.5;
+
+    // Alternating subtle green turf bands so the pitch reads crisply from ground & sky
+    const turfMatA = new THREE.MeshBasicMaterial({
+      color: 0x4db870,
+      transparent: true,
+      opacity: 0.26,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      depthWrite: false,
+    });
+    const turfMatB = new THREE.MeshBasicMaterial({
+      color: 0x3aa35c,
+      transparent: true,
+      opacity: 0.28,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      depthWrite: false,
+    });
+    const bandCount = 8;
+    const bandW = FOOTBALL_PITCH.lengthX / bandCount;
+    for (let bi = 0; bi < bandCount; bi++) {
+      const band = new THREE.Mesh(
+        new THREE.PlaneGeometry(bandW, FOOTBALL_PITCH.widthZ),
+        bi % 2 === 0 ? turfMatA : turfMatB
+      );
+      band.rotation.x = -Math.PI / 2;
+      band.position.set(pxC - halfL + bandW * (bi + 0.5), pyFloor, pzC);
+      pitchGroup.add(band);
+    }
+
+    // Crisp White Pitch Markings
+    const lineMat = new THREE.MeshBasicMaterial({
+      color: 0xfaf7f0,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    const lw = 0.26;
+    const addStripe = (sx: number, sz: number, lenX: number, lenZ: number) => {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(lenX, lenZ), lineMat);
+      m.rotation.x = -Math.PI / 2;
+      m.position.set(sx, pyFloor + 0.025, sz);
+      pitchGroup.add(m);
+    };
+    // Touchlines & Goal lines
+    addStripe(pxC, pzC - halfW, FOOTBALL_PITCH.lengthX + lw, lw);
+    addStripe(pxC, pzC + halfW, FOOTBALL_PITCH.lengthX + lw, lw);
+    addStripe(pxC - halfL, pzC, lw, FOOTBALL_PITCH.widthZ + lw);
+    addStripe(pxC + halfL, pzC, lw, FOOTBALL_PITCH.widthZ + lw);
+    // Halfway line
+    addStripe(pxC, pzC, lw, FOOTBALL_PITCH.widthZ);
+
+    // Center circle & center spot
+    const centerCircle = new THREE.Mesh(new THREE.RingGeometry(4.45, 4.72, 40), lineMat);
+    centerCircle.rotation.x = -Math.PI / 2;
+    centerCircle.position.set(pxC, pyFloor + 0.028, pzC);
+    pitchGroup.add(centerCircle);
+
+    const centerSpot = new THREE.Mesh(new THREE.CircleGeometry(0.45, 16), lineMat);
+    centerSpot.rotation.x = -Math.PI / 2;
+    centerSpot.position.set(pxC, pyFloor + 0.03, pzC);
+    pitchGroup.add(centerSpot);
+
+    // Left & Right Penalty Areas (7.5m deep x 17m wide) + Penalty Spots
+    const boxD = 7.5;
+    const boxHalfW = 8.5;
+    for (const sgn of [-1, 1] as const) {
+      const goalX = pxC + sgn * halfL;
+      const boxEdgeX = goalX - sgn * boxD;
+      addStripe(boxEdgeX, pzC, lw, boxHalfW * 2 + lw);
+      addStripe((goalX + boxEdgeX) * 0.5, pzC - boxHalfW, boxD, lw);
+      addStripe((goalX + boxEdgeX) * 0.5, pzC + boxHalfW, boxD, lw);
+
+      const penSpot = new THREE.Mesh(new THREE.CircleGeometry(0.32, 12), lineMat);
+      penSpot.rotation.x = -Math.PI / 2;
+      penSpot.position.set(goalX - sgn * 5.2, pyFloor + 0.03, pzC);
+      pitchGroup.add(penSpot);
+    }
+
+    // Two Large White Goals at x = centerX ± lengthX/2 (Goal height = 6.6m = 1.5x ball diameter)
+    const postMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.35 });
+    const netCanvas = document.createElement('canvas');
+    netCanvas.width = 64;
+    netCanvas.height = 64;
+    const nCtx = netCanvas.getContext('2d')!;
+    nCtx.clearRect(0, 0, 64, 64);
+    nCtx.strokeStyle = 'rgba(255,255,255,0.82)';
+    nCtx.lineWidth = 4;
+    nCtx.strokeRect(0, 0, 64, 64);
+    nCtx.beginPath();
+    nCtx.moveTo(32, 0);
+    nCtx.lineTo(32, 64);
+    nCtx.moveTo(0, 32);
+    nCtx.lineTo(64, 32);
+    nCtx.stroke();
+    const netTex = new THREE.CanvasTexture(netCanvas);
+    netTex.wrapS = THREE.RepeatWrapping;
+    netTex.wrapT = THREE.RepeatWrapping;
+    netTex.repeat.set(6, 4);
+    const netMat = new THREE.MeshBasicMaterial({
+      map: netTex,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+
+    const gW = FOOTBALL_PITCH.goalWidth;
+    const gH = FOOTBALL_PITCH.goalHeight;
+    const gD = FOOTBALL_PITCH.goalDepth;
+    const postGeo = new THREE.CylinderGeometry(0.22, 0.22, gH, 12);
+    const barGeo = new THREE.CylinderGeometry(0.22, 0.22, gW + 0.44, 12);
+    barGeo.rotateX(Math.PI / 2);
+    const depthStrutGeo = new THREE.CylinderGeometry(0.14, 0.14, gD, 8);
+    depthStrutGeo.rotateZ(Math.PI / 2);
+
+    for (const side of [-1, 1] as const) {
+      const gx = pxC + side * halfL;
+      const outDir = side; // -1 west (-X), +1 east (+X)
+      const goalGrp = new THREE.Group();
+      goalGrp.position.set(gx, FOOTBALL_PITCH.groundY, pzC);
+
+      // Front posts & crossbar
+      for (const sz of [-gW * 0.5, gW * 0.5]) {
+        const post = new THREE.Mesh(postGeo, postMat);
+        post.position.set(0, gH * 0.5, sz);
+        addInkEdges(post, 28);
+        goalGrp.add(post);
+
+        const backPost = new THREE.Mesh(postGeo, postMat);
+        backPost.position.set(outDir * gD, gH * 0.5, sz);
+        goalGrp.add(backPost);
+
+        const topStrut = new THREE.Mesh(depthStrutGeo, postMat);
+        topStrut.position.set(outDir * gD * 0.5, gH, sz);
+        const botStrut = new THREE.Mesh(depthStrutGeo, postMat);
+        botStrut.position.set(outDir * gD * 0.5, 0.14, sz);
+        goalGrp.add(topStrut, botStrut);
+
+        // Physics post collider
+        const postBody = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+        postBody.addShape(new CANNON.Cylinder(0.25, 0.25, gH, 8));
+        postBody.position.set(gx, FOOTBALL_PITCH.groundY + gH * 0.5, pzC + sz);
+        staticColliders.push(postBody);
+      }
+
+      const crossbar = new THREE.Mesh(barGeo, postMat);
+      crossbar.position.set(0, gH, 0);
+      addInkEdges(crossbar, 28);
+      const backTopBar = new THREE.Mesh(barGeo, postMat);
+      backTopBar.position.set(outDir * gD, gH, 0);
+      goalGrp.add(crossbar, backTopBar);
+
+      // Crossbar physics collider
+      const barBody = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+      barBody.addShape(new CANNON.Box(new CANNON.Vec3(0.24, 0.24, gW * 0.5)));
+      barBody.position.set(gx, FOOTBALL_PITCH.groundY + gH, pzC);
+      staticColliders.push(barBody);
+
+      // Net Panels (Back, Left Side, Right Side, Roof)
+      const backNet = new THREE.Mesh(new THREE.PlaneGeometry(gW, gH), netMat);
+      backNet.rotation.y = Math.PI / 2;
+      backNet.position.set(outDir * gD, gH * 0.5, 0);
+      goalGrp.add(backNet);
+
+      const roofNet = new THREE.Mesh(new THREE.PlaneGeometry(gD, gW), netMat);
+      roofNet.rotation.x = Math.PI / 2;
+      roofNet.position.set(outDir * gD * 0.5, gH, 0);
+      goalGrp.add(roofNet);
+
+      for (const sz of [-gW * 0.5, gW * 0.5]) {
+        const sideNet = new THREE.Mesh(new THREE.PlaneGeometry(gD, gH), netMat);
+        sideNet.position.set(outDir * gD * 0.5, gH * 0.5, sz);
+        goalGrp.add(sideNet);
+      }
+
+      // Back net wall collider so ball stops cleanly inside the goal
+      const backWallBody = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+      backWallBody.addShape(new CANNON.Box(new CANNON.Vec3(0.25, gH * 0.5, gW * 0.5 + 0.25)));
+      backWallBody.position.set(gx + outDir * (gD + 0.15), FOOTBALL_PITCH.groundY + gH * 0.5, pzC);
+      staticColliders.push(backWallBody);
+
+      pitchGroup.add(goalGrp);
+    }
+
+    group.add(pitchGroup);
+  }
 
   // ============================================================================
   // 2. GIANT 3D PIANO & SUZUKI OMNICHORD PLAZA (South-West, at PIANO_ZONE_POS)
@@ -1021,6 +1235,7 @@ export function buildLandmarksAndProps(
   ];
   const signSpots = rawSignSpots.filter(
     ([sx, sz]) =>
+      !isInsideFootballPitch(sx, sz, 5.0) &&
       distanceToGokartTrack(sx, sz).dist >= GOKART_MIN_OBSTACLE_CLEARANCE &&
       distanceToRoadNetwork(sx, sz).dist >= 1.2
   );
@@ -1086,6 +1301,7 @@ export function buildLandmarksAndProps(
   ];
   const lampCoords = rawLampCoords.filter(
     ([lxPos, lzPos]) =>
+      !isInsideFootballPitch(lxPos, lzPos, 5.0) &&
       distanceToGokartTrack(lxPos, lzPos).dist >= GOKART_MIN_OBSTACLE_CLEARANCE &&
       distanceToRoadNetwork(lxPos, lzPos).dist >= 1.2
   );
@@ -1232,8 +1448,8 @@ export function buildLandmarksAndProps(
     sb.quaternion.setFromEuler(0, rotY, 0);
     staticColliders.push(sb);
   };
-  buildGrandstand(24, -166.0, Math.PI);
-  buildGrandstand(-6, -203, 0);
+  buildGrandstand(24, -166.0, 0);
+  buildGrandstand(-6, -203, Math.PI);
 
   // Tire Barriers ("Barriere di Gomme") cleanly outside outer sand runoff traps with rubber bounce physics
   const tireMat = new THREE.MeshStandardMaterial({ color: 0x202226, roughness: 0.85 });
@@ -1547,12 +1763,10 @@ export function buildLandmarksAndProps(
       ferrisRimMat.color.setHex(RISO_HEX.pink);
       ferrisLegMat.color.setHex(RISO_HEX.ink);
       plazaMat.color.setHex(RISO_HEX.sand);
-      giantBallMat.color.setHex(RISO_HEX.pink);
     } else {
       ferrisRimMat.color.setHex(0xd99b38);
       ferrisLegMat.color.setHex(0x47494e);
       plazaMat.color.setHex(0xc9b489);
-      giantBallMat.color.setHex(0xe85d4a);
     }
 
     podMats.forEach((p) => {
@@ -1590,6 +1804,7 @@ export function buildLandmarksAndProps(
     loversHeart,
     risoDrum,
     wireframes,
+    setGiantBallColor,
     resetBowling,
     resetCans,
     applyTheme,

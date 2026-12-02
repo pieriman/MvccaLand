@@ -26,6 +26,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Flag,
+  Megaphone,
+  EyeOff,
+  Users,
 } from 'lucide-react';
 import {
   ChiusiWeather,
@@ -63,6 +66,14 @@ import { GAMES_REGISTRY, getGameDisplayTitle } from './games/registry';
 import { audioSynth } from './world/audioSynth';
 import { computeCalibratedGyroSteer } from './world/controlCurves';
 import { formatLapTimeMs } from './world/gokartTrack';
+import { FOOTBALL_BALL_COLOR_NAMES, FOOTBALL_PITCH } from './world/footballPitch';
+import { MvccaMultiplayerClient } from './services/multiplayerService';
+import {
+  MultiplayerChatMessage,
+  MultiplayerStatus,
+  RemoteLeaderboardEntry,
+} from './types/multiplayer';
+import { generateFallbackNickname, validateNickname } from './utils/profanityFilter';
 import { Joypad } from './components/Joypad';
 import { Minimap } from './components/Minimap';
 import { GarageModal } from './components/GarageModal';
@@ -70,6 +81,8 @@ import { MapModal } from './components/MapModal';
 import { RewardsModal } from './components/RewardsModal';
 import { ArtworkModal } from './components/ArtworkModal';
 import { OmnichordModal } from './components/OmnichordModal';
+import { NicknameModal } from './components/NicknameModal';
+import { MultiplayerChatBox } from './components/MultiplayerChatBox';
 import { GhigliottinaModal } from './games/components/GhigliottinaModal';
 import { RuotaBriefModal } from './games/components/RuotaBriefModal';
 import { CorsaChianineModal } from './games/components/CorsaChianineModal';
@@ -83,6 +96,34 @@ const CRYSTALS_STORAGE_KEY = 'mvcca_crystals_v1';
 const COINS_STORAGE_KEY = 'mvcca_coins_v1';
 const REWARDS_STORAGE_KEY = 'mvcca_rewards_v1';
 const DRIVE_MODE_STORAGE_KEY = 'mvcca_drive_mode_v1';
+const CLIENT_ID_STORAGE_KEY = 'mvcca_client_id_v1';
+const NICKNAME_STORAGE_KEY = 'mvcca_nickname_v1';
+
+function loadOrCreateClientId(): string {
+  try {
+    const existing = localStorage.getItem(CLIENT_ID_STORAGE_KEY);
+    if (existing && existing.length >= 6) return existing;
+    const generated =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `mv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    localStorage.setItem(CLIENT_ID_STORAGE_KEY, generated);
+    return generated;
+  } catch {
+    return `mv-${Date.now().toString(36)}`;
+  }
+}
+
+function loadSavedNickname(): string | null {
+  try {
+    const raw = localStorage.getItem(NICKNAME_STORAGE_KEY);
+    if (!raw || !raw.trim()) return null;
+    const check = validateNickname(raw, 'Creativo');
+    return check.ok ? check.nickname : null;
+  } catch {
+    return null;
+  }
+}
 
 function loadDriveMode(): DriveControlMode {
   try {
@@ -192,12 +233,13 @@ export default function App() {
   const autostart =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('autostart') === '1';
+  const startDirectOnRoad = autostart || urlTheme === 'riso';
 
-  const [configReady, setConfigReady] = useState(autostart);
-  const [started, setStarted] = useState(autostart);
+  const [configReady, setConfigReady] = useState(startDirectOnRoad);
+  const [started, setStarted] = useState(startDirectOnRoad);
   const [viewMode, setViewMode] = useState<'island' | 'museum'>('island');
   const [config, setConfig] = useState<MvccaConfig>(DEFAULT_CONFIG);
-  const [themeStyle, setThemeStyle] = useState<ThemeStyle>(urlTheme ?? DEFAULT_CONFIG.defaultTheme);
+  const [themeStyle, setThemeStyle] = useState<ThemeStyle>(urlTheme ?? 'rally');
   const userToggledThemeRef = useRef(Boolean(urlTheme));
 
   const [garage, setGarage] = useState<GarageConfig>(() => loadGarage());
@@ -271,7 +313,25 @@ export default function App() {
 
   const [crystalToast, setCrystalToast] = useState<string | null>(null);
   const [lapToast, setLapToast] = useState<string | null>(null);
+  const [goalToast, setGoalToast] = useState<string | null>(null);
   const [engineError, setEngineError] = useState<string | null>(null);
+
+  // Multiplayer Online Real-Time State
+  const clientIdRef = useRef<string>(loadOrCreateClientId());
+  const mpClientRef = useRef<MvccaMultiplayerClient | null>(null);
+  const initialSavedNickRef = useRef<string | null>(loadSavedNickname());
+  const [nickname, setNickname] = useState<string>(
+    () => initialSavedNickRef.current ?? generateFallbackNickname()
+  );
+  const [showNicknameModal, setShowNicknameModal] = useState<boolean>(false);
+  const [mpStatus, setMpStatus] = useState<MultiplayerStatus>('offline');
+  const [mpOnlineCount, setMpOnlineCount] = useState<number>(1);
+  const [showRemotePlayers, setShowRemotePlayers] = useState<boolean>(true);
+  const [chatMuted, setChatMuted] = useState<boolean>(false);
+  const chatMutedRef = useRef<boolean>(false);
+  const [chatMessages, setChatMessages] = useState<MultiplayerChatMessage[]>([]);
+  const [mpLeaderboard, setMpLeaderboard] = useState<RemoteLeaderboardEntry[]>([]);
+
   const isRiso = themeStyle === 'riso';
 
   const hasRewardType = useCallback(
@@ -429,9 +489,6 @@ export default function App() {
       } else if (cfg.timeMode === 'sunset' || cfg.timeMode === 'dawn') {
         setTimeMode(cfg.timeMode);
       }
-      if (!userToggledThemeRef.current) {
-        setThemeStyle(cfg.defaultTheme);
-      }
       if (!initialCoinsMeta.current.hasSaved) {
         initialCoinsMeta.current.hasSaved = true;
         coinsRef.current = cfg.startCoins;
@@ -535,7 +592,7 @@ export default function App() {
   const handleGokartLapCompleteRef = useRef<
     (lapMs: number, isNewBest: boolean, coinsAwarded: number, bestLapMs: number | null) => void
   >(() => {});
-  handleGokartLapCompleteRef.current = (lapMs, isNewBest, coinsAwarded) => {
+  handleGokartLapCompleteRef.current = (lapMs, isNewBest, coinsAwarded, bestLapMs) => {
     addCoins(coinsAwarded);
     const timeStr = formatLapTimeMs(lapMs);
     setLapToast(
@@ -544,6 +601,45 @@ export default function App() {
         : `🏎️ Giro completato in ${timeStr} · +${coinsAwarded} 🪙`
     );
     window.setTimeout(() => setLapToast(null), 4200);
+    if (bestLapMs !== null) {
+      mpClientRef.current?.broadcastLapBest(nickname, bestLapMs);
+      mpClientRef.current?.updatePresence({
+        id: clientIdRef.current,
+        nickname,
+        zone: viewMode,
+        bestLapMs,
+      });
+    }
+  };
+
+  const handleFootballGoalRef = useRef<
+    (side: 'west' | 'east', nextColorHex: number, isRemote?: boolean) => void
+  >(() => {});
+  handleFootballGoalRef.current = (side, nextColorHex, isRemote) => {
+    const colorName = FOOTBALL_BALL_COLOR_NAMES[nextColorHex] ?? 'Colorata';
+    const sideLabel = side === 'west' ? 'Porta Ovest' : 'Porta Est';
+    setGoalToast(`⚽ GOL! (${sideLabel}) · Palla ${colorName} in arrivo!`);
+    window.setTimeout(() => setGoalToast(null), 3600);
+    if (!isRemote && engineRef.current) {
+      const ball = engineRef.current.getGiantBallState();
+      mpClientRef.current?.broadcastBall({
+        kind: 'goal',
+        goalSide: side,
+        x: ball.x,
+        y: ball.y,
+        z: ball.z,
+        vx: ball.vx,
+        vy: ball.vy,
+        vz: ball.vz,
+        colorHex: nextColorHex,
+        ts: Date.now(),
+      });
+    }
+  };
+
+  const handleLocalHornRef = useRef<(x: number, y: number, z: number) => void>(() => {});
+  handleLocalHornRef.current = (x, y, z) => {
+    mpClientRef.current?.broadcastHorn(x, y, z);
   };
 
   // Mount Three.js + cannon-es Island Engine ONCE
@@ -559,13 +655,16 @@ export default function App() {
         onCollectCrystal: (cid) => handleCollectCrystalRef.current(cid),
         onGokartLapComplete: (lapMs, isNewBest, coinsAwarded, bestLapMs) =>
           handleGokartLapCompleteRef.current(lapMs, isNewBest, coinsAwarded, bestLapMs),
+        onFootballGoal: (side, nextColorHex, isRemote) =>
+          handleFootballGoalRef.current(side, nextColorHex, isRemote),
+        onLocalHorn: (x, y, z) => handleLocalHornRef.current(x, y, z),
       });
       engine.setRewardPerks({
         boostUnlocked,
         confettiTrailUnlocked: trailUnlocked,
         goldHeliUnlocked: heliUnlocked,
       });
-      engine.setMode(autostart ? 'playing' : 'title');
+      engine.setMode(startDirectOnRoad ? 'playing' : 'title');
       engineRef.current = engine;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Contesto WebGL non disponibile';
@@ -578,6 +677,145 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Prompt Nickname on first entry into active gameplay if none saved yet (never block ?autostart=1 or ?theme=riso)
+  useEffect(() => {
+    if (started && !autostart && urlTheme !== 'riso' && !initialSavedNickRef.current) {
+      setShowNicknameModal(true);
+    }
+  }, [started, autostart, urlTheme]);
+
+  useEffect(() => {
+    chatMutedRef.current = chatMuted;
+  }, [chatMuted]);
+
+  useEffect(() => {
+    engineRef.current?.setShowRemotePlayers(showRemotePlayers);
+    museumEngineRef.current?.setShowRemotePlayers(showRemotePlayers);
+  }, [showRemotePlayers, viewMode, museumData]);
+
+  // Real-time Supabase Multiplayer Presence + Broadcast
+  useEffect(() => {
+    const client = new MvccaMultiplayerClient(clientIdRef.current, {
+      onStatusChange: (status, onlineCount) => {
+        setMpStatus(status);
+        setMpOnlineCount(onlineCount);
+      },
+      onRemotePose: (pose) => {
+        if (pose.zone === 'island') {
+          engineRef.current?.upsertRemotePlayer(pose);
+          museumEngineRef.current?.removeRemoteVisitor(pose.id);
+        } else {
+          museumEngineRef.current?.upsertRemoteVisitor(pose);
+          engineRef.current?.removeRemotePlayer(pose.id);
+        }
+      },
+      onRemoteLeave: (clientId) => {
+        engineRef.current?.removeRemotePlayer(clientId);
+        museumEngineRef.current?.removeRemoteVisitor(clientId);
+      },
+      onChatMessage: (msg) => {
+        if (chatMutedRef.current) return;
+        setChatMessages((prev) => [...prev.slice(-49), msg]);
+        engineRef.current?.showRemoteBubble(msg.senderId, msg.text);
+        museumEngineRef.current?.showRemoteVisitorBubble(msg.senderId, msg.text);
+      },
+      onHorn: (ev) => {
+        engineRef.current?.triggerRemoteHorn(ev.senderId, ev.x, ev.y, ev.z);
+      },
+      onBallSync: (ev) => {
+        engineRef.current?.applyRemoteBallState(ev);
+      },
+      onLeaderboardChange: (entries) => {
+        setMpLeaderboard(entries);
+      },
+    });
+    mpClientRef.current = client;
+    client.connect({
+      id: clientIdRef.current,
+      nickname,
+      zone: viewMode,
+      bestLapMs: hud.gokartBestLapMs,
+    });
+    return () => {
+      client.disconnect();
+      mpClientRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    mpClientRef.current?.updatePresence({
+      id: clientIdRef.current,
+      nickname,
+      zone: viewMode,
+      bestLapMs: hud.gokartBestLapMs,
+    });
+  }, [nickname, viewMode, hud.gokartBestLapMs]);
+
+  // Broadcast local pose & nearby pitch ball at ~10Hz
+  useEffect(() => {
+    if (!started) return;
+    let ballTick = 0;
+    const id = window.setInterval(() => {
+      const client = mpClientRef.current;
+      if (!client) return;
+
+      const removed = client.pruneStale();
+      for (const remId of removed) {
+        engineRef.current?.removeRemotePlayer(remId);
+        museumEngineRef.current?.removeRemoteVisitor(remId);
+      }
+
+      if (viewMode === 'island' && engineRef.current) {
+        const pose = engineRef.current.getMultiplayerPose();
+        client.broadcastPose({
+          ...pose,
+          id: clientIdRef.current,
+          nickname,
+          ts: Date.now(),
+        });
+        ballTick = (ballTick + 1) % 2;
+        if (ballTick === 0) {
+          const distToPitch = Math.hypot(
+            pose.x - FOOTBALL_PITCH.centerX,
+            pose.z - FOOTBALL_PITCH.centerZ
+          );
+          if (distToPitch < 48) {
+            const ball = engineRef.current.getGiantBallState();
+            client.broadcastBall({
+              kind: 'state',
+              x: ball.x,
+              y: ball.y,
+              z: ball.z,
+              vx: ball.vx,
+              vy: ball.vy,
+              vz: ball.vz,
+              colorHex: ball.colorHex,
+              ts: Date.now(),
+            });
+          }
+        }
+      } else if (viewMode === 'museum' && museumEngineRef.current) {
+        const mPose = museumEngineRef.current.getPlayerPose();
+        client.broadcastPose({
+          id: clientIdRef.current,
+          nickname,
+          zone: 'museum',
+          x: Number(mPose.x.toFixed(2)),
+          y: Number(mPose.y.toFixed(2)),
+          z: Number(mPose.z.toFixed(2)),
+          yaw: Number(mPose.yaw.toFixed(3)),
+          speedKmh: 0,
+          vehicle: garage.vehicle,
+          color: garage.color,
+          hat: garage.hat,
+          ts: Date.now(),
+        });
+      }
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [started, viewMode, nickname, garage]);
 
   const handleStart = useCallback(() => {
     setStarted(true);
@@ -682,11 +920,7 @@ export default function App() {
   const handleEnterTopFloor = (e?: React.MouseEvent<HTMLElement>) => {
     if (e?.currentTarget instanceof HTMLElement) e.currentTarget.blur();
     if (themeStyle === 'riso') {
-      const rawUrl = config.museumInkUrl || 'https://mvcca.altervista.org/museo/';
-      const targetUrl = /^https?:\/\//i.test(rawUrl)
-        ? rawUrl
-        : `https://mvcca.altervista.org/${rawUrl.replace(/^\/+/, '')}`;
-      navigateTopWindow(targetUrl);
+      navigateTopWindow('https://mvcca.altervista.org/museo-3/');
       return;
     }
     if (config.museumRallyUrl && config.museumRallyUrl.length > 0) {
@@ -952,9 +1186,7 @@ export default function App() {
             </h1>
 
             <p className="mt-3 text-sm font-medium opacity-85 leading-relaxed">
-              {isRiso
-                ? 'Scegli la tua rotta sull’isola tipografica di Chiusi: sali direttamente alle mostre dell’ultimo piano oppure scendi in strada tra tunnel, Piano 3D e attrazioni grafiche.'
-                : 'Scegli la tua avventura tra le colline toscane di Chiusi: entra subito nel Museo 3D all’ultimo piano oppure scendi in strada tra cascine, salti acrobatici e Piano 3D.'}
+              Questo posto non esiste. Forse. Ma ci sei dentro, quindi prova a fare un giro dentro e fuori dal museo
             </p>
 
             {/* Primary 2-button Choice */}
@@ -1091,6 +1323,59 @@ export default function App() {
 
             {/* Top-Right Utility Controls */}
             <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 pointer-events-auto">
+              {/* Online Multiplayer Presence Counter + Editable Nickname + Show/Hide Toggle */}
+              <div
+                data-testid="mp-status-badge"
+                className="riso-box px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                {mpStatus === 'online' ? (
+                  <>
+                    <span aria-hidden="true">🟢</span>
+                    <span className="tabular-nums">{mpOnlineCount} Online</span>
+                  </>
+                ) : mpStatus === 'connecting' ? (
+                  <>
+                    <Users className="h-3.5 w-3.5 text-[#FFB511]" />
+                    <span>Connessione...</span>
+                  </>
+                ) : (
+                  <>
+                    <Users className="h-3.5 w-3.5 opacity-60" />
+                    <span>Modalità Offline</span>
+                  </>
+                )}
+              </div>
+
+              <button
+                type="button"
+                data-testid="btn-edit-nickname"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setShowNicknameModal(true);
+                }}
+                title="Cambia il tuo Nickname"
+                className="riso-btn px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] font-extrabold whitespace-nowrap shrink-0"
+              >
+                @{nickname}
+              </button>
+
+              <button
+                type="button"
+                data-testid="btn-toggle-remote-players"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setShowRemotePlayers((v) => !v);
+                }}
+                title={showRemotePlayers ? 'Nascondi altri giocatori' : 'Mostra altri giocatori'}
+                aria-label={showRemotePlayers ? 'Nascondi altri giocatori' : 'Mostra altri giocatori'}
+                className={`riso-btn px-2 py-1 sm:py-1.5 text-[11px] font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                  !showRemotePlayers ? 'opacity-65' : ''
+                }`}
+              >
+                {showRemotePlayers ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                <span className="hidden md:inline">Altri</span>
+              </button>
+
               {/* Persistent Coin Wallet + Rewards Shop */}
               <div
                 data-testid="coins-badge"
@@ -1290,9 +1575,9 @@ export default function App() {
             </div>
           </div>
 
-          {/* AUTOMATIC GO-KART LAP TIMER HUD (only inside Go-Kart Peninsula Track zone) */}
+          {/* AUTOMATIC GO-KART LAP TIMER & LIVE SESSION LEADERBOARD */}
           {viewMode === 'island' && hud.inGokartZone && (
-            <div className="flex justify-center pt-2 pointer-events-none">
+            <div className="flex flex-col items-center gap-1.5 pt-2 pointer-events-none">
               <div
                 data-testid="gokart-lap-hud"
                 className={`px-4 py-2 flex items-center gap-4 pointer-events-auto ${
@@ -1325,11 +1610,34 @@ export default function App() {
                   </div>
                 </div>
               </div>
+
+              {mpLeaderboard.length > 0 && (
+                <div
+                  data-testid="gokart-live-leaderboard"
+                  className="riso-box px-3 py-1 text-[11px] font-extrabold flex flex-wrap items-center gap-2.5 pointer-events-auto"
+                >
+                  <span className="uppercase text-[#FF48B0]">🏁 Classifica Sessione:</span>
+                  {mpLeaderboard.slice(0, 3).map((entry, idx) => (
+                    <span key={entry.id} className="tabular-nums">
+                      #{idx + 1} {entry.nickname} ({formatLapTimeMs(entry.bestLapMs)})
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
           {/* CENTER NOTIFICATIONS */}
           <div className="flex flex-col items-center gap-2 my-auto pointer-events-none">
+            {viewMode === 'island' && goalToast && (
+              <div
+                data-testid="football-goal-banner"
+                className="px-6 py-3 text-base sm:text-lg font-black uppercase tracking-wider bg-[#FFB511] text-[#181818] border-[3px] border-[#181818] shadow-[5px_5px_0_#FF48B0]"
+              >
+                {goalToast}
+              </div>
+            )}
+
             {viewMode === 'island' && hud.helicopterActive && (
               <div className="riso-box-blue px-4 py-2 text-xs font-extrabold uppercase tracking-wider">
                 🚁 Elicottero MVCCA in arrivo — Trasporto in corso...
@@ -1369,8 +1677,9 @@ export default function App() {
           {/* BOTTOM BAR: ISLAND MODE vs MUSEUM MODE */}
           {viewMode === 'island' ? (
             <div className="flex items-end justify-between gap-2 sm:gap-3">
-              {/* Left Steering Controls (mode-dependent) + Speedometer */}
-              <div className="flex items-end gap-2 sm:gap-3">
+              {/* Left Steering Controls + Speedometer + Horn/Chat/Turbo */}
+              <div className="flex flex-col sm:flex-row sm:items-end gap-1.5 sm:gap-3 min-w-0">
+                <div className="flex items-end gap-2 sm:gap-3 order-2 sm:order-1">
                 {driveMode === 'joypad' && (
                   <Joypad
                     themeStyle={themeStyle}
@@ -1461,34 +1770,69 @@ export default function App() {
                     <span className="tabular-nums">{crystals.collectedIds.length}/3 Cristalli</span>
                   </div>
                 </div>
+                </div>
 
-                {boostUnlocked && (
+                <div className="flex items-center gap-1.5 order-1 sm:order-2 flex-wrap">
                   <button
                     type="button"
-                    data-testid="btn-turbo"
-                    disabled={hud.turboCooldown01 > 0}
+                    data-testid="btn-horn"
                     onClick={(e) => {
                       e.currentTarget.blur();
-                      engineRef.current?.triggerTurbo();
+                      engineRef.current?.triggerHorn();
                     }}
-                    className={`pointer-events-auto px-3 py-2.5 text-xs font-extrabold flex items-center gap-1.5 ${
-                      hud.turboActive
-                        ? 'riso-btn-pink animate-pulse'
-                        : hud.turboCooldown01 > 0
-                          ? 'riso-btn opacity-55 cursor-not-allowed'
-                          : 'riso-btn-pink'
-                    }`}
+                    title="Suona Clacson [H]"
+                    aria-label="Suona Clacson"
+                    className="riso-btn pointer-events-auto px-2 sm:px-2.5 py-1.5 sm:py-2 text-xs font-extrabold flex items-center gap-1"
                   >
-                    <Zap className="h-4 w-4" />
-                    <span>
-                      {hud.turboActive
-                        ? 'TURBO ATTIVO!'
-                        : hud.turboCooldown01 > 0
-                          ? `Ricarica ${Math.ceil(hud.turboCooldown01 * 4.2)}s`
-                          : 'Turbo'}
-                    </span>
+                    <Megaphone className="h-4 w-4 text-[#FF48B0]" />
+                    <span className="hidden sm:inline">[H]</span>
                   </button>
-                )}
+
+                  <MultiplayerChatBox
+                    themeStyle={themeStyle}
+                    messages={chatMessages}
+                    chatMuted={chatMuted}
+                    isOffline={mpStatus === 'offline'}
+                    onToggleMute={() => setChatMuted((m) => !m)}
+                    onSendMessage={(rawText, isEmote) => {
+                      const client = mpClientRef.current;
+                      if (!client) return { ok: false, message: 'Chat non inizializzata.' };
+                      const res = client.sendChat(rawText, nickname, isEmote);
+                      if (res.ok) {
+                        setChatMessages((prev) => [...prev.slice(-49), res.msg]);
+                      }
+                      return res;
+                    }}
+                  />
+
+                  {boostUnlocked && (
+                    <button
+                      type="button"
+                      data-testid="btn-turbo"
+                      disabled={hud.turboCooldown01 > 0}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        engineRef.current?.triggerTurbo();
+                      }}
+                      className={`pointer-events-auto px-2.5 sm:px-3 py-1.5 sm:py-2.5 text-xs font-extrabold flex items-center gap-1.5 ${
+                        hud.turboActive
+                          ? 'riso-btn-pink animate-pulse'
+                          : hud.turboCooldown01 > 0
+                            ? 'riso-btn opacity-55 cursor-not-allowed'
+                            : 'riso-btn-pink'
+                      }`}
+                    >
+                      <Zap className="h-4 w-4" />
+                      <span>
+                        {hud.turboActive
+                          ? 'TURBO!'
+                          : hud.turboCooldown01 > 0
+                            ? `${Math.ceil(hud.turboCooldown01 * 4.2)}s`
+                            : 'Turbo'}
+                      </span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Contextual Interactive Prompt */}
@@ -1628,24 +1972,44 @@ export default function App() {
               </div>
             </div>
           ) : (
-            <div className="flex items-end justify-between gap-3">
-              <div className="flex items-end gap-3">
-                <Joypad
-                  themeStyle={themeStyle}
-                  onChange={(steer, throttle) => {
-                    museumEngineRef.current?.setJoypad(steer, throttle);
-                  }}
-                />
-                <div className="riso-box px-3.5 py-2.5 hidden sm:block max-w-xs">
-                  <div className="text-[10px] font-extrabold uppercase text-[#E85D4A]">
-                    ULTIMO PIANO · IIS VALDICHIANA
+            <div className="flex items-end justify-between gap-2 sm:gap-3">
+              <div className="flex flex-col sm:flex-row sm:items-end gap-1.5 sm:gap-3 min-w-0">
+                <div className="order-2 sm:order-1 flex items-end gap-3">
+                  <Joypad
+                    themeStyle={themeStyle}
+                    onChange={(steer, throttle) => {
+                      museumEngineRef.current?.setJoypad(steer, throttle);
+                    }}
+                  />
+                  <div className="riso-box px-3.5 py-2.5 hidden sm:block max-w-xs">
+                    <div className="text-[10px] font-extrabold uppercase text-[#E85D4A]">
+                      ULTIMO PIANO · IIS VALDICHIANA
+                    </div>
+                    <div className="text-xs font-extrabold mt-0.5">
+                      Galleria Contemporanea MVCCA
+                    </div>
+                    <div className="text-[11px] font-bold opacity-70 mt-0.5">
+                      WASD Cammina · Trascina Visuale · Clicca un quadro per i dettagli
+                    </div>
                   </div>
-                  <div className="text-xs font-extrabold mt-0.5">
-                    Galleria Contemporanea MVCCA
-                  </div>
-                  <div className="text-[11px] font-bold opacity-70 mt-0.5">
-                    WASD Cammina · Trascina Visuale · Clicca un quadro per i dettagli
-                  </div>
+                </div>
+                <div className="order-1 sm:order-2">
+                  <MultiplayerChatBox
+                    themeStyle={themeStyle}
+                    messages={chatMessages}
+                    chatMuted={chatMuted}
+                    isOffline={mpStatus === 'offline'}
+                    onToggleMute={() => setChatMuted((m) => !m)}
+                    onSendMessage={(rawText, isEmote) => {
+                      const client = mpClientRef.current;
+                      if (!client) return { ok: false, message: 'Chat non inizializzata.' };
+                      const res = client.sendChat(rawText, nickname, isEmote);
+                      if (res.ok) {
+                        setChatMessages((prev) => [...prev.slice(-49), res.msg]);
+                      }
+                      return res;
+                    }}
+                  />
                 </div>
               </div>
 
@@ -1839,6 +2203,28 @@ export default function App() {
           artwork={selectedArtwork}
           themeStyle={themeStyle}
           onClose={() => setSelectedArtwork(null)}
+        />
+      )}
+
+      {showNicknameModal && (
+        <NicknameModal
+          themeStyle={themeStyle}
+          initialNickname={initialSavedNickRef.current ?? ''}
+          onConfirm={(confirmed) => {
+            initialSavedNickRef.current = confirmed;
+            setNickname(confirmed);
+            setShowNicknameModal(false);
+            try {
+              localStorage.setItem(NICKNAME_STORAGE_KEY, confirmed);
+            } catch {
+              // ignore
+            }
+          }}
+          onClose={
+            initialSavedNickRef.current
+              ? () => setShowNicknameModal(false)
+              : undefined
+          }
         />
       )}
     </div>

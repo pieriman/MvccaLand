@@ -52,6 +52,21 @@ import {
   stepGokartAi,
 } from './gokartAi';
 import { AiKartVisualRig, buildAiKartVisual } from './gokartBuilder';
+import {
+  FOOTBALL_BALL_COLORS,
+  FOOTBALL_PITCH,
+  detectFootballGoal,
+  pickNextBallColor,
+} from './footballPitch';
+import { MultiplayerBallEvent, RemotePlayerPose } from '../types/multiplayer';
+import {
+  createNicknameSprite,
+  createSpeechBubbleSprite,
+  disposeSprite,
+  lerpAngleYaw,
+  updateSpeechBubbleSprite,
+} from './nameplateBuilder';
+import { VEHICLE_COLORS } from '../services/configService';
 
 export interface EngineCallbacks {
   onHudUpdate: (snap: WorldHudSnapshot) => void;
@@ -63,6 +78,8 @@ export interface EngineCallbacks {
     coinsAwarded: number,
     bestLapMs: number | null
   ) => void;
+  onFootballGoal?: (side: 'west' | 'east', nextColorHex: number, isRemote?: boolean) => void;
+  onLocalHorn?: (x: number, y: number, z: number) => void;
 }
 
 export class MvccaWorldEngine {
@@ -254,6 +271,53 @@ export class MvccaWorldEngine {
   private cowCooldown = 0;
   private duckCooldown = 0;
   private activePianoKeyIdx = -1;
+
+  // Football Pitch Goal Celebration & 6-Color Ball Respawn
+  private ballColorHex = FOOTBALL_BALL_COLORS[0];
+  private pendingBallColorHex = FOOTBALL_BALL_COLORS[1];
+  private goalPhase: 'active' | 'celebrating' | 'dropping' = 'active';
+  private goalTimer = 0;
+  private goalBurstMesh!: THREE.InstancedMesh;
+  private goalBurstParticles: {
+    x: number;
+    y: number;
+    z: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    life: number;
+    maxLife: number;
+    color: THREE.Color;
+  }[] = [];
+
+  // Horn & Remote Multiplayer Players (Island)
+  private hornFlashTimer = 0;
+  private showRemotePlayers = true;
+  private remoteVehicles = new Map<
+    string,
+    {
+      rig: VehicleVisualRig;
+      nameSprite: THREE.Sprite;
+      bubbleSprite: THREE.Sprite;
+      targetX: number;
+      targetY: number;
+      targetZ: number;
+      targetYaw: number;
+      curX: number;
+      curY: number;
+      curZ: number;
+      curYaw: number;
+      speedMs: number;
+      wheelSpin: number;
+      bubbleTimer: number;
+      hornFlashTimer: number;
+      bumpCooldown: number;
+      nickname: string;
+      vehicle: GarageConfig['vehicle'];
+      color: string;
+      hat: GarageConfig['hat'];
+    }
+  >();
 
   // Loop & Scratch Math
   private frameId = 0;
@@ -493,6 +557,8 @@ export class MvccaWorldEngine {
     this.initSplashPool();
     this.initRainPool();
     this.initFireworkPool();
+    this.initGoalBurstPool();
+    this.landmarks.setGiantBallColor(this.ballColorHex);
 
     if (!this.isSoftwareGl) {
       const w = container.clientWidth || window.innerWidth;
@@ -1137,10 +1203,11 @@ export class MvccaWorldEngine {
     if (!this.vehicleVisual) return;
     const isNight = this.timeMode === 'night';
     const isLowLight = this.timeMode === 'night' || this.timeMode === 'sunset';
-    this.vehicleVisual.headlightSpotLeft.intensity = isNight ? 75 : isLowLight ? 20 : 0;
-    this.vehicleVisual.headlightSpotRight.intensity = isNight ? 75 : isLowLight ? 20 : 0;
+    const flashing = this.hornFlashTimer > 0;
+    this.vehicleVisual.headlightSpotLeft.intensity = flashing ? 95 : isNight ? 75 : isLowLight ? 20 : 0;
+    this.vehicleVisual.headlightSpotRight.intensity = flashing ? 95 : isNight ? 75 : isLowLight ? 20 : 0;
     this.vehicleVisual.headlightMats.forEach((m) => {
-      m.emissiveIntensity = isNight ? 3.4 : isLowLight ? 1.5 : 0.35;
+      m.emissiveIntensity = flashing ? 4.4 : isNight ? 3.4 : isLowLight ? 1.5 : 0.35;
     });
   }
 
@@ -1276,6 +1343,221 @@ export class MvccaWorldEngine {
     if (c) c.mesh.visible = false;
   }
 
+  public triggerHorn(): void {
+    if (this.mode !== 'playing') return;
+    this.hornFlashTimer = 0.36;
+    this.updateHeadlightsForTime();
+    audioSynth.playHorn(1.0);
+    const p = this.chassisBody.position;
+    this.callbacks.onLocalHorn?.(p.x, p.y, p.z);
+  }
+
+  public setShowRemotePlayers(show: boolean): void {
+    this.showRemotePlayers = show;
+    for (const rv of this.remoteVehicles.values()) {
+      rv.rig.root.visible = show;
+      rv.nameSprite.visible = show;
+      if (!show) rv.bubbleSprite.visible = false;
+    }
+  }
+
+  public getMultiplayerPose(): Omit<RemotePlayerPose, 'id' | 'nickname' | 'ts'> {
+    const p = this.chassisBody.position;
+    const euler = new THREE.Euler().setFromQuaternion(
+      this._q1.set(
+        this.chassisBody.quaternion.x,
+        this.chassisBody.quaternion.y,
+        this.chassisBody.quaternion.z,
+        this.chassisBody.quaternion.w
+      ),
+      'YXZ'
+    );
+    return {
+      zone: 'island',
+      x: Number(p.x.toFixed(2)),
+      y: Number(p.y.toFixed(2)),
+      z: Number(p.z.toFixed(2)),
+      yaw: Number(euler.y.toFixed(3)),
+      speedKmh: Math.round(this.chassisBody.velocity.length() * 3.6),
+      vehicle: this.garage.vehicle,
+      color: this.garage.color,
+      hat: this.garage.hat,
+    };
+  }
+
+  public getGiantBallState(): {
+    x: number;
+    y: number;
+    z: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    colorHex: number;
+  } {
+    const b = this.landmarks.giantBall.body;
+    return {
+      x: Number(b.position.x.toFixed(2)),
+      y: Number(b.position.y.toFixed(2)),
+      z: Number(b.position.z.toFixed(2)),
+      vx: Number(b.velocity.x.toFixed(2)),
+      vy: Number(b.velocity.y.toFixed(2)),
+      vz: Number(b.velocity.z.toFixed(2)),
+      colorHex: this.ballColorHex,
+    };
+  }
+
+  public applyRemoteBallState(ev: MultiplayerBallEvent): void {
+    const gb = this.landmarks.giantBall;
+    if (ev.kind === 'goal' && ev.goalSide) {
+      if (this.goalPhase === 'active') {
+        this.pendingBallColorHex = ev.colorHex;
+        this.goalPhase = 'celebrating';
+        this.goalTimer = 0.65;
+        this.spawnGoalBurst(ev.x, ev.y, ev.z);
+        audioSynth.playFanfare();
+        audioSynth.playFireworkBurst();
+        this.callbacks.onFootballGoal?.(ev.goalSide, ev.colorHex, true);
+      } else {
+        this.pendingBallColorHex = ev.colorHex;
+      }
+      return;
+    }
+    if (this.goalPhase !== 'active') return;
+    const playerDist = Math.hypot(
+      this.chassisBody.position.x - gb.body.position.x,
+      this.chassisBody.position.z - gb.body.position.z
+    );
+    if (playerDist > 6.5) {
+      gb.body.position.set(
+        THREE.MathUtils.lerp(gb.body.position.x, ev.x, 0.35),
+        THREE.MathUtils.lerp(gb.body.position.y, ev.y, 0.35),
+        THREE.MathUtils.lerp(gb.body.position.z, ev.z, 0.35)
+      );
+      gb.body.velocity.set(ev.vx, ev.vy, ev.vz);
+      if (ev.colorHex && ev.colorHex !== this.ballColorHex) {
+        this.ballColorHex = ev.colorHex;
+        this.landmarks.setGiantBallColor(ev.colorHex);
+      }
+    }
+  }
+
+  public upsertRemotePlayer(pose: RemotePlayerPose): void {
+    if (pose.zone !== 'island') {
+      this.removeRemotePlayer(pose.id);
+      return;
+    }
+    const existing = this.remoteVehicles.get(pose.id);
+    const needsRebuild =
+      !existing ||
+      existing.vehicle !== pose.vehicle ||
+      existing.color !== pose.color ||
+      existing.hat !== pose.hat ||
+      existing.nickname !== pose.nickname;
+
+    if (needsRebuild) {
+      if (existing) {
+        this.scene.remove(existing.rig.root);
+        disposeSprite(existing.nameSprite);
+        disposeSprite(existing.bubbleSprite);
+      }
+      const hexStr = pose.color.startsWith('#')
+        ? pose.color
+        : (VEHICLE_COLORS.find((c) => c.id === pose.color)?.hex ?? '#FF48B0');
+      const rig = buildVehicleVisual(pose.vehicle, hexStr, pose.hat, this.themeStyle);
+      rig.root.remove(rig.headlightSpotLeft);
+      rig.root.remove(rig.headlightSpotLeft.target);
+      rig.root.remove(rig.headlightSpotRight);
+      rig.root.remove(rig.headlightSpotRight.target);
+      const localWheelOffsets: [number, number, number][] = [
+        [-0.92, -0.18, 1.25],
+        [0.92, -0.18, 1.25],
+        [-0.92, -0.18, -1.25],
+        [0.92, -0.18, -1.25],
+      ];
+      rig.wheelMeshes.forEach((wm, idx) => {
+        const [wx, wy, wz] = localWheelOffsets[idx];
+        wm.position.set(wx, wy, wz);
+        rig.root.add(wm);
+      });
+      setInkEdgesVisible(rig.root, this.themeStyle === 'riso');
+      rig.root.position.set(pose.x, pose.y, pose.z);
+      rig.root.rotation.y = pose.yaw;
+      rig.root.visible = this.showRemotePlayers;
+
+      const nameSprite = createNicknameSprite(pose.nickname, hexStr);
+      nameSprite.position.set(0, 2.65, 0);
+      nameSprite.visible = this.showRemotePlayers;
+      rig.root.add(nameSprite);
+
+      const bubbleSprite = createSpeechBubbleSprite('');
+      bubbleSprite.position.set(0, 3.65, 0);
+      bubbleSprite.visible = false;
+      rig.root.add(bubbleSprite);
+
+      this.scene.add(rig.root);
+
+      this.remoteVehicles.set(pose.id, {
+        rig,
+        nameSprite,
+        bubbleSprite,
+        targetX: pose.x,
+        targetY: pose.y,
+        targetZ: pose.z,
+        targetYaw: pose.yaw,
+        curX: existing ? existing.curX : pose.x,
+        curY: existing ? existing.curY : pose.y,
+        curZ: existing ? existing.curZ : pose.z,
+        curYaw: existing ? existing.curYaw : pose.yaw,
+        speedMs: pose.speedKmh / 3.6,
+        wheelSpin: existing ? existing.wheelSpin : 0,
+        bubbleTimer: existing ? existing.bubbleTimer : 0,
+        hornFlashTimer: existing ? existing.hornFlashTimer : 0,
+        bumpCooldown: existing ? existing.bumpCooldown : 0,
+        nickname: pose.nickname,
+        vehicle: pose.vehicle,
+        color: pose.color,
+        hat: pose.hat,
+      });
+      return;
+    }
+
+    existing.targetX = pose.x;
+    existing.targetY = pose.y;
+    existing.targetZ = pose.z;
+    existing.targetYaw = pose.yaw;
+    existing.speedMs = pose.speedKmh / 3.6;
+  }
+
+  public removeRemotePlayer(id: string): void {
+    const entry = this.remoteVehicles.get(id);
+    if (!entry) return;
+    this.scene.remove(entry.rig.root);
+    disposeSprite(entry.nameSprite);
+    disposeSprite(entry.bubbleSprite);
+    this.remoteVehicles.delete(id);
+  }
+
+  public showRemoteBubble(id: string, text: string): void {
+    const entry = this.remoteVehicles.get(id);
+    if (!entry || !this.showRemotePlayers) return;
+    updateSpeechBubbleSprite(entry.bubbleSprite, text);
+    entry.bubbleTimer = 4.6;
+  }
+
+  public triggerRemoteHorn(id: string, x: number, y: number, z: number): void {
+    const entry = this.remoteVehicles.get(id);
+    if (entry) {
+      entry.hornFlashTimer = 0.36;
+    }
+    if (!this.showRemotePlayers) return;
+    const p = this.chassisBody.position;
+    const dist = Math.hypot(p.x - x, p.y - y, p.z - z);
+    if (dist < 120) {
+      const vol = Math.max(0.08, 1 - dist / 120);
+      audioSynth.playHorn(vol);
+    }
+  }
+
   private bindEvents(): void {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
@@ -1315,6 +1597,10 @@ export class MvccaWorldEngine {
         'YXZ'
       );
       this.chassisBody.quaternion.setFromEuler(0, euler.y, 0);
+    }
+
+    if (k === 'h' && !e.repeat) {
+      this.triggerHorn();
     }
 
     if (k === 'escape' && this.ridingFerris) {
@@ -1549,6 +1835,10 @@ export class MvccaWorldEngine {
     this.duckCooldown = Math.max(0, this.duckCooldown - dt);
     this.turboActiveTimer = Math.max(0, this.turboActiveTimer - dt);
     this.turboCooldownTimer = Math.max(0, this.turboCooldownTimer - dt);
+    if (this.hornFlashTimer > 0) {
+      this.hornFlashTimer = Math.max(0, this.hornFlashTimer - dt);
+      if (this.hornFlashTimer === 0) this.updateHeadlightsForTime();
+    }
     if (this.heliPhase !== 'idle') {
       this.stepHelicopterAirlift(dt);
       this.visualChassisY = this.chassisBody.position.y;
@@ -1599,6 +1889,7 @@ export class MvccaWorldEngine {
         rp.mesh.quaternion.set(rp.body.quaternion.x, rp.body.quaternion.y, rp.body.quaternion.z, rp.body.quaternion.w);
       }
     }
+    this.stepGoalAndBall(dt);
     const gb = this.landmarks.giantBall;
     gb.mesh.position.set(gb.body.position.x, gb.body.position.y, gb.body.position.z);
     gb.mesh.quaternion.set(gb.body.quaternion.x, gb.body.quaternion.y, gb.body.quaternion.z, gb.body.quaternion.w);
@@ -1615,7 +1906,7 @@ export class MvccaWorldEngine {
       }
     }
 
-    // 5. Interactive Tree Shakes/Surprises, Pole Vibration, Grass Bending, Trails, Dust, Splash, Wind, Fireworks
+    // 5. Interactive Tree Shakes/Surprises, Pole Vibration, Grass Bending, Trails, Dust, Splash, Wind, Fireworks, Remote Cars
     this.stepTreeAnimationsAndEffects(dt);
     this.stepPoleAnimations(dt);
     this.updateGrassBending(dt);
@@ -1626,6 +1917,7 @@ export class MvccaWorldEngine {
     this.updateSplashParticles(dt);
     this.updateWeatherStationAndRain(dt);
     this.updateFireworks(dt);
+    this.stepRemotePlayers(dt);
 
     // 6. Crystal pickup, Interactive Cow Dodge/Moo/Pink Poop, Pond Duck Quack & Giant 3D Piano Keys
     const px = this.chassisBody.position.x;
@@ -1845,7 +2137,7 @@ export class MvccaWorldEngine {
     const inTun = isPointInTunnel(p.x, p.y, p.z);
     const surf = inTun ? 'road' : getSurfaceType(p.x, p.z);
     const surfaceMult = getSurfaceSpeedMultiplier(surf);
-    const baseTopSpeedMs = 26.5 * this.config.driveSpeed * (this.turboActiveTimer > 0 ? 1.45 : 1.0);
+    const baseTopSpeedMs = 36.11 * this.config.driveSpeed * (this.turboActiveTimer > 0 ? 1.45 : 1.0);
     const surfaceSpeedCapMs = baseTopSpeedMs * surfaceMult;
     const horizSpeed = Math.hypot(this.chassisBody.velocity.x, this.chassisBody.velocity.z);
     if (!inTun && surfaceMult < 0.99 && horizSpeed > surfaceSpeedCapMs) {
@@ -1858,10 +2150,10 @@ export class MvccaWorldEngine {
 
     const speed = this.chassisBody.velocity.length();
     const turboMult = this.turboActiveTimer > 0 ? 1.72 : 1.0;
-    // Gentle initial push below 7 m/s, ramping up cleanly for hills & cruising speed
+    // Gentle initial push below 7 m/s, ramping up cleanly up to 130 km/h cruising speed
     const progressiveForceScale = 0.56 + 0.44 * Math.min(1, speed / 9.0);
     const offRoadPushScale = horizSpeed > surfaceSpeedCapMs * 0.92 ? 0.12 : 0.65 + 0.35 * surfaceMult;
-    const maxForce = 1080 * this.config.driveSpeed * progressiveForceScale * turboMult * offRoadPushScale;
+    const maxForce = 1340 * this.config.driveSpeed * progressiveForceScale * turboMult * offRoadPushScale;
     const maxSteer = 0.52;
     this.lastSteerInput = steerInput;
     // Note: in cannon-es RaycastVehicle with indexRightAxis=0 & indexUpAxis=1,
@@ -2565,6 +2857,187 @@ export class MvccaWorldEngine {
     }
   }
 
+  private initGoalBurstPool(): void {
+    const geo = new THREE.SphereGeometry(0.34, 8, 6);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false });
+    const CAP = 64;
+    this.goalBurstMesh = new THREE.InstancedMesh(geo, mat, CAP);
+    this.goalBurstMesh.frustumCulled = false;
+    this.goalBurstMesh.visible = false;
+    const white = new THREE.Color(0xffffff);
+    for (let i = 0; i < CAP; i++) {
+      this.goalBurstParticles.push({
+        x: 0,
+        y: -80,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        life: 0,
+        maxLife: 1.4,
+        color: white.clone(),
+      });
+      this._dummy.position.set(0, -80, 0);
+      this._dummy.scale.setScalar(0.001);
+      this._dummy.updateMatrix();
+      this.goalBurstMesh.setMatrixAt(i, this._dummy.matrix);
+      this.goalBurstMesh.setColorAt(i, white);
+    }
+    this.goalBurstMesh.instanceMatrix.needsUpdate = true;
+    if (this.goalBurstMesh.instanceColor) this.goalBurstMesh.instanceColor.needsUpdate = true;
+    this.scene.add(this.goalBurstMesh);
+  }
+
+  private spawnGoalBurst(x: number, y: number, z: number): void {
+    if (!this.goalBurstMesh) return;
+    this.goalBurstMesh.visible = true;
+    const palette = [...FOOTBALL_BALL_COLORS, 0xffffff, 0xff48b0];
+    for (let i = 0; i < this.goalBurstParticles.length; i++) {
+      const p = this.goalBurstParticles[i];
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.acos(2 * Math.random() - 1);
+      const spd = 9 + Math.random() * 14;
+      p.x = x;
+      p.y = y + 2.0;
+      p.z = z;
+      p.vx = Math.sin(phi) * Math.cos(theta) * spd;
+      p.vy = Math.abs(Math.cos(phi)) * spd + 5.5;
+      p.vz = Math.sin(phi) * Math.sin(theta) * spd;
+      p.maxLife = 1.2 + Math.random() * 0.65;
+      p.life = p.maxLife;
+      p.color.setHex(palette[i % palette.length]);
+    }
+  }
+
+  private stepGoalAndBall(dt: number): void {
+    if (this.goalBurstMesh && this.goalBurstMesh.visible) {
+      let anyAlive = false;
+      for (let i = 0; i < this.goalBurstParticles.length; i++) {
+        const p = this.goalBurstParticles[i];
+        if (p.life <= 0) {
+          this._dummy.position.set(0, -80, 0);
+          this._dummy.scale.setScalar(0.001);
+          this._dummy.updateMatrix();
+          this.goalBurstMesh.setMatrixAt(i, this._dummy.matrix);
+          continue;
+        }
+        anyAlive = true;
+        p.life -= dt;
+        p.vy -= 12 * dt;
+        p.vx *= 0.985;
+        p.vz *= 0.985;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        const frac = Math.max(0, p.life / p.maxLife);
+        this._dummy.position.set(p.x, p.y, p.z);
+        this._dummy.scale.setScalar(0.45 + frac * 1.35);
+        this._dummy.updateMatrix();
+        this.goalBurstMesh.setMatrixAt(i, this._dummy.matrix);
+        this.goalBurstMesh.setColorAt(i, p.color);
+      }
+      this.goalBurstMesh.instanceMatrix.needsUpdate = true;
+      if (this.goalBurstMesh.instanceColor) this.goalBurstMesh.instanceColor.needsUpdate = true;
+      if (!anyAlive) this.goalBurstMesh.visible = false;
+    }
+
+    const gb = this.landmarks.giantBall;
+    if (this.goalPhase === 'active') {
+      const side = detectFootballGoal(gb.body.position.x, gb.body.position.y, gb.body.position.z);
+      if (side) {
+        this.pendingBallColorHex = pickNextBallColor(this.ballColorHex);
+        this.goalPhase = 'celebrating';
+        this.goalTimer = 0.65;
+        this.spawnGoalBurst(gb.body.position.x, gb.body.position.y, gb.body.position.z);
+        audioSynth.playFanfare();
+        audioSynth.playFireworkBurst();
+        this.callbacks.onFootballGoal?.(side, this.pendingBallColorHex);
+      }
+    } else if (this.goalPhase === 'celebrating') {
+      this.goalTimer -= dt;
+      if (this.goalTimer <= 0) {
+        this.goalPhase = 'dropping';
+        this.ballColorHex = this.pendingBallColorHex;
+        this.landmarks.setGiantBallColor(this.ballColorHex);
+        gb.body.position.set(FOOTBALL_PITCH.centerX, FOOTBALL_PITCH.groundY + 24, FOOTBALL_PITCH.centerZ);
+        gb.body.velocity.setZero();
+        gb.body.angularVelocity.setZero();
+        gb.body.wakeUp();
+      }
+    } else {
+      // Gentle respawn drop onto center spot
+      gb.body.position.x = FOOTBALL_PITCH.centerX;
+      gb.body.position.z = FOOTBALL_PITCH.centerZ;
+      gb.body.velocity.x = 0;
+      gb.body.velocity.z = 0;
+      if (gb.body.velocity.y < -7.5) gb.body.velocity.y = -7.5;
+      if (gb.body.position.y <= FOOTBALL_PITCH.groundY + FOOTBALL_PITCH.ballRadius + 0.55) {
+        this.goalPhase = 'active';
+      }
+    }
+  }
+
+  private stepRemotePlayers(dt: number): void {
+    if (this.remoteVehicles.size === 0) return;
+    const lerpK = Math.min(1, dt * 10);
+    const px = this.chassisBody.position.x;
+    const py = this.chassisBody.position.y;
+    const pz = this.chassisBody.position.z;
+
+    for (const rv of this.remoteVehicles.values()) {
+      rv.curX += (rv.targetX - rv.curX) * lerpK;
+      rv.curY += (rv.targetY - rv.curY) * lerpK;
+      rv.curZ += (rv.targetZ - rv.curZ) * lerpK;
+      rv.curYaw = lerpAngleYaw(rv.curYaw, rv.targetYaw, lerpK);
+
+      rv.rig.root.position.set(rv.curX, rv.curY, rv.curZ);
+      rv.rig.root.rotation.y = rv.curYaw;
+      rv.rig.root.visible = this.showRemotePlayers;
+      rv.nameSprite.visible = this.showRemotePlayers;
+
+      rv.wheelSpin += (rv.speedMs * dt) / 0.38;
+      for (const wm of rv.rig.wheelMeshes) {
+        wm.rotation.x = rv.wheelSpin;
+      }
+
+      if (rv.hornFlashTimer > 0) {
+        rv.hornFlashTimer = Math.max(0, rv.hornFlashTimer - dt);
+        const flashIntensity = rv.hornFlashTimer > 0 ? 4.4 : 0.35;
+        rv.rig.headlightMats.forEach((m) => {
+          m.emissiveIntensity = flashIntensity;
+        });
+      }
+
+      if (rv.bubbleTimer > 0) {
+        rv.bubbleTimer = Math.max(0, rv.bubbleTimer - dt);
+        rv.bubbleSprite.visible = this.showRemotePlayers && rv.bubbleTimer > 0;
+      }
+
+      if (rv.bumpCooldown > 0) {
+        rv.bumpCooldown = Math.max(0, rv.bumpCooldown - dt);
+      }
+
+      if (this.showRemotePlayers && this.heliPhase === 'idle' && Math.abs(py - rv.curY) < 2.2) {
+        const dx = px - rv.curX;
+        const dz = pz - rv.curZ;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 0.01 && dist < 2.95) {
+          const nx = dx / dist;
+          const nz = dz / dist;
+          const overlap = 2.95 - dist;
+          this.chassisBody.position.x += nx * overlap * 0.7;
+          this.chassisBody.position.z += nz * overlap * 0.7;
+          if (rv.bumpCooldown <= 0) {
+            rv.bumpCooldown = 0.45;
+            this.chassisBody.velocity.x += nx * 3.8;
+            this.chassisBody.velocity.z += nz * 3.8;
+            audioSynth.playPlasticClack();
+          }
+        }
+      }
+    }
+  }
+
   private updateCamera(dt: number): void {
     if (this.mode === 'title') {
       // Live World Flyover framing IIS Valdichiana school on the 11.5m hill + Island
@@ -2659,6 +3132,9 @@ export class MvccaWorldEngine {
 
   public dispose(): void {
     this.disposed = true;
+    for (const id of Array.from(this.remoteVehicles.keys())) {
+      this.removeRemotePlayer(id);
+    }
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     window.removeEventListener('keydown', this.onKeyDown);

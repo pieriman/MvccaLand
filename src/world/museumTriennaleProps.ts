@@ -938,3 +938,36 @@ export function updateMuseumVisitors(
     v.head.rotation.y = Math.sin(t * 0.5) * 0.08;
   }
 }
+
+export interface RemoteVisitorRig {
+  group: THREE.Group;
+  body: THREE.Object3D;
+  legL: THREE.Object3D;
+  legR: THREE.Object3D;
+  armL: THREE.Object3D;
+  armR: THREE.Object3D;
+  head: THREE.Object3D;
+  nickname: string;
+}
+
+export function createRemoteVisitorAvatar(
+  outfitHex: number,
+  accentIdx = 0
+): RemoteVisitorRig {
+  const hairPalette = [0x261d17, 0x4b3324, 0xd8a84e, 0x1a1a1f, 0x7a3426];
+  const skinPalette = [0xf2c9a6, 0xe8b991, 0xf6d3b6];
+  const mesh = createVisitorMesh({
+    name: 'Visitatore',
+    subtitle: 'MVCCA',
+    accentHex: '#0078BF',
+    skinHex: skinPalette[Math.abs(accentIdx) % skinPalette.length],
+    outfitHex,
+    pantsHex: 0x1f2430,
+    hairHex: hairPalette[Math.abs(accentIdx) % hairPalette.length],
+    glasses: accentIdx % 3 === 0 ? 'round' : undefined,
+  });
+  return {
+    ...mesh,
+    nickname: 'Visitatore',
+  };
+}

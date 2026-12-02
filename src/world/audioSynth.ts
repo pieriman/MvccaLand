@@ -1020,6 +1020,43 @@ class MvccaAudioSynth {
       setTimeout(() => this.playTone(freq, 0.18, 'triangle', 0.095), idx * 75);
     });
   }
+
+  /**
+   * Classic Italian two-tone car horn (FIAMM dual-pitch chord), supports distance gain scaling.
+   */
+  public playHorn(volumeScale = 1): void {
+    this.enableIfDisabled();
+    this.ensureContext();
+    if (this.ctx?.state === 'suspended') void this.ctx.resume();
+    if (!this.enabled || !this.ctx) return;
+
+    const gainScale = Math.max(0.05, Math.min(1, volumeScale));
+    const t = this.ctx.currentTime;
+    const freqs = [392, 493.88];
+    freqs.forEach((f) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f, t);
+
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(1650, t);
+
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.075 * gainScale, t + 0.02);
+      g.gain.setValueAtTime(0.075 * gainScale, t + 0.22);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.31);
+
+      osc.connect(filter);
+      filter.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.33);
+    });
+  }
 }
 
 export const audioSynth = new MvccaAudioSynth();

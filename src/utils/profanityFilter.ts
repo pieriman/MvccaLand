@@ -9,7 +9,7 @@ export const QUICK_EMOTES = [
   'Ciao!',
   'Sali al Museo!',
   'Sfida a Go-Kart?',
-  'Bowling?',
+  'Calcio?',
   'Che brief assurdo!',
 ] as const;
 

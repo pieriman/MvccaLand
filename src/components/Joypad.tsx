@@ -66,7 +66,7 @@ export const Joypad: React.FC<Props> = ({ themeStyle, onChange }) => {
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
-      className={`joypad-round relative w-28 h-28 flex items-center justify-center touch-none cursor-grab active:cursor-grabbing pointer-events-auto ${
+      className={`joypad-round shrink-0 relative w-24 h-24 sm:w-28 sm:h-28 flex items-center justify-center touch-none cursor-grab active:cursor-grabbing pointer-events-auto ${
         isRiso
           ? 'bg-[#FAF7F0]/80 dark:bg-[#1A1D2B]/80 border-2 border-[#181818] dark:border-[#FAF7F0] shadow-[3px_3px_0_#FF48B0]'
           : 'bg-[#1F2430]/55 backdrop-blur-md border border-white/30 shadow-[0_10px_26px_rgba(0,0,0,0.28)]'

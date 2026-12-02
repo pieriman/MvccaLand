@@ -163,6 +163,15 @@ export function buildWildlifeSystem(): WildlifeSystem {
     });
   }
 
+  // 2b. East Pond Easter Eggs: Shark Fin (visible 30% of cycle) & Loch Ness Monster (visible 5% of cycle)
+  const sharkFin = buildPondSharkFin();
+  sharkFin.position.set(POND_CENTER.x + 8, POND_WATER_LEVEL - 1.6, POND_CENTER.z);
+  group.add(sharkFin);
+
+  const nessie = buildLochNessMonster();
+  nessie.position.set(POND_CENTER.x - 5, POND_WATER_LEVEL - 2.6, POND_CENTER.z - 4);
+  group.add(nessie);
+
   // 3. Flock of Paper Birds circling above the school
   for (let i = 0; i < 7; i++) {
     const { birdGroup, leftWing, rightWing } = buildPaperBird(i);
@@ -267,6 +276,42 @@ export function buildWildlifeSystem(): WildlifeSystem {
       const pitch = Math.sin(elapsed * 2.8 + d.wobblePhase) * 0.05;
       d.group.position.set(d.x, POND_WATER_LEVEL + 0.05 + bob, d.z);
       d.group.rotation.set(pitch, d.yaw, Math.sin(elapsed * 2.2 + d.wobblePhase) * 0.04);
+    }
+
+    // Shark Fin: cruises in an oval loop inside the East Pond, visible 30% of each 24s cycle (0..7.2s)
+    const sharkCycle = elapsed % 24;
+    if (sharkCycle < 7.2) {
+      const emerge =
+        sharkCycle < 0.9
+          ? sharkCycle / 0.9
+          : sharkCycle > 6.3
+            ? Math.max(0, (7.2 - sharkCycle) / 0.9)
+            : 1;
+      const sAngle = elapsed * 0.72;
+      const sx = POND_CENTER.x + Math.cos(sAngle) * 9.5;
+      const sz = POND_CENTER.z + Math.sin(sAngle) * 6.8;
+      const tx = POND_CENTER.x + Math.cos(sAngle + 0.08) * 9.5;
+      const tz = POND_CENTER.z + Math.sin(sAngle + 0.08) * 6.8;
+      sharkFin.visible = true;
+      sharkFin.position.set(sx, POND_WATER_LEVEL - 1.15 + emerge * 1.12, sz);
+      sharkFin.rotation.y = Math.atan2(tx - sx, tz - sz);
+      sharkFin.rotation.z = Math.sin(elapsed * 5.0) * 0.08;
+    } else {
+      sharkFin.visible = false;
+    }
+
+    // Loch Ness Monster: peeks out cleanly for 5% of each 40s cycle (2.0s visible window)
+    const nessieCycle = (elapsed + 9) % 40;
+    if (nessieCycle < 2.0) {
+      const pop = Math.sin((nessieCycle / 2.0) * Math.PI);
+      const nx = POND_CENTER.x - 4.5 + Math.sin(elapsed * 0.4) * 2.5;
+      const nz = POND_CENTER.z - 3.0 + Math.cos(elapsed * 0.35) * 2.0;
+      nessie.visible = true;
+      nessie.position.set(nx, POND_WATER_LEVEL - 2.2 + pop * 2.28, nz);
+      nessie.rotation.y = Math.sin(elapsed * 1.4) * 0.35 + 0.6;
+      nessie.rotation.x = Math.sin(elapsed * 3.8) * 0.08;
+    } else {
+      nessie.visible = false;
     }
 
     // Paper birds circle & flap wings over the school
@@ -504,4 +549,72 @@ function buildPaperBird(idx: number): {
   birdGroup.add(rightWing);
 
   return { birdGroup, leftWing, rightWing };
+}
+
+function buildPondSharkFin(): THREE.Group {
+  const g = new THREE.Group();
+  const finMat = new THREE.MeshStandardMaterial({ color: 0x3b4859, roughness: 0.42 });
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 0);
+  shape.quadraticCurveTo(0.18, 0.85, -0.35, 1.18);
+  shape.quadraticCurveTo(-0.38, 0.55, -0.78, 0);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.12, bevelEnabled: false });
+  geo.center();
+  // Rotate so dorsal fin points forward along +Z
+  const fin = new THREE.Mesh(geo, finMat);
+  fin.rotation.y = Math.PI / 2;
+  fin.position.y = 0.52;
+  addInkEdges(fin, 26);
+  g.add(fin);
+  return g;
+}
+
+function buildLochNessMonster(): THREE.Group {
+  const g = new THREE.Group();
+  const skinMat = new THREE.MeshStandardMaterial({ color: 0x2b8a6e, roughness: 0.52 });
+  const bellyMat = new THREE.MeshStandardMaterial({ color: 0xa7f3d0, roughness: 0.62 });
+  const hornMat = new THREE.MeshStandardMaterial({ color: 0xfaf7f0, roughness: 0.45 });
+
+  // S-curved neck tube rising out of the pond
+  const neckCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0, -0.45),
+    new THREE.Vector3(0, 0.95, -0.15),
+    new THREE.Vector3(0, 1.75, 0.2),
+    new THREE.Vector3(0, 2.25, 0.02),
+  ]);
+  const neck = new THREE.Mesh(new THREE.TubeGeometry(neckCurve, 14, 0.24, 10, false), skinMat);
+  addInkEdges(neck, 30);
+  g.add(neck);
+
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.38, 0.72), skinMat);
+  head.position.set(0, 2.34, 0.34);
+  addInkEdges(head);
+  g.add(head);
+
+  const snout = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.16, 0.35), bellyMat);
+  snout.position.set(0, 2.25, 0.66);
+  g.add(snout);
+
+  for (const sx of [-0.14, 0.14]) {
+    const horn = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.26, 6), hornMat);
+    horn.position.set(sx, 2.62, 0.18);
+    g.add(horn);
+    const eye = new THREE.Mesh(
+      new THREE.SphereGeometry(0.055, 6, 6),
+      new THREE.MeshBasicMaterial({ color: RISO_HEX.yellow })
+    );
+    eye.position.set(sx * 1.4, 2.42, 0.56);
+    g.add(eye);
+  }
+
+  // Trailing water hump behind neck
+  const hump = new THREE.Mesh(new THREE.SphereGeometry(0.48, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), skinMat);
+  hump.scale.set(0.72, 0.85, 1.35);
+  hump.position.set(0, 0.05, -1.25);
+  addInkEdges(hump, 28);
+  g.add(hump);
+
+  return g;
 }

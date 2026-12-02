@@ -4,6 +4,7 @@ import {
   distanceToGokartTrack,
   isInGokartRunoffSand,
 } from './gokartTrack';
+import { FOOTBALL_PITCH, isInsideFootballPitch } from './footballPitch';
 
 export interface Point2D {
   x: number;
@@ -414,11 +415,18 @@ export function groundHeightAt(x: number, z: number): number {
     h = lerp(h, TUNNEL_FLOOR_Y, w);
   }
 
-  // Flatten Risograph / Studio Zone (West)
+  // Flatten Risograph / Studio Zone (West) & Football Pitch Plateau (2.8m)
   const dRiso = Math.hypot(x - RISO_ZONE_POS.x, z - RISO_ZONE_POS.z);
   if (dRiso < 34) {
     const w = 1 - smoothstep(20, 34, dRiso);
     h = lerp(h, 2.8, w);
+  }
+  const pitchDx = Math.max(0, Math.abs(x - FOOTBALL_PITCH.centerX) - FOOTBALL_PITCH.lengthX * 0.5);
+  const pitchDz = Math.max(0, Math.abs(z - FOOTBALL_PITCH.centerZ) - FOOTBALL_PITCH.widthZ * 0.5);
+  const pitchEdgeDist = Math.hypot(pitchDx, pitchDz);
+  if (pitchEdgeDist < 5.5) {
+    const pw = 1 - smoothstep(1.0, 5.5, pitchEdgeDist);
+    h = lerp(h, FOOTBALL_PITCH.groundY, pw);
   }
 
   // Flatten Piano / Omnichord Zone (South-West)
@@ -516,6 +524,10 @@ export function getSurfaceType(x: number, z: number): SurfaceType {
   if (dist <= 0.1) return 'road';
 
   if (h < 0.95) return 'sand';
+
+  if (isInsideFootballPitch(x, z, 2.5)) {
+    return 'grass';
+  }
 
   // Wheat fields (South-West & North-East)
   const inSWWheat = x < -35 && x > -128 && z > 42 && z < 118 && h > 1.0;

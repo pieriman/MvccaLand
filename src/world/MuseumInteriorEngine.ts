@@ -11,11 +11,22 @@ import {
   AnimatedVisitor,
   ArtworkViewTarget,
   GalleryCollider,
+  RemoteVisitorRig,
   buildTrackLightingRails,
   buildTriennaleAtriumFurniture,
   buildTwentiethCenturyVisitors,
+  createRemoteVisitorAvatar,
   updateMuseumVisitors,
 } from './museumTriennaleProps';
+import {
+  createNicknameSprite,
+  createSpeechBubbleSprite,
+  disposeSprite,
+  lerpAngleYaw,
+  updateSpeechBubbleSprite,
+} from './nameplateBuilder';
+import { RemotePlayerPose } from '../types/multiplayer';
+import { VEHICLE_COLORS } from '../services/configService';
 import {
   ISLAND_SIZE,
   LUNA_PARK_POS,
@@ -227,6 +238,27 @@ export class MuseumInteriorEngine {
   private colliders: PartitionBoxCollider[] = [];
   private visitors: AnimatedVisitor[] = [];
   private categoryAnchors = new Map<string, { x: number; z: number; yaw: number }>();
+
+  // Online Multiplayer Visitors inside the Museum
+  private showRemotePlayers = true;
+  private remoteVisitors = new Map<
+    string,
+    {
+      rig: RemoteVisitorRig;
+      nameSprite: THREE.Sprite;
+      bubbleSprite: THREE.Sprite;
+      targetX: number;
+      targetZ: number;
+      targetYaw: number;
+      curX: number;
+      curZ: number;
+      curYaw: number;
+      stridePhase: number;
+      bubbleTimer: number;
+      colorHex: number;
+      nickname: string;
+    }
+  >();
 
   // Panoramic Glass Elevator state (Piano 4 -> Piano 0)
   private elevatorDoorL: THREE.Mesh | null = null;
@@ -1368,6 +1400,7 @@ export class MuseumInteriorEngine {
 
     // Natural multi-room museum promenade & artwork admiration for 20th-century visitors
     updateMuseumVisitors(this.visitors, dt, this.elapsed, this.colliders);
+    this.stepRemoteVisitors(dt);
 
     if (this.exitTriggered) return;
 
@@ -1565,8 +1598,145 @@ export class MuseumInteriorEngine {
     }
   }
 
+  public getPlayerPose(): { x: number; y: number; z: number; yaw: number } {
+    return {
+      x: this.pos.x,
+      y: this.pos.y,
+      z: this.pos.z,
+      yaw: this.yaw,
+    };
+  }
+
+  public setShowRemotePlayers(show: boolean): void {
+    this.showRemotePlayers = show;
+    for (const rv of this.remoteVisitors.values()) {
+      rv.rig.group.visible = show;
+      rv.nameSprite.visible = show;
+      if (!show) rv.bubbleSprite.visible = false;
+    }
+  }
+
+  public upsertRemoteVisitor(pose: RemotePlayerPose): void {
+    if (pose.zone !== 'museum') {
+      this.removeRemoteVisitor(pose.id);
+      return;
+    }
+    const hexStr = VEHICLE_COLORS.find((c) => c.id === pose.color)?.hex ?? '#FF48B0';
+    const outfitHex = parseInt(hexStr.replace('#', ''), 16) || 0xff48b0;
+    let entry = this.remoteVisitors.get(pose.id);
+    if (!entry) {
+      let hash = 0;
+      for (let i = 0; i < pose.id.length; i++) hash = (hash * 31 + pose.id.charCodeAt(i)) | 0;
+      const rig = createRemoteVisitorAvatar(outfitHex, Math.abs(hash));
+      rig.group.position.set(pose.x, 0, pose.z);
+      rig.group.rotation.y = pose.yaw + Math.PI;
+      rig.group.visible = this.showRemotePlayers;
+      this.scene.add(rig.group);
+
+      const nameSprite = createNicknameSprite(pose.nickname, hexStr);
+      nameSprite.position.set(0, 2.08, 0);
+      nameSprite.scale.set(1.9, 0.44, 1);
+      nameSprite.visible = this.showRemotePlayers;
+      rig.group.add(nameSprite);
+
+      const bubbleSprite = createSpeechBubbleSprite('');
+      bubbleSprite.position.set(0, 2.58, 0);
+      bubbleSprite.scale.set(2.4, 0.72, 1);
+      bubbleSprite.visible = false;
+      rig.group.add(bubbleSprite);
+
+      entry = {
+        rig,
+        nameSprite,
+        bubbleSprite,
+        targetX: pose.x,
+        targetZ: pose.z,
+        targetYaw: pose.yaw + Math.PI,
+        curX: pose.x,
+        curZ: pose.z,
+        curYaw: pose.yaw + Math.PI,
+        stridePhase: 0,
+        bubbleTimer: 0,
+        colorHex: outfitHex,
+        nickname: pose.nickname,
+      };
+      this.remoteVisitors.set(pose.id, entry);
+    } else if (entry.nickname !== pose.nickname || entry.colorHex !== outfitHex) {
+      entry.nickname = pose.nickname;
+      entry.colorHex = outfitHex;
+      entry.rig.group.remove(entry.nameSprite);
+      disposeSprite(entry.nameSprite);
+      const nextSprite = createNicknameSprite(pose.nickname, hexStr);
+      nextSprite.position.set(0, 2.08, 0);
+      nextSprite.scale.set(1.9, 0.44, 1);
+      nextSprite.visible = this.showRemotePlayers;
+      entry.rig.group.add(nextSprite);
+      entry.nameSprite = nextSprite;
+    }
+
+    entry.targetX = pose.x;
+    entry.targetZ = pose.z;
+    entry.targetYaw = pose.yaw + Math.PI;
+  }
+
+  public removeRemoteVisitor(id: string): void {
+    const entry = this.remoteVisitors.get(id);
+    if (!entry) return;
+    this.scene.remove(entry.rig.group);
+    disposeSprite(entry.nameSprite);
+    disposeSprite(entry.bubbleSprite);
+    this.remoteVisitors.delete(id);
+  }
+
+  public showRemoteVisitorBubble(id: string, text: string): void {
+    const entry = this.remoteVisitors.get(id);
+    if (!entry || !this.showRemotePlayers) return;
+    updateSpeechBubbleSprite(entry.bubbleSprite, text);
+    entry.bubbleTimer = 4.6;
+  }
+
+  private stepRemoteVisitors(dt: number): void {
+    const lerpK = Math.min(1, dt * 10);
+    for (const rv of this.remoteVisitors.values()) {
+      const dx = rv.targetX - rv.curX;
+      const dz = rv.targetZ - rv.curZ;
+      const dist = Math.hypot(dx, dz);
+      rv.curX += dx * lerpK;
+      rv.curZ += dz * lerpK;
+      rv.curYaw = lerpAngleYaw(rv.curYaw, rv.targetYaw, lerpK);
+
+      rv.rig.group.position.set(rv.curX, 0, rv.curZ);
+      rv.rig.group.rotation.y = rv.curYaw;
+      rv.rig.group.visible = this.showRemotePlayers;
+
+      if (dist > 0.035) {
+        rv.stridePhase += dt * 11;
+        const swing = Math.sin(rv.stridePhase);
+        rv.rig.legL.rotation.x = swing * 0.45;
+        rv.rig.legR.rotation.x = -swing * 0.45;
+        rv.rig.armL.rotation.x = -swing * 0.35;
+        rv.rig.armR.rotation.x = swing * 0.35;
+        rv.rig.body.position.y = Math.abs(swing) * 0.025;
+      } else {
+        rv.rig.legL.rotation.x *= Math.exp(-9 * dt);
+        rv.rig.legR.rotation.x *= Math.exp(-9 * dt);
+        rv.rig.armL.rotation.x *= Math.exp(-9 * dt);
+        rv.rig.armR.rotation.x *= Math.exp(-9 * dt);
+        rv.rig.body.position.y *= Math.exp(-9 * dt);
+      }
+
+      if (rv.bubbleTimer > 0) {
+        rv.bubbleTimer = Math.max(0, rv.bubbleTimer - dt);
+        rv.bubbleSprite.visible = this.showRemotePlayers && rv.bubbleTimer > 0;
+      }
+    }
+  }
+
   public dispose(): void {
     this.disposed = true;
+    for (const id of Array.from(this.remoteVisitors.keys())) {
+      this.removeRemoteVisitor(id);
+    }
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     window.removeEventListener('keydown', this.onKeyDown);

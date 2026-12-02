@@ -27,6 +27,7 @@ import {
   tunnelCorridorMask,
   tunnelFloorHeightAt,
 } from './terrainMath';
+import { isInsideFootballPitch } from './footballPitch';
 import {
   GOKART_CONTROL_POINTS,
   GOKART_MIN_OBSTACLE_CLEARANCE,
@@ -766,6 +767,7 @@ export function buildTerrainAndNature(
     if (surf !== 'grass' && surf !== 'wheat') continue;
     if (Math.abs(x) < 20 && Math.abs(z + 46) < 20) continue;
     if (tunnelCorridorMask(x, z) > 0.05) continue;
+    if (isInsideFootballPitch(x, z, 4.5)) continue;
     if (z < -160 && distanceToGokartTrack(x, z).dist < 7.2) continue;
 
     const y = groundHeightAt(x, z);
@@ -801,6 +803,7 @@ export function buildTerrainAndNature(
     if (surf !== 'grass') continue;
     if (Math.abs(x) < 20 && Math.abs(z + 46) < 20) continue;
     if (tunnelCorridorMask(x, z) > 0.05) continue;
+    if (isInsideFootballPitch(x, z, 4.5)) continue;
     if (z < -160 && distanceToGokartTrack(x, z).dist < 7.2) continue;
 
     const roadDist = distanceToRoadNetwork(x, z).dist;
@@ -843,6 +846,7 @@ export function buildTerrainAndNature(
     if (Math.hypot(x - RISO_ZONE_POS.x, z - RISO_ZONE_POS.z) < 28) continue;
     if (Math.hypot(x - PIANO_ZONE_POS.x, z - PIANO_ZONE_POS.z) < 24) continue;
     if (tunnelCorridorMask(x, z) > 0.05) continue;
+    if (isInsideFootballPitch(x, z, 6.0)) continue;
     if (z < -158 && distanceToGokartTrack(x, z).dist < Math.max(9.5, GOKART_MIN_OBSTACLE_CLEARANCE)) continue;
     if (Math.abs(x - GOKART_START_GATE.x) < 24 && Math.abs(z - GOKART_START_GATE.z) < 24) continue;
     treeSpots.push({ x, z, scale: 0.88 + rand() * 0.72 });
@@ -955,7 +959,7 @@ export function buildTerrainAndNature(
 
   // Stepped Riso Color Wedge Wheels printed on meadows
   const wheelSpots: [number, number, number][] = [
-    [-92, -32, 0.15],
+    [-105, -48, 0.15],
     [42, 108, -0.22],
     [-100, 56, 0.3],
   ];

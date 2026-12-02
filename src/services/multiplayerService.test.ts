@@ -1,41 +1,81 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  computeGokartLeaderboard,
+  computeOnlineCount,
   isSupabaseConfigured,
-  normalizeSupabaseOrigin,
+  mergeRemotePose,
+  pruneStaleRemotePlayers,
+  upsertLeaderboardEntry,
 } from './multiplayerService';
+import { RemotePlayerPose } from '../types/multiplayer';
 
-test('normalizeSupabaseOrigin strips /rest/v1/ cleanly for Realtime client init', () => {
-  assert.equal(
-    normalizeSupabaseOrigin('https://whtvhswphxnkvirsmzrl.supabase.co/rest/v1/'),
-    'https://whtvhswphxnkvirsmzrl.supabase.co'
-  );
-  assert.equal(normalizeSupabaseOrigin('   '), '');
+function makePose(id: string, nickname: string, ts: number): RemotePlayerPose {
+  return {
+    id,
+    nickname,
+    zone: 'island',
+    x: 10,
+    y: 2,
+    z: 20,
+    yaw: 0.5,
+    speedKmh: 45,
+    vehicle: 'rally80',
+    color: 'pink',
+    hat: 'none',
+    ts,
+  };
+}
+
+test('isSupabaseConfigured checks both URL and ANON key presence', () => {
+  assert.equal(isSupabaseConfigured('https://example.supabase.co', 'anon-key'), true);
+  assert.equal(isSupabaseConfigured('', 'anon-key'), false);
+  assert.equal(isSupabaseConfigured('https://example.supabase.co', ''), false);
 });
 
-test('isSupabaseConfigured detects empty credentials for silent offline fallback', () => {
-  assert.equal(isSupabaseConfigured('', 'abc'), false);
-  assert.equal(isSupabaseConfigured('https://x.supabase.co/rest/v1/', ''), false);
-  assert.equal(
-    isSupabaseConfigured('https://whtvhswphxnkvirsmzrl.supabase.co/rest/v1/', 'sb_publishable_123'),
-    true
-  );
+test('mergeRemotePose ignores self and sanitizes profanity in remote nicknames', () => {
+  const map = new Map<string, RemotePlayerPose>();
+  assert.equal(mergeRemotePose(map, makePose('me', 'Mario', 1000), 'me'), null);
+  assert.equal(map.size, 0);
+
+  const merged = mergeRemotePose(map, makePose('other', 'cazzo', 2000), 'me');
+  assert.ok(merged);
+  assert.equal(merged.nickname, 'Creativo');
+  assert.equal(map.size, 1);
 });
 
-test('computeGokartLeaderboard sorts fastest laps ascending across local and remote players', () => {
-  const board = computeGokartLeaderboard('me', 'Creativo #42', 42500, [
-    { id: 'p2', nickname: 'Giulia', bestLapMs: 39800 },
-    { id: 'p3', nickname: 'Marco', bestLapMs: 45100 },
-    { id: 'p4', nickname: 'Zero', bestLapMs: null },
-  ]);
-  assert.equal(board.length, 3);
-  assert.deepEqual(
-    board.map((b) => ({ id: b.id, bestLapMs: b.bestLapMs, isSelf: b.isSelf })),
-    [
-      { id: 'p2', bestLapMs: 39800, isSelf: false },
-      { id: 'me', bestLapMs: 42500, isSelf: true },
-      { id: 'p3', bestLapMs: 45100, isSelf: false },
-    ]
-  );
+test('pruneStaleRemotePlayers removes disconnected stale players after TTL', () => {
+  const map = new Map<string, RemotePlayerPose>();
+  mergeRemotePose(map, makePose('p1', 'Luca', 1000), 'me');
+  mergeRemotePose(map, makePose('p2', 'Anna', 9500), 'me');
+
+  const removed = pruneStaleRemotePlayers(map, 10_000, 8000);
+  assert.deepEqual(removed, ['p1']);
+  assert.equal(map.has('p2'), true);
+});
+
+test('upsertLeaderboardEntry sorts ascending by bestLapMs and keeps personal best', () => {
+  let board = upsertLeaderboardEntry([], {
+    id: 'p1',
+    nickname: 'Luca',
+    bestLapMs: 36500,
+    ts: 1,
+  });
+  board = upsertLeaderboardEntry(board, {
+    id: 'p2',
+    nickname: 'Anna',
+    bestLapMs: 33200,
+    ts: 2,
+  });
+  // Slower lap for p2 should not overwrite faster bestLapMs
+  board = upsertLeaderboardEntry(board, {
+    id: 'p2',
+    nickname: 'Anna',
+    bestLapMs: 39000,
+    ts: 3,
+  });
+
+  assert.equal(board[0].id, 'p2');
+  assert.equal(board[0].bestLapMs, 33200);
+  assert.equal(board[1].id, 'p1');
+  assert.equal(computeOnlineCount({ p1: [], p2: [] }), 2);
 });

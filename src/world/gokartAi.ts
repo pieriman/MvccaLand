@@ -6,7 +6,7 @@ import {
   sampleGokartPointAtS,
 } from './gokartTrack';
 
-export const GOKART_BASE_PACE_MS = 27.5; // ~99 km/h reference top racing pace
+export const GOKART_BASE_PACE_MS = 36.11; // 130 km/h reference top racing pace
 
 export interface AiKartSpec {
   id: string;
@@ -284,7 +284,7 @@ export function applyPlayerBumpToKart(
   const dx = kart.worldX - playerX;
   const dz = kart.worldZ - playerZ;
   const dist = Math.hypot(dx, dz);
-  const minDist = 2.3;
+  const minDist = 2.85;
   if (dist >= minDist || dist < 1e-4) {
     return { hit: false, pushPlayerX: 0, pushPlayerZ: 0, impactSpeed: 0 };
   }
