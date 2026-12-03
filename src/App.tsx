@@ -74,6 +74,7 @@ import {
   RemoteLeaderboardEntry,
 } from './types/multiplayer';
 import { generateFallbackNickname, validateNickname } from './utils/profanityFilter';
+import { normalizeShirtColor, pickRandomShirtColor } from './utils/shirtPalette';
 import { Joypad } from './components/Joypad';
 import { Minimap } from './components/Minimap';
 import { GarageModal } from './components/GarageModal';
@@ -98,6 +99,21 @@ const REWARDS_STORAGE_KEY = 'mvcca_rewards_v1';
 const DRIVE_MODE_STORAGE_KEY = 'mvcca_drive_mode_v1';
 const CLIENT_ID_STORAGE_KEY = 'mvcca_client_id_v1';
 const NICKNAME_STORAGE_KEY = 'mvcca_nickname_v1';
+const SHIRT_COLOR_STORAGE_KEY = 'mvcca_shirt_color_v1';
+
+function loadOrCreateShirtColor(): string {
+  try {
+    const raw = localStorage.getItem(SHIRT_COLOR_STORAGE_KEY);
+    if (raw && raw.trim()) {
+      return normalizeShirtColor(raw);
+    }
+    const picked = pickRandomShirtColor();
+    localStorage.setItem(SHIRT_COLOR_STORAGE_KEY, picked);
+    return picked;
+  } catch {
+    return pickRandomShirtColor();
+  }
+}
 
 function loadOrCreateClientId(): string {
   try {
@@ -323,6 +339,7 @@ export default function App() {
   const [nickname, setNickname] = useState<string>(
     () => initialSavedNickRef.current ?? generateFallbackNickname()
   );
+  const [shirtColor] = useState<string>(() => loadOrCreateShirtColor());
   const [showNicknameModal, setShowNicknameModal] = useState<boolean>(false);
   const [mpStatus, setMpStatus] = useState<MultiplayerStatus>('offline');
   const [mpOnlineCount, setMpOnlineCount] = useState<number>(1);
@@ -607,6 +624,7 @@ export default function App() {
         id: clientIdRef.current,
         nickname,
         zone: viewMode,
+        shirtColor,
         bestLapMs,
       });
     }
@@ -716,7 +734,7 @@ export default function App() {
       },
       onChatMessage: (msg) => {
         if (chatMutedRef.current) return;
-        setChatMessages((prev) => [...prev.slice(-49), msg]);
+        setChatMessages((prev) => [...prev.slice(-79), msg]);
         engineRef.current?.showRemoteBubble(msg.senderId, msg.text);
         museumEngineRef.current?.showRemoteVisitorBubble(msg.senderId, msg.text);
       },
@@ -735,6 +753,7 @@ export default function App() {
       id: clientIdRef.current,
       nickname,
       zone: viewMode,
+      shirtColor,
       bestLapMs: hud.gokartBestLapMs,
     });
     return () => {
@@ -749,9 +768,10 @@ export default function App() {
       id: clientIdRef.current,
       nickname,
       zone: viewMode,
+      shirtColor,
       bestLapMs: hud.gokartBestLapMs,
     });
-  }, [nickname, viewMode, hud.gokartBestLapMs]);
+  }, [nickname, viewMode, shirtColor, hud.gokartBestLapMs]);
 
   // Broadcast local pose & nearby pitch ball at ~10Hz
   useEffect(() => {
@@ -773,6 +793,7 @@ export default function App() {
           ...pose,
           id: clientIdRef.current,
           nickname,
+          shirtColor,
           ts: Date.now(),
         });
         ballTick = (ballTick + 1) % 2;
@@ -810,12 +831,13 @@ export default function App() {
           vehicle: garage.vehicle,
           color: garage.color,
           hat: garage.hat,
+          shirtColor,
           ts: Date.now(),
         });
       }
     }, 100);
     return () => window.clearInterval(id);
-  }, [started, viewMode, nickname, garage]);
+  }, [started, viewMode, nickname, shirtColor, garage]);
 
   const handleStart = useCallback(() => {
     setStarted(true);
@@ -1354,9 +1376,14 @@ export default function App() {
                   setShowNicknameModal(true);
                 }}
                 title="Cambia il tuo Nickname"
-                className="riso-btn px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] font-extrabold whitespace-nowrap shrink-0"
+                className="riso-btn px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] font-extrabold whitespace-nowrap shrink-0 flex items-center gap-1.5"
               >
-                @{nickname}
+                <span
+                  aria-hidden="true"
+                  className="inline-block w-2.5 h-2.5 border border-[#181818] shrink-0"
+                  style={{ backgroundColor: shirtColor }}
+                />
+                <span>@{nickname}</span>
               </button>
 
               <button
@@ -1797,9 +1824,9 @@ export default function App() {
                     onSendMessage={(rawText, isEmote) => {
                       const client = mpClientRef.current;
                       if (!client) return { ok: false, message: 'Chat non inizializzata.' };
-                      const res = client.sendChat(rawText, nickname, isEmote);
+                      const res = client.sendChat(rawText, nickname, isEmote, shirtColor);
                       if (res.ok) {
-                        setChatMessages((prev) => [...prev.slice(-49), res.msg]);
+                        setChatMessages((prev) => [...prev.slice(-79), res.msg]);
                       }
                       return res;
                     }}
@@ -2003,9 +2030,9 @@ export default function App() {
                     onSendMessage={(rawText, isEmote) => {
                       const client = mpClientRef.current;
                       if (!client) return { ok: false, message: 'Chat non inizializzata.' };
-                      const res = client.sendChat(rawText, nickname, isEmote);
+                      const res = client.sendChat(rawText, nickname, isEmote, shirtColor);
                       if (res.ok) {
-                        setChatMessages((prev) => [...prev.slice(-49), res.msg]);
+                        setChatMessages((prev) => [...prev.slice(-79), res.msg]);
                       }
                       return res;
                     }}

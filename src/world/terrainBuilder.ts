@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { ThemeStyle } from '../types/config';
 import {
+  BRIDGE_DECK_WIDTH,
+  BRIDGE_PATH_SAMPLES,
   ISLAND_SIZE,
   LUNA_PARK_POS,
   PIANO_ZONE_POS,
@@ -24,6 +26,8 @@ import {
   getSurfaceType,
   groundHeightAt,
   isPointInWater,
+  isTreeLocationClear,
+  roadSurfaceHeightAt,
   tunnelCorridorMask,
   tunnelFloorHeightAt,
 } from './terrainMath';
@@ -287,31 +291,200 @@ export function buildTerrainAndNature(
 
   for (const road of ROAD_PATHS) {
     const isClimb = road.id === 'fontanelle';
+    const isCoastal = road.id === 'coastal_ring';
     const lift = isClimb ? 0.22 : 0.14;
+    const heightSampler = isCoastal ? roadSurfaceHeightAt : groundHeightAt;
     const roadPts =
       road.id === 'gokart_connector'
         ? road.points.map((p, idx) =>
             idx === road.points.length - 1 ? { x: p.x, z: -175.3 } : p
           )
         : road.points;
-    const pts3 = roadPts.map((p) => new THREE.Vector3(p.x, groundHeightAt(p.x, p.z) + lift, p.z));
+    const pts3 = roadPts.map((p) => new THREE.Vector3(p.x, heightSampler(p.x, p.z) + lift, p.z));
     const curve = new THREE.CatmullRomCurve3(pts3, road.closed, 'catmullrom', 0.5);
-    const divisions = road.closed ? 260 : 120;
+    const divisions = isCoastal ? 340 : road.closed ? 260 : 120;
 
-    const ribbonGeo = buildRoadRibbonGeometry(curve, divisions, road.width, lift, undefined, road.closed);
+    const ribbonGeo = buildRoadRibbonGeometry(
+      curve,
+      divisions,
+      road.width,
+      lift,
+      undefined,
+      road.closed,
+      heightSampler
+    );
     const ribbonMesh = new THREE.Mesh(ribbonGeo, roadMat);
     ribbonMesh.receiveShadow = !isSoftwareGl;
     group.add(ribbonMesh);
 
-    const leftBorderGeo = buildRoadSideStripGeometry(curve, divisions, road.width * 0.5, 0.44, lift - 0.035, 1, undefined, road.closed);
+    const leftBorderGeo = buildRoadSideStripGeometry(
+      curve,
+      divisions,
+      road.width * 0.5,
+      0.44,
+      lift - 0.035,
+      1,
+      undefined,
+      road.closed,
+      heightSampler
+    );
     group.add(new THREE.Mesh(leftBorderGeo, roadBorderLeftMat));
 
-    const rightBorderGeo = buildRoadSideStripGeometry(curve, divisions, road.width * 0.5, 0.44, lift - 0.035, -1, undefined, road.closed);
+    const rightBorderGeo = buildRoadSideStripGeometry(
+      curve,
+      divisions,
+      road.width * 0.5,
+      0.44,
+      lift - 0.035,
+      -1,
+      undefined,
+      road.closed,
+      heightSampler
+    );
     group.add(new THREE.Mesh(rightBorderGeo, roadBorderRightMat));
 
-    const centerGeo = buildRoadDashedLineGeometry(curve, divisions, 0.3, lift + 0.035);
+    const centerGeo = buildRoadDashedLineGeometry(
+      curve,
+      divisions,
+      0.3,
+      lift + 0.035,
+      undefined,
+      heightSampler
+    );
     group.add(new THREE.Mesh(centerGeo, roadLineMat));
   }
+
+  // 3b. Panoramic Sea Bridge ("Ponte Panoramico sul Mare" along SE BRIDGE_PATH_SAMPLES)
+  const bridgeGroup = new THREE.Group();
+  const bridgeGirderMat = new THREE.MeshStandardMaterial({
+    color: 0xd8d1c2,
+    roughness: 0.72,
+    metalness: 0.08,
+  });
+  const bridgePierMat = new THREE.MeshStandardMaterial({
+    color: 0xc2b8a3,
+    roughness: 0.82,
+    metalness: 0.04,
+  });
+  const bridgeRailMat = new THREE.MeshStandardMaterial({
+    color: RISO_HEX.pink,
+    roughness: 0.42,
+    metalness: 0.18,
+  });
+  const bridgePostMat = new THREE.MeshStandardMaterial({
+    color: RISO_HEX.ink,
+    roughness: 0.5,
+    metalness: 0.25,
+  });
+
+  const deckStep = 2;
+  const railOffset = BRIDGE_DECK_WIDTH * 0.5 + 0.12;
+  for (let i = 0; i < BRIDGE_PATH_SAMPLES.length - 1; i += deckStep) {
+    const a = BRIDGE_PATH_SAMPLES[i];
+    const b = BRIDGE_PATH_SAMPLES[Math.min(BRIDGE_PATH_SAMPLES.length - 1, i + deckStep)];
+    const midX = (a.x + b.x) * 0.5;
+    const midZ = (a.z + b.z) * 0.5;
+    const midY = (a.deckY + b.deckY) * 0.5;
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const dy = b.deckY - a.deckY;
+    const segLen = Math.hypot(dx, dz);
+    if (segLen < 0.05) continue;
+    const yaw = Math.atan2(dx, dz);
+    const pitch = -Math.atan2(dy, segLen);
+
+    // Structural underside girder slab (top flush just beneath asphalt ribbon)
+    const slab = new THREE.Mesh(
+      new THREE.BoxGeometry(BRIDGE_DECK_WIDTH + 0.85, 0.78, segLen + 0.48),
+      bridgeGirderMat
+    );
+    slab.position.set(midX, midY - 0.36, midZ);
+    slab.rotation.order = 'YXZ';
+    slab.rotation.y = yaw;
+    slab.rotation.x = pitch;
+    slab.receiveShadow = !isSoftwareGl;
+    bridgeGroup.add(slab);
+
+    // Solid CANNON deck slab collider overlapping cleanly so car tires never drop at seams
+    const deckBody = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+    deckBody.addShape(new CANNON.Box(new CANNON.Vec3((BRIDGE_DECK_WIDTH + 0.85) * 0.5, 0.45, (segLen + 0.65) * 0.5)));
+    deckBody.position.set(midX, midY - 0.44, midZ);
+    deckBody.quaternion.setFromEuler(pitch, yaw, 0, 'YXZ');
+    tunnelColliders.push(deckBody);
+
+    // Left & right raised bridge curbs + guardrails over water spans
+    const midT = (a.t + b.t) * 0.5;
+    if (midT > 0.06 && midT < 0.94) {
+      const avgNx = (a.nx + b.nx) * 0.5;
+      const avgNz = (a.nz + b.nz) * 0.5;
+      for (const side of [-1, 1] as const) {
+        const rx = midX + avgNx * railOffset * side;
+        const rz = midZ + avgNz * railOffset * side;
+
+        const curb = new THREE.Mesh(
+          new THREE.BoxGeometry(0.42, 0.34, segLen + 0.35),
+          bridgeGirderMat
+        );
+        curb.position.set(rx, midY + 0.16, rz);
+        curb.rotation.order = 'YXZ';
+        curb.rotation.y = yaw;
+        curb.rotation.x = pitch;
+        bridgeGroup.add(curb);
+
+        const rail = new THREE.Mesh(
+          new THREE.BoxGeometry(0.18, 0.22, segLen + 0.35),
+          bridgeRailMat
+        );
+        rail.position.set(rx, midY + 0.86, rz);
+        rail.rotation.order = 'YXZ';
+        rail.rotation.y = yaw;
+        rail.rotation.x = pitch;
+        addInkEdges(rail, 28);
+        bridgeGroup.add(rail);
+
+        const railBody = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+        railBody.addShape(new CANNON.Box(new CANNON.Vec3(0.28, 0.72, (segLen + 0.4) * 0.5)));
+        railBody.position.set(rx, midY + 0.68, rz);
+        railBody.quaternion.setFromEuler(pitch, yaw, 0, 'YXZ');
+        tunnelColliders.push(railBody);
+      }
+    }
+  }
+
+  // Bridge Stanchion Posts & Submerged Cylindrical Piers
+  for (let i = 6; i < BRIDGE_PATH_SAMPLES.length - 6; i += 6) {
+    const s = BRIDGE_PATH_SAMPLES[i];
+    if (s.t <= 0.08 || s.t >= 0.92) continue;
+
+    for (const side of [-1, 1] as const) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.92, 0.18), bridgePostMat);
+      post.position.set(s.x + s.nx * railOffset * side, s.deckY + 0.46, s.z + s.nz * railOffset * side);
+      bridgeGroup.add(post);
+    }
+
+    if (i % 12 === 0 && groundHeightAt(s.x, s.z) < s.deckY - 1.1) {
+      const pierBottom = -4.5;
+      const pierTop = s.deckY - 0.55;
+      const pierH = Math.max(1.5, pierTop - pierBottom);
+      const pierCenterY = pierBottom + pierH * 0.5;
+      for (const side of [-1, 1] as const) {
+        const pxPier = s.x + s.nx * 3.1 * side;
+        const pzPier = s.z + s.nz * 3.1 * side;
+        const pier = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.78, pierH, 12), bridgePierMat);
+        pier.position.set(pxPier, pierCenterY, pzPier);
+        addInkEdges(pier, 30);
+        bridgeGroup.add(pier);
+      }
+      const crossbeam = new THREE.Mesh(
+        new THREE.BoxGeometry(8.2, 0.72, 1.35),
+        bridgePierMat
+      );
+      crossbeam.position.set(s.x, pierTop - 0.15, s.z);
+      crossbeam.rotation.y = Math.atan2(s.tx, s.tz);
+      bridgeGroup.add(crossbeam);
+    }
+  }
+  group.add(bridgeGroup);
 
   // Clean Roundabouts at intersections
   const rbCenterMat = new THREE.MeshStandardMaterial({ color: RISO_HEX.green, roughness: 0.85 });
@@ -834,21 +1007,10 @@ export function buildTerrainAndNature(
   const treeFoliageMats: { mat: THREE.MeshStandardMaterial; risoHex: number; rallyHex: number }[] = [];
   const treeRigs: TreeRig[] = [];
   const treeSpots: { x: number; z: number; scale: number }[] = [];
-  for (let i = 0; i < 160 && treeSpots.length < 124; i++) {
+  for (let i = 0; i < 420 && treeSpots.length < 124; i++) {
     const x = (rand() - 0.5) * 350;
     const z = -370 + rand() * 540;
-    if (isPointInWater(x, z)) continue;
-    const surf = getSurfaceType(x, z);
-    if (surf !== 'grass') continue;
-    if (Math.hypot(x, z + 46) < 26) continue;
-    if (Math.hypot(x + 30, z + 46) < 20) continue;
-    if (Math.hypot(x - LUNA_PARK_POS.x, z - LUNA_PARK_POS.z) < 34) continue;
-    if (Math.hypot(x - RISO_ZONE_POS.x, z - RISO_ZONE_POS.z) < 28) continue;
-    if (Math.hypot(x - PIANO_ZONE_POS.x, z - PIANO_ZONE_POS.z) < 24) continue;
-    if (tunnelCorridorMask(x, z) > 0.05) continue;
-    if (isInsideFootballPitch(x, z, 6.0)) continue;
-    if (z < -158 && distanceToGokartTrack(x, z).dist < Math.max(9.5, GOKART_MIN_OBSTACLE_CLEARANCE)) continue;
-    if (Math.abs(x - GOKART_START_GATE.x) < 24 && Math.abs(z - GOKART_START_GATE.z) < 24) continue;
+    if (!isTreeLocationClear(x, z)) continue;
     treeSpots.push({ x, z, scale: 0.88 + rand() * 0.72 });
   }
 
@@ -1051,6 +1213,10 @@ export function buildTerrainAndNature(
       tunnelWallMat.color.setHex(0xf1ece0);
       tunnelPortalMat.color.setHex(0xdfd4bd);
       tunnelCeilingMat.color.setHex(0x282b33);
+      bridgeGirderMat.color.setHex(0xf4efe3);
+      bridgePierMat.color.setHex(0xe5ddc8);
+      bridgeRailMat.color.setHex(RISO_HEX.pink);
+      bridgePostMat.color.setHex(RISO_HEX.ink);
     } else {
       roadMat.color.setHex(RALLY_HEX.asphalt);
       roadLineMat.color.setHex(0xf3e9d4);
@@ -1062,6 +1228,10 @@ export function buildTerrainAndNature(
       tunnelWallMat.color.setHex(0xc8bba4);
       tunnelPortalMat.color.setHex(0xb4a48a);
       tunnelCeilingMat.color.setHex(0x2d3038);
+      bridgeGirderMat.color.setHex(0xc8c0ae);
+      bridgePierMat.color.setHex(0x9e9584);
+      bridgeRailMat.color.setHex(0xe85d4a);
+      bridgePostMat.color.setHex(0x3a404c);
     }
 
     // 3. Ocean & Pond
@@ -1183,7 +1353,8 @@ function buildRoadRibbonGeometry(
   width: number,
   yOffset: number,
   fixedY?: number,
-  closed = false
+  closed = false,
+  heightFn: (x: number, z: number) => number = groundHeightAt
 ): THREE.BufferGeometry {
   const half = width * 0.5;
   const positions: number[] = [];
@@ -1199,9 +1370,9 @@ function buildRoadRibbonGeometry(
     const rx = curr.x - nx * half;
     const rz = curr.z - nz * half;
 
-    const cy = fixedY !== undefined ? fixedY : groundHeightAt(curr.x, curr.z) + yOffset;
-    const ly = fixedY !== undefined ? fixedY : Math.max(groundHeightAt(lx, lz) + yOffset, cy);
-    const ry = fixedY !== undefined ? fixedY : Math.max(groundHeightAt(rx, rz) + yOffset, cy);
+    const cy = fixedY !== undefined ? fixedY : heightFn(curr.x, curr.z) + yOffset;
+    const ly = fixedY !== undefined ? fixedY : Math.max(heightFn(lx, lz) + yOffset, cy);
+    const ry = fixedY !== undefined ? fixedY : Math.max(heightFn(rx, rz) + yOffset, cy);
 
     positions.push(lx, ly, lz, rx, ry, rz);
 
@@ -1227,7 +1398,8 @@ function buildRoadSideStripGeometry(
   yOffset: number,
   side: 1 | -1,
   fixedY?: number,
-  closed = false
+  closed = false,
+  heightFn: (x: number, z: number) => number = groundHeightAt
 ): THREE.BufferGeometry {
   const positions: number[] = [];
   const indices: number[] = [];
@@ -1244,8 +1416,8 @@ function buildRoadSideStripGeometry(
     const ox = curr.x + nx * (innerOffset + stripWidth);
     const oz = curr.z + nz * (innerOffset + stripWidth);
 
-    const iy = (fixedY !== undefined ? fixedY : groundHeightAt(ix, iz)) + yOffset;
-    const oy = (fixedY !== undefined ? fixedY : groundHeightAt(ox, oz)) + yOffset;
+    const iy = (fixedY !== undefined ? fixedY : heightFn(ix, iz)) + yOffset;
+    const oy = (fixedY !== undefined ? fixedY : heightFn(ox, oz)) + yOffset;
 
     positions.push(ix, iy, iz, ox, oy, oz);
 
@@ -1410,7 +1582,8 @@ function buildRoadDashedLineGeometry(
   divisions: number,
   width: number,
   yOffset: number,
-  fixedY?: number
+  fixedY?: number,
+  heightFn: (x: number, z: number) => number = groundHeightAt
 ): THREE.BufferGeometry {
   const half = width * 0.5;
   const positions: number[] = [];
@@ -1428,8 +1601,8 @@ function buildRoadDashedLineGeometry(
     const nx = -tz / len;
     const nz = tx / len;
 
-    const ay = (fixedY !== undefined ? fixedY : groundHeightAt(a.x, a.z)) + yOffset;
-    const by = (fixedY !== undefined ? fixedY : groundHeightAt(b.x, b.z)) + yOffset;
+    const ay = (fixedY !== undefined ? fixedY : heightFn(a.x, a.z)) + yOffset;
+    const by = (fixedY !== undefined ? fixedY : heightFn(b.x, b.z)) + yOffset;
 
     positions.push(
       a.x + nx * half, ay, a.z + nz * half,

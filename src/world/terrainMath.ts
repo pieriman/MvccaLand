@@ -32,26 +32,66 @@ export const TUNNEL_HALF_W = 4.6;
 export const TUNNEL_NS = { x: 0, zMin: -82, zMax: -10 };
 export const TUNNEL_EW = { z: -46, xMin: -54, xMax: 44 };
 
+export const TUNNEL_EXIT_POINTS: Point2D[] = [
+  { x: 0, z: -15.5 }, // South portal arch
+  { x: 0, z: -10.0 }, // South tunnel mouth
+  { x: 0, z: -80.5 }, // North portal arch
+  { x: 0, z: -86.0 }, // North tunnel mouth
+  { x: 41.5, z: -46 }, // East portal arch
+  { x: 48.0, z: -46 }, // East tunnel mouth
+  { x: -51.5, z: -46 }, // West portal arch
+  { x: -58.0, z: -46 }, // West tunnel mouth
+];
+
+export const BLOCCO_MONOLITH_POS: Point2D = { x: 0, z: -454 };
+
+export const NORTH_BEACH_RAMP = {
+  x: 0,
+  zStart: -370,
+  zEnd: -386.5,
+  centerZ: -378.25,
+  width: 11.5,
+  length: 16.5,
+  height: 4.2,
+};
+
+export const JUMP_RAMP_ZONES: { x: number; z: number; radius: number }[] = [
+  { x: RISO_ZONE_POS.x + 14, z: RISO_ZONE_POS.z + 14, radius: 9.5 },
+  { x: 26, z: 108, radius: 9.5 },
+  { x: NORTH_BEACH_RAMP.x, z: NORTH_BEACH_RAMP.centerZ, radius: 14.5 },
+];
+
+export const BRIDGE_WAYPOINTS: Point2D[] = [
+  { x: 76, z: 146 },
+  { x: 132, z: 168 },
+  { x: 186, z: 146 },
+  { x: 214, z: 96 },
+  { x: 198, z: 42 },
+  { x: 138, z: 32 },
+];
+export const BRIDGE_DECK_WIDTH = 9.2;
+export const BRIDGE_PEAK_Y = 4.9;
+
 export const CRYSTAL_COORDS: [number, number, number][] = [
   [1, 74, -14],
   [2, -108, 92],
   [3, 28, -82],
 ];
 
+// Roundabouts strictly at real multi-road intersections (plus Luna Park terminus hub)
 export const ROUNDABOUTS: { x: number; z: number; radius: number }[] = [
-  { x: 0, z: 142, radius: 10.5 }, // South Coastal Gateway
-  { x: 0, z: 10, radius: 9.0 }, // South Tunnel Plaza (Mid Ring)
-  { x: 56, z: 12, radius: 7.5 }, // South-East Valley Junction
-  { x: 138, z: 32, radius: 9.5 }, // East Coastal Luna Park Junction
+  { x: 0, z: 142, radius: 10.5 }, // South Coastal Gateway (coastal_ring + south_spokes)
+  { x: 0, z: 10, radius: 9.0 }, // South Tunnel Plaza (valley_ring + south_spokes + tunnel_ns)
+  { x: 138, z: 32, radius: 9.5 }, // East Coastal Luna Park & Bridge Junction (coastal_ring + lunapark_branch)
   { x: 102, z: 98, radius: 9.0 }, // Luna Park Plaza Terminal
-  { x: -146, z: 16, radius: 9.5 }, // West Coastal Junction
-  { x: -72, z: 16, radius: 7.5 }, // South-West Valley Risograph Junction
-  { x: -64, z: 136, radius: 7.5 }, // South Coastal Piano Junction
+  { x: -146, z: 16, radius: 9.5 }, // West Coastal Junction (coastal_ring + risograph_branch)
+  { x: -72, z: 16, radius: 7.5 }, // South-West Valley Risograph Junction (valley_ring + risograph_branch)
+  { x: -64, z: 136, radius: 7.5 }, // South Coastal Piano Junction (coastal_ring + piano_branch)
   { x: -46, z: 42, radius: 8.0 }, // South-West Valley Piano & Via delle Fontanelle Base
-  { x: -72, z: -46, radius: 8.5 }, // West Tunnel Portal Junction
-  { x: 60, z: -46, radius: 9.0 }, // East Tunnel Portal & Pond Blvd Junction
-  { x: 0, z: -102, radius: 8.5 }, // North Tunnel Portal Junction
-  { x: 0, z: -138, radius: 8.5 }, // North Coastal Gateway to Go-Kart Peninsula
+  { x: -72, z: -46, radius: 8.5 }, // West Tunnel Portal Junction (valley_ring + tunnel_ew)
+  { x: 60, z: -46, radius: 9.0 }, // East Tunnel Portal & Pond Blvd Junction (valley_ring + pond_boulevard + tunnel_ew)
+  { x: 0, z: -102, radius: 8.5 }, // North Tunnel Portal Junction (valley_ring + north_spokes + tunnel_ns)
+  { x: 0, z: -138, radius: 8.5 }, // North Coastal Gateway to Go-Kart Peninsula (coastal_ring + north_spokes + gokart_connector)
 ];
 
 export const TUNNEL_PATHS: { id: string; width: number; points: Point2D[] }[] = [
@@ -75,7 +115,7 @@ export const TUNNEL_PATHS: { id: string; width: number; points: Point2D[] }[] = 
   },
 ];
 
-// Surface road network (outer coastal ring + inner valley ring + Via delle Fontanelle + Pond Blvd + Spokes/Branches)
+// Surface road network (widened outer coastal ring + Sea Bridge + inner valley ring + Via delle Fontanelle + Pond Blvd + Spokes/Branches)
 export const ROAD_PATHS: { id: string; width: number; closed: boolean; points: Point2D[] }[] = [
   {
     id: 'coastal_ring',
@@ -83,9 +123,7 @@ export const ROAD_PATHS: { id: string; width: number; closed: boolean; points: P
     closed: true,
     points: [
       { x: 0, z: 142 },
-      { x: 76, z: 134 },
-      { x: 138, z: 96 },
-      { x: 138, z: 32 },
+      ...BRIDGE_WAYPOINTS,
       { x: 144, z: -72 },
       { x: 74, z: -136 },
       { x: 0, z: -138 },
@@ -267,8 +305,124 @@ export const SAMPLED_ROADS = ROAD_PATHS.map((r) => ({
   id: r.id,
   width: r.width,
   closed: r.closed,
-  samples: samplePolylinePoints(r.points, r.closed, 10),
+  samples: samplePolylinePoints(r.points, r.closed, 12),
 }));
+
+export interface BridgePathSample {
+  x: number;
+  z: number;
+  deckY: number;
+  tx: number;
+  tz: number;
+  nx: number;
+  nz: number;
+  t: number;
+}
+
+function buildBridgePathSamples(): BridgePathSample[] {
+  // Match exact coastal_ring CatmullRom tangents across BRIDGE_WAYPOINTS using neighbor anchors
+  const extPts: Point2D[] = [
+    { x: 0, z: 142 },
+    ...BRIDGE_WAYPOINTS,
+    { x: 144, z: -72 },
+  ];
+  const rawPts: Point2D[] = [];
+  const segCount = BRIDGE_WAYPOINTS.length - 1;
+  const stepsPerSeg = 22;
+  for (let i = 1; i <= segCount; i++) {
+    const p0 = extPts[i - 1];
+    const p1 = extPts[i];
+    const p2 = extPts[i + 1];
+    const p3 = extPts[i + 2];
+    const steps = i === segCount ? stepsPerSeg + 1 : stepsPerSeg;
+    for (let s = 0; s < steps; s++) {
+      const t = s / stepsPerSeg;
+      const t2 = t * t;
+      const t3 = t2 * t;
+      const x =
+        0.5 *
+        (2 * p1.x +
+          (-p0.x + p2.x) * t +
+          (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 +
+          (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3);
+      const z =
+        0.5 *
+        (2 * p1.z +
+          (-p0.z + p2.z) * t +
+          (2 * p0.z - 5 * p1.z + 4 * p2.z - p3.z) * t2 +
+          (-p0.z + 3 * p1.z - 3 * p2.z + p3.z) * t3);
+      rawPts.push({ x, z });
+    }
+  }
+
+  return rawPts.map((pt, i) => {
+    const prev = rawPts[Math.max(0, i - 1)];
+    const next = rawPts[Math.min(rawPts.length - 1, i + 1)];
+    const dx = next.x - prev.x;
+    const dz = next.z - prev.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const tx = dx / len;
+    const tz = dz / len;
+    const t = i / Math.max(1, rawPts.length - 1);
+    // Smooth arch rising gently from 2.4m shore roundabouts up to BRIDGE_PEAK_Y (4.9m) above sea
+    const arch = Math.sin(Math.PI * t);
+    const deckY = TUNNEL_FLOOR_Y + (BRIDGE_PEAK_Y - TUNNEL_FLOOR_Y) * Math.pow(Math.max(0, arch), 0.9);
+    return {
+      x: pt.x,
+      z: pt.z,
+      deckY,
+      tx,
+      tz,
+      nx: -tz,
+      nz: tx,
+      t,
+    };
+  });
+}
+
+export const BRIDGE_PATH_SAMPLES: BridgePathSample[] = buildBridgePathSamples();
+
+export function bridgeDeckInfoAt(
+  x: number,
+  z: number
+): { onBridge: boolean; deckY: number; edgeDist: number; t: number } {
+  // Fast AABB rejection around SE Sea Bridge arc
+  if (x < 64 || x > 228 || z < 20 || z > 182) {
+    return { onBridge: false, deckY: TUNNEL_FLOOR_Y, edgeDist: Infinity, t: 0 };
+  }
+  let bestDist = Infinity;
+  let bestDeckY = TUNNEL_FLOOR_Y;
+  let bestT = 0;
+  for (let i = 0; i < BRIDGE_PATH_SAMPLES.length - 1; i++) {
+    const a = BRIDGE_PATH_SAMPLES[i];
+    const b = BRIDGE_PATH_SAMPLES[i + 1];
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const lenSq = dx * dx + dz * dz;
+    const proj = lenSq > 1e-6 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / lenSq)) : 0;
+    const cx = a.x + proj * dx;
+    const cz = a.z + proj * dz;
+    const d = Math.hypot(x - cx, z - cz);
+    if (d < bestDist) {
+      bestDist = d;
+      bestDeckY = a.deckY + (b.deckY - a.deckY) * proj;
+      bestT = a.t + (b.t - a.t) * proj;
+    }
+  }
+  const halfW = BRIDGE_DECK_WIDTH * 0.5 + 0.35;
+  return {
+    onBridge: bestDist <= halfW,
+    deckY: bestDeckY,
+    edgeDist: bestDist - halfW,
+    t: bestT,
+  };
+}
+
+export function roadSurfaceHeightAt(x: number, z: number): number {
+  const terrainH = groundHeightAt(x, z);
+  const br = bridgeDeckInfoAt(x, z);
+  return br.onBridge ? Math.max(terrainH, br.deckY) : terrainH;
+}
 
 const FONTANELLE_SAMPLES =
   SAMPLED_ROADS.find((r) => r.id === 'fontanelle')?.samples ?? [];
@@ -500,12 +654,17 @@ export function isPointInPond(x: number, z: number): boolean {
   return dPond < POND_RADIUS - 2.5 && groundHeightAt(x, z) < POND_WATER_LEVEL - 0.1;
 }
 
-export function isPointInWater(x: number, z: number): boolean {
+export function isPointInWater(x: number, z: number, y?: number): boolean {
+  const br = bridgeDeckInfoAt(x, z);
+  if (br.onBridge && (y === undefined || y >= WATER_LEVEL + 0.5)) {
+    return false;
+  }
   const h = groundHeightAt(x, z);
   return h < WATER_LEVEL - 0.35 || isPointInPond(x, z);
 }
 
 export function getSurfaceType(x: number, z: number): SurfaceType {
+  if (bridgeDeckInfoAt(x, z).onBridge) return 'road';
   if (isPointInPond(x, z)) return 'pond';
   const h = groundHeightAt(x, z);
   if (h < WATER_LEVEL - 0.1) return 'water';
@@ -550,6 +709,84 @@ export function getNearestSafeShore(x: number, z: number): { x: number; y: numbe
   const sx = Math.cos(angle) * Math.max(0, safeR);
   const sz = Math.sin(angle) * Math.max(0, safeR);
   return { x: sx, y: groundHeightAt(sx, sz) + 1.5, z: sz };
+}
+
+export function distanceToRoadCenterline(x: number, z: number): number {
+  let minCenterDist = Infinity;
+
+  for (const road of SAMPLED_ROADS) {
+    const pts = road.samples;
+    const n = road.closed ? pts.length : pts.length - 1;
+    for (let i = 0; i < n; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      const d = distanceToSegment(x, z, a.x, a.z, b.x, b.z);
+      if (d < minCenterDist) minCenterDist = d;
+    }
+  }
+
+  for (const tun of TUNNEL_PATHS) {
+    for (let i = 0; i < tun.points.length - 1; i++) {
+      const a = tun.points[i];
+      const b = tun.points[i + 1];
+      const d = distanceToSegment(x, z, a.x, a.z, b.x, b.z);
+      if (d < minCenterDist) minCenterDist = d;
+    }
+  }
+
+  // Go-Kart circuit centerline (distanceToGokartTrack returns distance outside half-width 6.0m)
+  const gkCenterDist = distanceToGokartTrack(x, z).dist + 6.0;
+  if (gkCenterDist < minCenterDist) minCenterDist = gkCenterDist;
+
+  return minCenterDist;
+}
+
+export function isNearTunnelExit(x: number, z: number, minClearance = 10.0): boolean {
+  for (const ex of TUNNEL_EXIT_POINTS) {
+    if (Math.hypot(x - ex.x, z - ex.z) < minClearance) return true;
+  }
+  return false;
+}
+
+export function isTreeLocationClear(x: number, z: number): boolean {
+  if (isPointInWater(x, z)) return false;
+  if (getSurfaceType(x, z) !== 'grass') return false;
+  if (distanceToRoadCenterline(x, z) < 7.0) return false;
+  if (distanceToRoadNetwork(x, z).dist < 3.0) return false;
+  if (isNearTunnelExit(x, z, 10.0)) return false;
+  if (tunnelCorridorMask(x, z) > 0.01) return false;
+  if (Math.hypot(x, z + 46) < 26) return false;
+  if (Math.hypot(x + 30, z + 46) < 20) return false;
+  if (Math.hypot(x - LUNA_PARK_POS.x, z - LUNA_PARK_POS.z) < 34) return false;
+  if (Math.hypot(x - RISO_ZONE_POS.x, z - RISO_ZONE_POS.z) < 28) return false;
+  if (Math.hypot(x - PIANO_ZONE_POS.x, z - PIANO_ZONE_POS.z) < 24) return false;
+  if (isInsideFootballPitch(x, z, 6.0)) return false;
+  if (z < -158 && distanceToGokartTrack(x, z).dist < 9.5) return false;
+  if (Math.abs(x - 24) < 24 && Math.abs(z + 182) < 24) return false;
+  if (Math.abs(x - NORTH_BEACH_RAMP.x) < 14 && z < -355 && z > -405) return false;
+  if (Math.hypot(x + 94, z - 72) < 12) return false;
+  if (Math.hypot(x - 82, z + 82) < 12) return false;
+  return true;
+}
+
+export function isPoleOutsideRoads(x: number, z: number, outerEdgeMargin = 1.8): boolean {
+  if (isPointInWater(x, z)) return false;
+  const br = bridgeDeckInfoAt(x, z);
+  if (br.onBridge || br.edgeDist < outerEdgeMargin) return false;
+  if (distanceToRoadNetwork(x, z).dist < outerEdgeMargin) return false;
+  if (distanceToGokartTrack(x, z).dist < 6.0) return false;
+  if (isInsideFootballPitch(x, z, 4.5)) return false;
+  if (tunnelCorridorMask(x, z) > 0.01) return false;
+  if (isNearTunnelExit(x, z, 6.5)) return false;
+  if (Math.abs(x - NORTH_BEACH_RAMP.x) < 10 && z <= -364 && z >= -394) return false;
+  return true;
+}
+
+export function isPointOnAnyRamp(x: number, z: number): boolean {
+  for (const r of JUMP_RAMP_ZONES) {
+    if (Math.hypot(x - r.x, z - r.z) <= r.radius) return true;
+  }
+  return false;
 }
 
 export function isNearSchoolParking(x: number, z: number, y = SCHOOL_HEIGHT): boolean {

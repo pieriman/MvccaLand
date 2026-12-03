@@ -1,5 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import {
+  BLOCCO_MONOLITH_POS,
+  BRIDGE_PATH_SAMPLES,
   ISLAND_SIZE,
   POND_CENTER,
   POND_RADIUS,
@@ -101,6 +103,25 @@ export const Minimap: React.FC<Props> = ({
     }
     ctx.restore();
 
+    // Panoramic Sea Bridge Arc
+    if (BRIDGE_PATH_SAMPLES.length > 1) {
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      BRIDGE_PATH_SAMPLES.forEach((pt, idx) => {
+        const [rx, ry] = toMap(pt.x, pt.z);
+        if (idx === 0) ctx.moveTo(rx, ry);
+        else ctx.lineTo(rx, ry);
+      });
+      ctx.strokeStyle = isRiso ? '#FF48B0' : '#E85D4A';
+      ctx.lineWidth = 3.4;
+      ctx.stroke();
+      ctx.strokeStyle = isRiso ? '#FAF7F0' : '#EAE4D8';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Surface Roads + Go-Kart Peninsula Connector & 1000m Track
     ctx.strokeStyle = isRiso ? '#181818' : '#3F3D39';
     ctx.lineWidth = 1.8;
@@ -142,12 +163,26 @@ export const Minimap: React.FC<Props> = ({
     ctx.lineWidth = 1;
     ctx.strokeRect(gx - 2, gy - 3, 4, 6);
 
+    // North Sea Yellow Monolith Block
+    {
+      const [bxRaw, byRaw] = toMap(BLOCCO_MONOLITH_POS.x, BLOCCO_MONOLITH_POS.z);
+      const bx = Math.max(7, Math.min(size - 7, bxRaw));
+      const by = Math.max(4, Math.min(size - 4, byRaw));
+      ctx.fillStyle = '#FFB511';
+      ctx.fillRect(bx - 5, by - 2, 10, 4);
+      ctx.strokeStyle = '#181818';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx - 5, by - 2, 10, 4);
+    }
+
     // All Attractions Markers
     for (const attr of ISLAND_ATTRACTIONS) {
       if (attr.crystalId !== undefined && crystals.collectedIds.includes(attr.crystalId)) {
         continue;
       }
-      const [mx, my] = toMap(attr.coords.x, attr.coords.z);
+      const [mxRaw, myRaw] = toMap(attr.coords.x, attr.coords.z);
+      const mx = Math.max(4, Math.min(size - 4, mxRaw));
+      const my = Math.max(4, Math.min(size - 4, myRaw));
       if (attr.category === 'crystal') {
         ctx.fillStyle = '#0078BF';
         ctx.fillRect(mx - 2.3, my - 2.3, 4.6, 4.6);

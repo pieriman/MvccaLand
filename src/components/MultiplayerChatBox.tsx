@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { MultiplayerChatMessage } from '../types/multiplayer';
 import { ThemeStyle } from '../types/config';
 import { MAX_CHAT_LENGTH, QUICK_EMOTES } from '../utils/profanityFilter';
+import { normalizeShirtColor } from '../utils/shirtPalette';
 
 interface MultiplayerChatBoxProps {
   themeStyle: ThemeStyle;
@@ -80,7 +81,7 @@ export const MultiplayerChatBox: React.FC<MultiplayerChatBoxProps> = ({
     >
       <div className="flex items-center justify-between border-b-[2.5px] border-[#181818] bg-[#181818] px-3 py-2 text-white">
         <span className="text-[11px] font-black uppercase tracking-wider">
-          💬 Chat Live {isOffline ? '· Locale' : ''}
+          💬 Chat Gruppo {isOffline ? '· Locale' : ''}
         </span>
         <div className="flex items-center gap-1.5">
           <button
@@ -132,12 +133,21 @@ export const MultiplayerChatBox: React.FC<MultiplayerChatBoxProps> = ({
             Nessun messaggio ancora. Saluta Chiusi! 🐮
           </div>
         ) : (
-          messages.map((m) => (
-            <div key={m.id} className="leading-snug">
-              <span className="font-black text-[#0078BF]">{m.nickname}: </span>
-              <span className="font-medium text-[#181818]">{m.text}</span>
-            </div>
-          ))
+          messages.map((m) => {
+            const senderColor = normalizeShirtColor(m.shirtColor);
+            return (
+              <div key={m.id} className="leading-snug flex flex-wrap items-baseline gap-1">
+                <span
+                  data-testid="chat-sender-badge"
+                  className="inline-block bg-[#181818] px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wide shrink-0"
+                  style={{ color: senderColor }}
+                >
+                  {m.nickname}
+                </span>
+                <span className="font-semibold text-[#181818] break-words">{m.text}</span>
+              </div>
+            );
+          })
         )}
       </div>
 

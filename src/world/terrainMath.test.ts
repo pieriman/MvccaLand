@@ -20,6 +20,12 @@ import {
   ROUNDABOUTS,
   SAMPLED_ROADS,
   PIANO_ZONE_POS,
+  BLOCCO_MONOLITH_POS,
+  LUNA_PARK_POS,
+  BRIDGE_PEAK_Y,
+  WATER_LEVEL,
+  bridgeDeckInfoAt,
+  roadSurfaceHeightAt,
 } from './terrainMath';
 import { GOKART_TRACK_SAMPLES, GOKART_TRACK_Y } from './gokartTrack';
 
@@ -160,10 +166,45 @@ test('all ISLAND_ATTRACTIONS have dry airlift targets inside the island coast', 
   }
   for (const attr of ISLAND_ATTRACTIONS) {
     const { x, z } = attr.airliftTarget;
-    assert.equal(isPointInWater(x, z), false, `Attraction ${attr.id} airliftTarget (${x}, ${z}) is in water`);
-    const r = Math.hypot(x, z);
-    const coastR = islandCoastRadius(Math.atan2(z, x));
-    assert.ok(r < coastR - 2, `Attraction ${attr.id} airliftTarget (${x}, ${z}) outside coast`);
+    const onBridge = bridgeDeckInfoAt(x, z).onBridge;
+    if (onBridge) {
+      assert.equal(
+        isPointInWater(x, z, BRIDGE_PEAK_Y),
+        false,
+        `Attraction ${attr.id} bridge target should stay dry above sea level`
+      );
+    } else {
+      assert.equal(isPointInWater(x, z), false, `Attraction ${attr.id} airliftTarget (${x}, ${z}) is in water`);
+      const r = Math.hypot(x, z);
+      const coastR = islandCoastRadius(Math.atan2(z, x));
+      assert.ok(r < coastR - 2, `Attraction ${attr.id} airliftTarget (${x}, ${z}) outside coast`);
+    }
   }
+});
+
+test('Panoramic Sea Bridge arches smoothly over SE ocean and widens coastal ring well clear of Luna Park', () => {
+  const mid = bridgeDeckInfoAt(186, 146);
+  assert.equal(mid.onBridge, true);
+  assert.ok(mid.deckY > 4.2 && mid.deckY <= BRIDGE_PEAK_Y + 0.05, `Expected peak bridge height, got ${mid.deckY}`);
+  assert.ok(groundHeightAt(186, 146) < WATER_LEVEL - 0.35, 'Sea Bridge center must span over ocean seabed');
+  assert.equal(isPointInWater(186, 146, -1.0), true);
+  assert.equal(isPointInWater(186, 146, mid.deckY), false);
+  assert.ok(Math.abs(roadSurfaceHeightAt(186, 146) - mid.deckY) < 0.05);
+
+  const coastalRing = SAMPLED_ROADS.find((r) => r.id === 'coastal_ring')!;
+  const ferrisPos = { x: LUNA_PARK_POS.x + 18, z: LUNA_PARK_POS.z - 15 };
+  for (const pt of coastalRing.samples) {
+    const dLuna = Math.hypot(pt.x - LUNA_PARK_POS.x, pt.z - LUNA_PARK_POS.z);
+    const dFerris = Math.hypot(pt.x - ferrisPos.x, pt.z - ferrisPos.z);
+    assert.ok(dLuna >= 40, `Outer coastal road entered Luna Park zone (dist=${dLuna.toFixed(1)})`);
+    assert.ok(dFerris >= 40, `Outer coastal road passed too close to Ferris Wheel (dist=${dFerris.toFixed(1)})`);
+  }
+});
+
+test('BLOCCO CREATIVO monolith sits in the North Sea while its airlift view point stays dry', () => {
+  assert.equal(isPointInWater(BLOCCO_MONOLITH_POS.x, BLOCCO_MONOLITH_POS.z), true);
+  const monolithAttr = ISLAND_ATTRACTIONS.find((a) => a.id === 'blocco_monolith')!;
+  assert.ok(monolithAttr);
+  assert.equal(isPointInWater(monolithAttr.airliftTarget.x, monolithAttr.airliftTarget.z), false);
 });
 

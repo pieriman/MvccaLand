@@ -150,7 +150,7 @@ export function buildAiKartVisual(spec: AiKartSpec, isSoftwareGl: boolean): AiKa
   root.add(rrWheel);
   wheelMeshes.push(rrWheel);
 
-  root.scale.setScalar(1.45);
+  root.scale.setScalar(1.78);
 
   return {
     spec,

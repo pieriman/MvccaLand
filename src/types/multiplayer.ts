@@ -8,6 +8,7 @@ export interface PresencePlayerMeta {
   id: string;
   nickname: string;
   zone: MultiplayerZone;
+  shirtColor?: string;
   bestLapMs?: number | null;
 }
 
@@ -23,6 +24,7 @@ export interface RemotePlayerPose {
   vehicle: GarageConfig['vehicle'];
   color: string;
   hat: GarageConfig['hat'];
+  shirtColor?: string;
   ts: number;
 }
 
@@ -32,6 +34,7 @@ export interface MultiplayerChatMessage {
   nickname: string;
   text: string;
   isEmote: boolean;
+  shirtColor?: string;
   ts: number;
 }
 

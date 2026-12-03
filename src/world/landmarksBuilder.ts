@@ -11,8 +11,13 @@ import {
   SCHOOL_HEIGHT,
   SCHOOL_POS,
   groundHeightAt,
-  distanceToRoadNetwork,
+  isPoleOutsideRoads,
 } from './terrainMath';
+import {
+  MonolithWaveFoamRig,
+  buildBloccoCreativoMonolith,
+  buildNorthBeachJumpRamp,
+} from './monolithBuilder';
 import {
   GOKART_MIN_OBSTACLE_CLEARANCE,
   GOKART_START_GATE,
@@ -118,6 +123,7 @@ export interface LandmarksBuildResult {
   loversHeart: THREE.Mesh;
   risoDrum: THREE.Mesh;
   wireframes: THREE.Object3D[];
+  monolithFoam: MonolithWaveFoamRig;
   setGiantBallColor: (hex: number) => void;
   resetBowling: () => void;
   resetCans: () => void;
@@ -1233,12 +1239,7 @@ export function buildLandmarksAndProps(
     [110, 74, -0.6],
     [-46, 86, 0.25],
   ];
-  const signSpots = rawSignSpots.filter(
-    ([sx, sz]) =>
-      !isInsideFootballPitch(sx, sz, 5.0) &&
-      distanceToGokartTrack(sx, sz).dist >= GOKART_MIN_OBSTACLE_CLEARANCE &&
-      distanceToRoadNetwork(sx, sz).dist >= 1.2
-  );
+  const signSpots = rawSignSpots.filter(([sx, sz]) => isPoleOutsideRoads(sx, sz, 1.8));
 
   signSpots.forEach(([sx, sz, rot], idx) => {
     const text = config.signs[idx % config.signs.length];
@@ -1299,12 +1300,7 @@ export function buildLandmarksAndProps(
     [98, -364],
     [-98, -364],
   ];
-  const lampCoords = rawLampCoords.filter(
-    ([lxPos, lzPos]) =>
-      !isInsideFootballPitch(lxPos, lzPos, 5.0) &&
-      distanceToGokartTrack(lxPos, lzPos).dist >= GOKART_MIN_OBSTACLE_CLEARANCE &&
-      distanceToRoadNetwork(lxPos, lzPos).dist >= 1.2
-  );
+  const lampCoords = rawLampCoords.filter(([lxPos, lzPos]) => isPoleOutsideRoads(lxPos, lzPos, 1.8));
 
   lampCoords.forEach(([lxPos, lzPos]) => {
     const lyPos = groundHeightAt(lxPos, lzPos);
@@ -1490,6 +1486,12 @@ export function buildLandmarksAndProps(
     rubberColliders.push(tb);
   }
   void GOKART_ZONE_CENTER;
+
+  // ============================================================================
+  // 8c. COLOSSAL (+300%) 3D YELLOW "BLOCCO CREATIVO" MONOLITH + SEA FOAM + BEACH JUMP RAMP
+  // ============================================================================
+  const monolithFoam = buildBloccoCreativoMonolith(group, staticColliders, isSoftwareGl);
+  buildNorthBeachJumpRamp(group, staticColliders, isSoftwareGl);
 
   // ============================================================================
   // 8. 2 LOW-POLY TUSCAN FARMHOUSES / BARNS ("CASCINE")
@@ -1688,13 +1690,16 @@ export function buildLandmarksAndProps(
     }
   });
 
-  // Colorful Rally Bunting / Flags around Luna Park & Via delle Fontanelle
-  const buntingRuns: [[number, number], [number, number]][] = [
-    [[lx - 22, lz - 20], [lx + 22, lz - 20]],
-    [[lx - 22, lz + 18], [lx + 20, lz + 18]],
-    [[44, -42], [68, -56]],
-    [[-34, -56], [-18, -74]],
+  // Colorful Rally Bunting / Flags around Luna Park & Open Meadows (strictly clear of roads)
+  const rawBuntingRuns: [[number, number], [number, number]][] = [
+    [[lx - 22, lz - 22], [lx + 22, lz - 22]],
+    [[lx - 22, lz + 20], [lx + 20, lz + 20]],
+    [[74, -40], [92, -56]],
+    [[18, 48], [38, 36]],
   ];
+  const buntingRuns = rawBuntingRuns.filter(
+    ([a, b]) => isPoleOutsideRoads(a[0], a[1], 1.8) && isPoleOutsideRoads(b[0], b[1], 1.8)
+  );
   const flagPalette = [0xe85d4a, 0xf2b531, 0x3b8bc4, 0x56a868, 0xff5a9d];
   const poleMat = new THREE.MeshStandardMaterial({ color: 0x735238, roughness: 0.85 });
 
@@ -1804,6 +1809,7 @@ export function buildLandmarksAndProps(
     loversHeart,
     risoDrum,
     wireframes,
+    monolithFoam,
     setGiantBallColor,
     resetBowling,
     resetCans,

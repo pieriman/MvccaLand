@@ -15,24 +15,42 @@ import {
   WorldHudSnapshot,
 } from '../types/config';
 import {
+  BLOCCO_MONOLITH_POS,
+  LUNA_PARK_POS,
+  PARKING_POS,
+  PIANO_ZONE_POS,
+  RISO_ZONE_POS,
+  SCHOOL_HEIGHT,
+  SCHOOL_POS,
+  TUNNEL_CEILING_Y,
+  TUNNEL_FLOOR_Y,
+  WATER_LEVEL,
+  bridgeDeckInfoAt,
+  getNearestSafeShore,
   getSurfaceType,
   groundHeightAt,
-  getNearestSafeShore,
   isNearSchoolParking,
   isPointInTunnel,
   isPointInWater,
-  PARKING_POS,
-  SCHOOL_POS,
-  SCHOOL_HEIGHT,
-  TUNNEL_CEILING_Y,
-  TUNNEL_FLOOR_Y,
+  isPointOnAnyRamp,
+  islandCoastRadius,
+  roadSurfaceHeightAt,
   tunnelFloorHeightAt,
-  WATER_LEVEL,
 } from './terrainMath';
+import {
+  CAR_MAX_CRUISE_SPEED_MS,
+  clampVerticalVelocitySpike,
+  computeElectricDriveForce,
+  computeWheelDownforce,
+  nextStreetLampColor,
+} from './vehiclePhysics';
 import { RALLY_HEX, RISO_HEX, setInkEdgesVisible } from './materials';
 import { buildTerrainAndNature, TerrainBuildResult, TreeRig } from './terrainBuilder';
 import { buildSchoolComplex, SchoolBuildResult } from './schoolBuilder';
 import { buildLandmarksAndProps, LandmarksBuildResult, PoleRig } from './landmarksBuilder';
+import { InflatablesBuildResult, buildRoundaboutInflatables } from './inflatablesBuilder';
+import { LandingObstacle, resolveSafeLandingPoint } from './landingSafety';
+import { normalizeShirtColor } from '../utils/shirtPalette';
 import { buildWildlifeSystem, WildlifeSystem } from './wildlifeBuilder';
 import { buildVehicleVisual, VehicleVisualRig } from './vehicleBuilder';
 import { buildMvccaHelicopter, HelicopterRig } from './helicopterBuilder';
@@ -97,6 +115,7 @@ export class MvccaWorldEngine {
 
   private hemiLight: THREE.HemisphereLight;
   private sunLight: THREE.DirectionalLight;
+  private sunLightOffset = new THREE.Vector3(80, 110, 65);
   private starField: THREE.Points;
   private celestialDisc!: THREE.Mesh;
   private celestialMat!: THREE.MeshBasicMaterial;
@@ -108,9 +127,11 @@ export class MvccaWorldEngine {
   private terrain!: TerrainBuildResult;
   private school!: SchoolBuildResult;
   private landmarks!: LandmarksBuildResult;
+  private inflatables!: InflatablesBuildResult;
   private wildlife!: WildlifeSystem;
   private helicopter!: HelicopterRig;
   private vehicleVisual!: VehicleVisualRig;
+  private landingObstacles: LandingObstacle[] = [];
 
   private chassisBody!: CANNON.Body;
   private vehicle!: CANNON.RaycastVehicle;
@@ -315,6 +336,7 @@ export class MvccaWorldEngine {
       nickname: string;
       vehicle: GarageConfig['vehicle'];
       color: string;
+      shirtColor: string;
       hat: GarageConfig['hat'];
     }
   >();
@@ -394,7 +416,7 @@ export class MvccaWorldEngine {
     pmrem.dispose();
 
     const aspect = (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight);
-    this.camera = new THREE.PerspectiveCamera(58, aspect, 0.4, 700);
+    this.camera = new THREE.PerspectiveCamera(58, aspect, 0.4, 1200);
     this.camera.position.copy(this.currentCamPos);
 
     // Lighting
@@ -402,7 +424,7 @@ export class MvccaWorldEngine {
     this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight(0xfff5e0, 1.35);
-    this.sunLight.position.set(80, 110, 65);
+    this.sunLight.position.copy(this.sunLightOffset);
     this.sunLight.castShadow = !this.isSoftwareGl;
     if (!this.isSoftwareGl) {
       this.sunLight.shadow.mapSize.set(1024, 1024);
@@ -412,11 +434,12 @@ export class MvccaWorldEngine {
       this.sunLight.shadow.camera.top = d;
       this.sunLight.shadow.camera.bottom = -d;
       this.sunLight.shadow.camera.near = 10;
-      this.sunLight.shadow.camera.far = 290;
+      this.sunLight.shadow.camera.far = 360;
       this.sunLight.shadow.bias = -0.0005;
       this.sunLight.shadow.normalBias = 0.02;
     }
     this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
 
     // Night Starfield & Celestial Sun/Moon Disc
     this.starField = this.buildStarField();
@@ -466,7 +489,7 @@ export class MvccaWorldEngine {
         friction: 0.35,
         restitution: 0.0,
         contactEquationStiffness: 1e7,
-        contactEquationRelaxation: 4,
+        contactEquationRelaxation: 5,
       })
     );
 
@@ -534,6 +557,42 @@ export class MvccaWorldEngine {
     this.landmarks.crystals.forEach((c) => {
       c.mesh.visible = !this.collectedCrystals.has(c.id);
     });
+
+    this.inflatables = buildRoundaboutInflatables(this.isSoftwareGl);
+    this.scene.add(this.inflatables.group);
+    this.inflatables.staticColliders.forEach((b) => {
+      b.material = this.groundPhysMat;
+      this.world.addBody(b);
+    });
+
+    const lx = LUNA_PARK_POS.x;
+    const lz = LUNA_PARK_POS.z;
+    const rx = RISO_ZONE_POS.x;
+    const rz = RISO_ZONE_POS.z;
+    const px = PIANO_ZONE_POS.x;
+    const pz = PIANO_ZONE_POS.z;
+    const goalHalfX = FOOTBALL_PITCH.lengthX * 0.5 + FOOTBALL_PITCH.goalDepth * 0.5;
+    this.landingObstacles = [
+      { id: 'school_main', x: SCHOOL_POS.x, z: SCHOOL_POS.z, radius: 19.5 },
+      { id: 'ferris_tower', x: lx + 18, z: lz - 15, radius: 9.5 },
+      { id: 'kiosk_ghigliottina', x: lx - 19, z: lz - 11, radius: 4.0 },
+      { id: 'kiosk_ruota', x: lx - 20, z: lz + 9, radius: 4.0 },
+      { id: 'kiosk_chianine', x: lx - 4, z: lz + 22, radius: 4.0 },
+      { id: 'kiosk_slot', x: lx + 14, z: lz + 18, radius: 4.0 },
+      { id: 'bowling_lane', x: lx - 4, z: lz - 19, radius: 8.6 },
+      { id: 'cans_table', x: lx + 17, z: lz + 5, radius: 3.8 },
+      { id: 'giant_riso', x: rx - 6, z: rz, radius: 8.4 },
+      { id: 'terminal_enigma', x: rx - 15.5, z: rz, radius: 3.0 },
+      { id: 'omni_totem', x: px + 16.5, z: pz - 2.5, radius: 3.0 },
+      { id: 'goal_west', x: FOOTBALL_PITCH.centerX - goalHalfX, z: FOOTBALL_PITCH.centerZ, radius: 4.8 },
+      { id: 'goal_east', x: FOOTBALL_PITCH.centerX + goalHalfX, z: FOOTBALL_PITCH.centerZ, radius: 4.8 },
+      { id: 'farm_sw', x: -94, z: 72, radius: 6.2 },
+      { id: 'farm_ne', x: 82, z: -82, radius: 6.2 },
+      { id: 'blocco_monolith', x: BLOCCO_MONOLITH_POS.x, z: BLOCCO_MONOLITH_POS.z, radius: 42.0 },
+      ...this.inflatables.obstacleDiscs,
+      ...this.terrain.treeRigs.map((tr, i) => ({ id: `tree_${i}`, x: tr.x, z: tr.z, radius: 2.1 })),
+      ...this.landmarks.poleRigs.map((pr, i) => ({ id: `pole_${i}`, x: pr.x, z: pr.z, radius: 1.5 })),
+    ];
 
     this.wildlife = buildWildlifeSystem();
     this.scene.add(this.wildlife.group);
@@ -705,11 +764,11 @@ export class MvccaWorldEngine {
     const wheelOptions = {
       radius: 0.38,
       directionLocal: new CANNON.Vec3(0, -1, 0),
-      suspensionStiffness: 34,
+      suspensionStiffness: 32,
       suspensionRestLength: 0.42,
       frictionSlip: 2.35, // subtle drift!
-      dampingRelaxation: 3.6,
-      dampingCompression: 4.5,
+      dampingRelaxation: 6.0,
+      dampingCompression: 7.2,
       maxSuspensionForce: 100000,
       rollInfluence: 0.05,
       axleLocal: new CANNON.Vec3(-1, 0, 0),
@@ -1016,6 +1075,7 @@ export class MvccaWorldEngine {
     this.terrain.applyTheme(theme);
     this.school.applyTheme(theme);
     this.landmarks.applyTheme(theme);
+    this.inflatables.applyTheme(theme);
     this.helicopter.applyTheme(theme);
     this.rebuildVehicleVisual();
     this.aiKartRigs.forEach((rig) => setInkEdgesVisible(rig.root, isRiso));
@@ -1076,7 +1136,8 @@ export class MvccaWorldEngine {
       this.hemiLight.intensity = isRiso ? 0.98 : 0.76;
       this.sunLight.color.setHex(0xffc68c);
       this.sunLight.intensity = 1.18 * sunMult;
-      this.sunLight.position.set(135, 38, -68);
+      this.sunLightOffset.set(135, 38, -68);
+      this.sunLight.position.copy(this.sunLightOffset);
       this.terrain.oceanMaterial.color.setHex(isRiso ? RISO_HEX.paper : 0x569eb8);
       this.starField.visible = false;
       this.celestialDisc.visible = !isRainOrStorm && !isFog;
@@ -1110,7 +1171,8 @@ export class MvccaWorldEngine {
       this.hemiLight.intensity = (isRiso ? 1.12 : 0.78) * (isRainOrStorm ? 0.85 : 1.0);
       this.sunLight.color.setHex(isRiso ? 0xffffff : 0xfff3d8);
       this.sunLight.intensity = (isRiso ? 0.98 : 1.32) * sunMult;
-      this.sunLight.position.set(80, 110, 65);
+      this.sunLightOffset.set(80, 110, 65);
+      this.sunLight.position.copy(this.sunLightOffset);
       this.terrain.oceanMaterial.color.setHex(isRiso ? RISO_HEX.paper : RALLY_HEX.water);
       this.starField.visible = false;
       this.celestialDisc.visible = !isRainOrStorm && !isFog;
@@ -1133,7 +1195,8 @@ export class MvccaWorldEngine {
       this.hemiLight.intensity = isRiso ? 0.9 : 0.7;
       this.sunLight.color.setHex(0xff8e42);
       this.sunLight.intensity = 1.4 * sunMult;
-      this.sunLight.position.set(-120, 40, -55);
+      this.sunLightOffset.set(-120, 40, -55);
+      this.sunLight.position.copy(this.sunLightOffset);
       this.terrain.oceanMaterial.color.setHex(isRiso ? 0xf7e8dc : 0x3b8ea1);
       this.starField.visible = false;
       this.celestialDisc.visible = !isRainOrStorm && !isFog;
@@ -1149,7 +1212,8 @@ export class MvccaWorldEngine {
       this.hemiLight.intensity = 0.28;
       this.sunLight.color.setHex(0x88a8ff);
       this.sunLight.intensity = isRainOrStorm ? 0.16 : 0.24;
-      this.sunLight.position.set(-60, 95, 70);
+      this.sunLightOffset.set(-60, 95, 70);
+      this.sunLight.position.copy(this.sunLightOffset);
       this.terrain.oceanMaterial.color.setHex(0x11253c);
       this.starField.visible = !isRainOrStorm && !isFog;
       this.celestialDisc.visible = !isRainOrStorm && !isFog;
@@ -1218,7 +1282,7 @@ export class MvccaWorldEngine {
 
   public teleportTo(x: number, z: number, yaw = Math.PI): void {
     this.ridingFerris = false;
-    const y = groundHeightAt(x, z) + 1.4;
+    const y = roadSurfaceHeightAt(x, z) + 1.15;
     this.chassisBody.position.set(x, y, z);
     this.visualChassisY = y;
     this.prevCarX = x;
@@ -1262,11 +1326,17 @@ export class MvccaWorldEngine {
   }
 
   public summonHelicopterAirlift(targetX: number, targetZ: number, targetYaw?: number): void {
+    const safe = resolveSafeLandingPoint(targetX, targetZ, {
+      obstacles: this.landingObstacles,
+      isWater: (cx, cz) => isPointInWater(cx, cz),
+      isOnBridge: (cx, cz) => bridgeDeckInfoAt(cx, cz).onBridge,
+      coastRadiusAt: islandCoastRadius,
+    });
     const cur = this.chassisBody.position;
     const alreadyCarrying = this.heliPhase === 'carry';
     this.heliStartPos.set(cur.x, cur.y, cur.z);
-    const ty = groundHeightAt(targetX, targetZ) + 1.6;
-    this.heliTargetPos.set(targetX, ty, targetZ);
+    const ty = Math.max(roadSurfaceHeightAt(safe.x, safe.z), WATER_LEVEL) + 1.15;
+    this.heliTargetPos.set(safe.x, ty, safe.z);
     this.heliTargetYaw = targetYaw ?? null;
     this.heliPhase = alreadyCarrying ? 'carry' : 'approach';
     this.heliTimer = 0;
@@ -1447,10 +1517,12 @@ export class MvccaWorldEngine {
       return;
     }
     const existing = this.remoteVehicles.get(pose.id);
+    const badgeHex = normalizeShirtColor(pose.shirtColor);
     const needsRebuild =
       !existing ||
       existing.vehicle !== pose.vehicle ||
       existing.color !== pose.color ||
+      existing.shirtColor !== badgeHex ||
       existing.hat !== pose.hat ||
       existing.nickname !== pose.nickname;
 
@@ -1484,7 +1556,7 @@ export class MvccaWorldEngine {
       rig.root.rotation.y = pose.yaw;
       rig.root.visible = this.showRemotePlayers;
 
-      const nameSprite = createNicknameSprite(pose.nickname, hexStr);
+      const nameSprite = createNicknameSprite(pose.nickname, badgeHex);
       nameSprite.position.set(0, 2.65, 0);
       nameSprite.visible = this.showRemotePlayers;
       rig.root.add(nameSprite);
@@ -1516,6 +1588,7 @@ export class MvccaWorldEngine {
         nickname: pose.nickname,
         vehicle: pose.vehicle,
         color: pose.color,
+        shirtColor: badgeHex,
         hat: pose.hat,
       });
       return;
@@ -1784,7 +1857,14 @@ export class MvccaWorldEngine {
     for (const wf of this.landmarks.wireframes) {
       wf.rotation.y = this.elapsed * 0.22;
     }
+    this.landmarks.monolithFoam.update(this.elapsed, this.weather?.windSpeedKmh ?? 10);
     this.wildlife.update(dt, this.elapsed);
+    this.inflatables.update(
+      dt,
+      this.elapsed,
+      this.weather?.windDirectionDeg ?? 45,
+      this.weather?.windSpeedKmh ?? 12
+    );
 
     // Step 4 AI Go-Karts along continuous 1000m circuit & check player bumper collisions
     stepGokartAi(this.aiKarts, dt, this.elapsed);
@@ -1846,9 +1926,23 @@ export class MvccaWorldEngine {
       this.applyVehicleControls(dt);
       this.world.step(1 / 60, dt, 3);
       this.preventTerrainSink();
+      const cp = this.chassisBody.position;
+      const onRamp = isPointOnAnyRamp(cp.x, cp.z) || bridgeDeckInfoAt(cp.x, cp.z).onBridge;
+      this.chassisBody.velocity.y = clampVerticalVelocitySpike(this.chassisBody.velocity.y, onRamp);
       this.checkWaterHazard();
       this.visualChassisY +=
         (this.chassisBody.position.y - this.visualChassisY) * Math.min(1, dt * 16);
+    }
+
+    // Keep shadow frustum centered around active vehicle view (casts crisp shadows onto North Beach & Blocco Creativo)
+    if (!this.isSoftwareGl) {
+      this.sunLight.target.position.set(
+        this.chassisBody.position.x,
+        0,
+        this.chassisBody.position.z - 28
+      );
+      this.sunLight.position.copy(this.sunLight.target.position).add(this.sunLightOffset);
+      this.sunLight.target.updateMatrixWorld();
     }
 
     // 3. Sync Vehicle (smoothed vertical body to avoid micro-hop) & Grounded Wheels
@@ -2032,10 +2126,13 @@ export class MvccaWorldEngine {
     // 8. Audio & Throttled React HUD Snapshot (<= 10Hz)
     const speedKmh = Math.round(speedMs * 3.6);
     const inTunnel = isPointInTunnel(px, py, pz);
-    const surf = inTunnel ? 'road' : getSurfaceType(px, pz);
+    const bridgeInfo = bridgeDeckInfoAt(px, pz);
+    const surf = inTunnel ? 'road' : bridgeInfo.onBridge ? 'road' : getSurfaceType(px, pz);
     const onGround = inTunnel
       ? py < TUNNEL_FLOOR_Y + 2.2
-      : Math.abs(py - tunnelFloorHeightAt(px, pz)) < 2.4 || py > SCHOOL_HEIGHT - 1.2;
+      : bridgeInfo.onBridge
+        ? Math.abs(py - bridgeInfo.deckY) < 2.2
+        : Math.abs(py - tunnelFloorHeightAt(px, pz)) < 2.4 || py > SCHOOL_HEIGHT - 1.2;
     audioSynth.updateEngine(
       speedKmh,
       this.heliPhase !== 'idle',
@@ -2081,7 +2178,7 @@ export class MvccaWorldEngine {
         nearbyGameId: nearStation ? nearStation.gameId : null,
         nearbySignText: nearSign ? nearSign.text : null,
         nearbyCrystalId: nearCrystal ? nearCrystal.id : null,
-        isInWater: !inTunnel && isPointInWater(px, pz),
+        isInWater: !inTunnel && isPointInWater(px, pz, py),
         inTunnel,
         helicopterActive: this.heliPhase === 'approach' || this.heliPhase === 'carry',
         turboActive: this.turboActiveTimer > 0,
@@ -2122,8 +2219,8 @@ export class MvccaWorldEngine {
       braking = handbrake;
     }
 
-    // Progressive gentle throttle ramp for easy low-speed maneuvering while keeping top speed
-    const rampRate = accelInput === 0 ? 7.5 : 2.25;
+    // Responsive electric-vehicle throttle curve: instant low-end punch tapering smoothly toward ~130 km/h
+    const rampRate = accelInput === 0 ? 8.5 : 16.0;
     this.throttleRamp += (accelInput - this.throttleRamp) * Math.min(1, dt * rampRate);
     if (Math.abs(accelInput) < 0.02 && Math.abs(this.throttleRamp) < 0.02) {
       this.throttleRamp = 0;
@@ -2135,10 +2232,12 @@ export class MvccaWorldEngine {
     // Progressive off-asphalt surface speed limits (~40% on Go-Kart sand traps, ~60% on grass/wheat)
     const p = this.chassisBody.position;
     const inTun = isPointInTunnel(p.x, p.y, p.z);
-    const surf = inTun ? 'road' : getSurfaceType(p.x, p.z);
+    const bridge = bridgeDeckInfoAt(p.x, p.z);
+    const surf = inTun ? 'road' : bridge.onBridge ? 'road' : getSurfaceType(p.x, p.z);
     const surfaceMult = getSurfaceSpeedMultiplier(surf);
-    const baseTopSpeedMs = 36.11 * this.config.driveSpeed * (this.turboActiveTimer > 0 ? 1.45 : 1.0);
-    const surfaceSpeedCapMs = baseTopSpeedMs * surfaceMult;
+    const maxCruiseSpeedMs = CAR_MAX_CRUISE_SPEED_MS * this.config.driveSpeed;
+    const turboMult = this.turboActiveTimer > 0 ? 1.25 : 1.0;
+    const surfaceSpeedCapMs = maxCruiseSpeedMs * turboMult * surfaceMult;
     const horizSpeed = Math.hypot(this.chassisBody.velocity.x, this.chassisBody.velocity.z);
     if (!inTun && surfaceMult < 0.99 && horizSpeed > surfaceSpeedCapMs) {
       const bleed = Math.exp(-dt * (surf === 'sand' ? 4.4 : 2.8));
@@ -2148,21 +2247,60 @@ export class MvccaWorldEngine {
       this.chassisBody.velocity.z *= ratio;
     }
 
-    const speed = this.chassisBody.velocity.length();
-    const turboMult = this.turboActiveTimer > 0 ? 1.72 : 1.0;
-    // Gentle initial push below 7 m/s, ramping up cleanly up to 130 km/h cruising speed
-    const progressiveForceScale = 0.56 + 0.44 * Math.min(1, speed / 9.0);
-    const offRoadPushScale = horizSpeed > surfaceSpeedCapMs * 0.92 ? 0.12 : 0.65 + 0.35 * surfaceMult;
-    const maxForce = 1340 * this.config.driveSpeed * progressiveForceScale * turboMult * offRoadPushScale;
-    const maxSteer = 0.52;
+    const forwardDir = this._v2.set(0, 0, 1).applyQuaternion(
+      this._q1.set(
+        this.chassisBody.quaternion.x,
+        this.chassisBody.quaternion.y,
+        this.chassisBody.quaternion.z,
+        this.chassisBody.quaternion.w
+      )
+    );
+    const forwardSpeedMs =
+      this.chassisBody.velocity.x * forwardDir.x + this.chassisBody.velocity.z * forwardDir.z;
+
+    const effectiveAccel =
+      this.turboActiveTimer > 0 && Math.abs(this.throttleRamp) < 0.4 ? 1.0 : this.throttleRamp;
+    const enginePush = computeElectricDriveForce({
+      forwardSpeedMs,
+      maxSpeedMs: maxCruiseSpeedMs,
+      baseForce: 2350 * this.config.driveSpeed,
+      accelInput: effectiveAccel,
+      turboMult,
+      surfaceMult,
+    });
+
+    const inTrackCornerZone = this.lapTracker.inZone && surf === 'road';
+    const maxSteer = inTrackCornerZone ? 0.55 : 0.52;
     this.lastSteerInput = steerInput;
+
+    // Sharper Go-Kart track cornering balance: dynamic rear drift when pushing fast through hairpins
+    if (inTrackCornerZone && horizSpeed > 18 && !braking) {
+      this.vehicle.wheelInfos[0].frictionSlip = 2.18;
+      this.vehicle.wheelInfos[1].frictionSlip = 2.18;
+      this.vehicle.wheelInfos[2].frictionSlip = 1.58;
+      this.vehicle.wheelInfos[3].frictionSlip = 1.58;
+    } else {
+      for (let i = 0; i < 4; i++) {
+        this.vehicle.wheelInfos[i].frictionSlip = 2.35;
+      }
+    }
+
+    // Subtle speed-proportional downforce on grounded wheels for rock-solid road holding
+    let wheelsOnGround = 0;
+    for (let i = 0; i < this.vehicle.wheelInfos.length; i++) {
+      if (this.vehicle.wheelInfos[i].isInContact) wheelsOnGround++;
+    }
+    const downforce = computeWheelDownforce(horizSpeed, wheelsOnGround);
+    if (downforce > 0) {
+      this.chassisBody.applyForce(new CANNON.Vec3(0, -downforce, 0), this.chassisBody.position);
+    }
+
     // Note: in cannon-es RaycastVehicle with indexRightAxis=0 & indexUpAxis=1,
-    // forwardWS points along local -Z; negate engineForce so +accel pushes along local +Z.
-    const effectiveAccel = this.turboActiveTimer > 0 && Math.abs(this.throttleRamp) < 0.4 ? 1.0 : this.throttleRamp;
-    const engineForce = -effectiveAccel * maxForce;
+    // forwardWS points along local -Z; negate enginePush so +accel pushes along local +Z.
+    const engineForce = -enginePush;
     const steerVal = steerInput * maxSteer;
 
-    // 4WD progressive climb up Via delle Fontanelle (11.5m hill!)
+    // 4WD electric launch & smooth climb up Via delle Fontanelle (11.5m hill!)
     this.vehicle.applyEngineForce(engineForce, 2);
     this.vehicle.applyEngineForce(engineForce, 3);
     this.vehicle.applyEngineForce(engineForce * 0.5, 0);
@@ -2171,7 +2309,7 @@ export class MvccaWorldEngine {
     this.vehicle.setSteeringValue(steerVal, 0);
     this.vehicle.setSteeringValue(steerVal, 1);
 
-    const brakeForce = braking ? 28 : Math.abs(accelInput) < 0.05 ? 2.0 : 0;
+    const brakeForce = braking ? 30 : Math.abs(accelInput) < 0.05 ? 2.0 : 0;
     for (let i = 0; i < 4; i++) {
       this.vehicle.setBrake(brakeForce, i);
     }
@@ -2192,9 +2330,9 @@ export class MvccaWorldEngine {
     );
     if (upVec.y < 0.35) {
       this.chassisBody.angularVelocity.scale(0.85, this.chassisBody.angularVelocity);
-      const p = this.chassisBody.position;
-      const floorH = isPointInTunnel(p.x, p.y, p.z) ? TUNNEL_FLOOR_Y : groundHeightAt(p.x, p.z);
-      this.chassisBody.position.y = Math.max(p.y, floorH + 1.2);
+      const cp = this.chassisBody.position;
+      const floorH = isPointInTunnel(cp.x, cp.y, cp.z) ? TUNNEL_FLOOR_Y : roadSurfaceHeightAt(cp.x, cp.z);
+      this.chassisBody.position.y = Math.max(cp.y, floorH + 1.2);
       const euler = new THREE.Euler().setFromQuaternion(this._q1, 'YXZ');
       this.chassisBody.quaternion.setFromEuler(0, euler.y, 0);
     }
@@ -2211,7 +2349,16 @@ export class MvccaWorldEngine {
       }
       return;
     }
-    if (isPointInWater(p.x, p.z)) return;
+    const bridge = bridgeDeckInfoAt(p.x, p.z);
+    if (bridge.onBridge && p.y >= bridge.deckY - 1.2) {
+      const minY = bridge.deckY + 0.52;
+      if (p.y < minY) {
+        this.chassisBody.position.y = minY;
+        if (this.chassisBody.velocity.y < 0) this.chassisBody.velocity.y = 0;
+      }
+      return;
+    }
+    if (isPointInWater(p.x, p.z, p.y)) return;
     const surfaceY = p.y > SCHOOL_HEIGHT - 2.6 ? groundHeightAt(p.x, p.z) : tunnelFloorHeightAt(p.x, p.z);
     const minY = surfaceY + 0.56;
     if (p.y < minY) {
@@ -2223,7 +2370,13 @@ export class MvccaWorldEngine {
   private checkWaterHazard(): void {
     if (this.waterCooldown > 0) return;
     const p = this.chassisBody.position;
-    if (!isPointInTunnel(p.x, p.y, p.z) && isPointInWater(p.x, p.z) && p.y < WATER_LEVEL + 0.4) {
+    const bridge = bridgeDeckInfoAt(p.x, p.z);
+    if (
+      !isPointInTunnel(p.x, p.y, p.z) &&
+      !(bridge.onBridge && p.y >= bridge.deckY - 0.8) &&
+      isPointInWater(p.x, p.z, p.y) &&
+      p.y < WATER_LEVEL + 0.4
+    ) {
       // Car dips slightly with splash, then MVCCA Helicopter rescues!
       this.spawnSplash(p.x, WATER_LEVEL, p.z);
       audioSynth.playSplash();
@@ -2234,7 +2387,7 @@ export class MvccaWorldEngine {
   }
 
   private stepHelicopterAirlift(dt: number): void {
-    const animDt = this.isSoftwareGl ? Math.max(dt, 0.085) : dt;
+    const animDt = this.isSoftwareGl ? Math.max(dt, 0.28) : dt;
     this.heliTimer += animDt;
     this.helicopter.mainRotor.rotation.y += animDt * 26;
     this.helicopter.tailRotor.rotation.x += animDt * 32;
@@ -2267,6 +2420,7 @@ export class MvccaWorldEngine {
       if (t >= 1) {
         this.heliPhase = 'depart';
         this.heliTimer = 0;
+        this.hudEmitAccum = 0.2;
         this.chassisBody.velocity.setZero();
         this.chassisBody.angularVelocity.setZero();
         this.throttleRamp = 0;
@@ -2346,14 +2500,14 @@ export class MvccaWorldEngine {
 
     this.lastTrailPos.set(p.x, p.y, p.z);
     const inTun = isPointInTunnel(p.x, p.y, p.z);
-    const gh = inTun ? TUNNEL_FLOOR_Y : groundHeightAt(p.x, p.z);
+    const gh = inTun ? TUNNEL_FLOOR_Y : roadSurfaceHeightAt(p.x, p.z);
     if (p.y - gh > 1.7) return;
 
     const confettiPalette = [RISO_HEX.pink, RISO_HEX.blue, RISO_HEX.yellow, RISO_HEX.green, RISO_HEX.terracotta];
 
     for (const rearIdx of [2, 3]) {
       const wt = this.vehicle.wheelInfos[rearIdx].worldTransform;
-      const wy = (inTun ? TUNNEL_FLOOR_Y : groundHeightAt(wt.position.x, wt.position.z)) + 0.11;
+      const wy = (inTun ? TUNNEL_FLOOR_Y : roadSurfaceHeightAt(wt.position.x, wt.position.z)) + 0.11;
       this._dummy.position.set(wt.position.x, wy, wt.position.z);
       this._dummy.quaternion.set(
         this.chassisBody.quaternion.x,
@@ -2390,7 +2544,7 @@ export class MvccaWorldEngine {
     const p = this.chassisBody.position;
     const inTun = isPointInTunnel(p.x, p.y, p.z);
     const surf = inTun ? 'road' : getSurfaceType(p.x, p.z);
-    const refH = inTun ? TUNNEL_FLOOR_Y : groundHeightAt(p.x, p.z);
+    const refH = inTun ? TUNNEL_FLOOR_Y : roadSurfaceHeightAt(p.x, p.z);
     const nearGround = p.y - refH < 1.7;
     const onSand = surf === 'sand';
     const drifting = Math.abs(this.lastSteerInput) > 0.15 || speed > 8.0 || onSand;
@@ -2509,24 +2663,14 @@ export class MvccaWorldEngine {
 
   private triggerStreetLampHit(pole: PoleRig): void {
     if (!pole.bulbMat || !pole.pointLight) return;
-    const palette = [0xff48b0, 0x0078bf, 0xffd066, 0x4db870, 0xa855f7, 0x14b8a6];
-    if (!pole.lit) {
-      pole.lit = true;
-      pole.pointLight.intensity = 34;
-      pole.bulbMat.emissiveIntensity = 2.6;
-      pole.bulbMat.color.setHex(pole.colorHex);
-      pole.bulbMat.emissive.setHex(pole.colorHex);
-      pole.pointLight.color.setHex(pole.colorHex);
-    } else {
-      const others = palette.filter((hex) => hex !== pole.colorHex);
-      const nextHex = others[Math.floor(Math.random() * others.length)];
-      pole.colorHex = nextHex;
-      pole.bulbMat.color.setHex(nextHex);
-      pole.bulbMat.emissive.setHex(nextHex);
-      pole.pointLight.color.setHex(nextHex);
-      pole.pointLight.intensity = 36;
-      pole.bulbMat.emissiveIntensity = 2.8;
-    }
+    const nextHex = nextStreetLampColor(pole.colorHex, pole.lit);
+    pole.lit = true;
+    pole.colorHex = nextHex;
+    pole.bulbMat.color.setHex(nextHex);
+    pole.bulbMat.emissive.setHex(nextHex);
+    pole.pointLight.color.setHex(nextHex);
+    pole.pointLight.intensity = 40;
+    pole.bulbMat.emissiveIntensity = 3.0;
   }
 
   private spawnTreeSurprise(tree: TreeRig): void {

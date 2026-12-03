@@ -26,7 +26,7 @@ import {
   updateSpeechBubbleSprite,
 } from './nameplateBuilder';
 import { RemotePlayerPose } from '../types/multiplayer';
-import { VEHICLE_COLORS } from '../services/configService';
+import { normalizeShirtColor } from '../utils/shirtPalette';
 import {
   ISLAND_SIZE,
   LUNA_PARK_POS,
@@ -790,6 +790,7 @@ export class MuseumInteriorEngine {
           z: slot.z + slot.normal.z * 1.85,
           lookYaw: Math.atan2(-slot.normal.x, -slot.normal.z),
           roomIdx: cIdx + 1,
+          isArtwork: true,
         });
         hungIds.add(art.id);
       });
@@ -817,6 +818,7 @@ export class MuseumInteriorEngine {
         z: az + 1.85,
         lookYaw: Math.PI,
         roomIdx: 0,
+        isArtwork: true,
       });
     });
 
@@ -849,21 +851,21 @@ export class MuseumInteriorEngine {
 
     // Panoramic Window Viewpoints along West (-X), East (+X), and North (-Z) glass walls
     artworkTargets.push(
-      { x: -6.8, z: 18.4, lookYaw: -Math.PI / 2, roomIdx: 0 },
-      { x: 6.8, z: 18.4, lookYaw: Math.PI / 2, roomIdx: 0 },
-      { x: -1.8, z: lastRoomMinZ + 2.2, lookYaw: Math.PI, roomIdx: roomCount },
-      { x: 1.8, z: lastRoomMinZ + 2.2, lookYaw: Math.PI, roomIdx: roomCount }
+      { x: -6.8, z: 18.4, lookYaw: -Math.PI / 2, roomIdx: 0, isArtwork: false },
+      { x: 6.8, z: 18.4, lookYaw: Math.PI / 2, roomIdx: 0, isArtwork: false },
+      { x: -1.8, z: lastRoomMinZ + 2.2, lookYaw: Math.PI, roomIdx: roomCount, isArtwork: false },
+      { x: 1.8, z: lastRoomMinZ + 2.2, lookYaw: Math.PI, roomIdx: roomCount, isArtwork: false }
     );
     for (let cIdx = 0; cIdx < roomCount; cIdx++) {
       const roomMaxZ = atriumMinZ - cIdx * roomDepth;
       const roomCenterZ = roomMaxZ - roomDepth * 0.5;
       artworkTargets.push(
-        { x: -6.8, z: roomCenterZ, lookYaw: -Math.PI / 2, roomIdx: cIdx + 1 },
-        { x: 6.8, z: roomCenterZ, lookYaw: Math.PI / 2, roomIdx: cIdx + 1 }
+        { x: -6.8, z: roomCenterZ, lookYaw: -Math.PI / 2, roomIdx: cIdx + 1, isArtwork: false },
+        { x: 6.8, z: roomCenterZ, lookYaw: Math.PI / 2, roomIdx: cIdx + 1, isArtwork: false }
       );
     }
 
-    // 8. 8 Iconic 20th-Century Pop & Art Visitors walking naturally across rooms & admiring artworks/windows
+    // 8. 12 Stylized Pop & Art Visitors (incl. Homer, Ronald, and Synchronized Couple) walking & admiring artworks
     this.visitors = buildTwentiethCenturyVisitors(
       this.scene,
       this.colliders,
@@ -1621,9 +1623,13 @@ export class MuseumInteriorEngine {
       this.removeRemoteVisitor(pose.id);
       return;
     }
-    const hexStr = VEHICLE_COLORS.find((c) => c.id === pose.color)?.hex ?? '#FF48B0';
+    const hexStr = normalizeShirtColor(pose.shirtColor);
     const outfitHex = parseInt(hexStr.replace('#', ''), 16) || 0xff48b0;
     let entry = this.remoteVisitors.get(pose.id);
+    if (entry && entry.colorHex !== outfitHex) {
+      this.removeRemoteVisitor(pose.id);
+      entry = undefined;
+    }
     if (!entry) {
       let hash = 0;
       for (let i = 0; i < pose.id.length; i++) hash = (hash * 31 + pose.id.charCodeAt(i)) | 0;
@@ -1661,9 +1667,8 @@ export class MuseumInteriorEngine {
         nickname: pose.nickname,
       };
       this.remoteVisitors.set(pose.id, entry);
-    } else if (entry.nickname !== pose.nickname || entry.colorHex !== outfitHex) {
+    } else if (entry.nickname !== pose.nickname) {
       entry.nickname = pose.nickname;
-      entry.colorHex = outfitHex;
       entry.rig.group.remove(entry.nameSprite);
       disposeSprite(entry.nameSprite);
       const nextSprite = createNicknameSprite(pose.nickname, hexStr);

@@ -20,6 +20,7 @@ import {
   validateChatMessage,
   validateNickname,
 } from '../utils/profanityFilter';
+import { normalizeShirtColor } from '../utils/shirtPalette';
 
 export interface MultiplayerCallbacks {
   onStatusChange: (status: 'offline' | 'connecting' | 'online', onlineCount: number) => void;
@@ -52,6 +53,7 @@ export function mergeRemotePose(
   const clean: RemotePlayerPose = {
     ...pose,
     nickname: safeNick,
+    shirtColor: normalizeShirtColor(pose.shirtColor),
     ts: Number.isFinite(pose.ts) ? pose.ts : Date.now(),
   };
   map.set(clean.id, clean);
@@ -197,6 +199,7 @@ export class MvccaMultiplayerClient {
             ...raw,
             nickname: safeNick,
             text: cleanText,
+            shirtColor: normalizeShirtColor(raw.shirtColor),
           });
         })
         .on('broadcast', { event: 'horn' }, ({ payload }) => {
@@ -328,7 +331,8 @@ export class MvccaMultiplayerClient {
   public sendChat(
     rawText: string,
     nickname: string,
-    isEmote = false
+    isEmote = false,
+    shirtColor?: string
   ):
     | { ok: true; msg: MultiplayerChatMessage }
     | { ok: false; reason: 'empty' | 'too_long' | 'profanity' | 'rate_limit'; message: string } {
@@ -356,6 +360,7 @@ export class MvccaMultiplayerClient {
       nickname: safeNick,
       text: check.text,
       isEmote,
+      shirtColor: normalizeShirtColor(shirtColor ?? this.presenceMeta?.shirtColor),
       ts: now,
     };
 

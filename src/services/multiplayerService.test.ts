@@ -79,3 +79,36 @@ test('upsertLeaderboardEntry sorts ascending by bestLapMs and keeps personal bes
   assert.equal(board[1].id, 'p1');
   assert.equal(computeOnlineCount({ p1: [], p2: [] }), 2);
 });
+
+import { MvccaMultiplayerClient } from './multiplayerService';
+import { PLAYER_SHIRT_PALETTE } from '../utils/shirtPalette';
+
+test('mergeRemotePose and group sendChat normalize and preserve distinct player shirtColors', () => {
+  const map = new Map<string, RemotePlayerPose>();
+  const validColor = PLAYER_SHIRT_PALETTE[3];
+  const merged = mergeRemotePose(
+    map,
+    { ...makePose('u1', 'Giulia', 5000), shirtColor: validColor },
+    'me'
+  );
+  assert.ok(merged);
+  assert.equal(merged.shirtColor, validColor);
+
+  const client = new MvccaMultiplayerClient('me-client', {
+    onStatusChange: () => {},
+    onRemotePose: () => {},
+    onRemoteLeave: () => {},
+    onChatMessage: () => {},
+    onHorn: () => {},
+    onBallSync: () => {},
+    onLeaderboardChange: () => {},
+  });
+
+  const sent = client.sendChat('Ciao gruppo!', 'Marco', false, PLAYER_SHIRT_PALETTE[5]);
+  assert.equal(sent.ok, true);
+  if (sent.ok) {
+    assert.equal(sent.msg.shirtColor, PLAYER_SHIRT_PALETTE[5]);
+    assert.equal(sent.msg.nickname, 'Marco');
+  }
+});
+

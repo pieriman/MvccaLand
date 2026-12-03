@@ -6,7 +6,7 @@ import {
   sampleGokartPointAtS,
 } from './gokartTrack';
 
-export const GOKART_BASE_PACE_MS = 36.11; // 130 km/h reference top racing pace
+export const GOKART_BASE_PACE_MS = GOKART_TRACK_LENGTH_M / 30; // ~30s full lap pace at 100% speed band
 
 export interface AiKartSpec {
   id: string;
@@ -265,7 +265,7 @@ export function stepGokartAi(karts: AiKartState[], dt: number, elapsed: number):
     const slipAngle = Math.atan2(-lateralSpeed, Math.max(4.0, k.speedMs)) * 0.55;
     k.yaw = Math.atan2(pt.tx, pt.tz) + slipAngle + k.yawOffset;
     k.steerAngle = Math.max(-0.42, Math.min(0.42, pt.curvature * 9.5 + laneErr * 0.14));
-    k.wheelSpin += (k.speedMs * safeDt) / 0.24;
+    k.wheelSpin += (k.speedMs * safeDt) / 0.42;
   }
 }
 
@@ -284,7 +284,7 @@ export function applyPlayerBumpToKart(
   const dx = kart.worldX - playerX;
   const dz = kart.worldZ - playerZ;
   const dist = Math.hypot(dx, dz);
-  const minDist = 2.85;
+  const minDist = 3.15;
   if (dist >= minDist || dist < 1e-4) {
     return { hit: false, pushPlayerX: 0, pushPlayerZ: 0, impactSpeed: 0 };
   }

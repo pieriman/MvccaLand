@@ -1,7 +1,9 @@
 import { GameId, ThemeStyle } from '../types/config';
 import {
+  BLOCCO_MONOLITH_POS,
   CRYSTAL_COORDS,
   LUNA_PARK_POS,
+  NORTH_BEACH_RAMP,
   PARKING_POS,
   PIANO_ZONE_POS,
   POND_CENTER,
@@ -60,7 +62,7 @@ export const ISLAND_ATTRACTIONS: IslandAttraction[] = [
     color: '#FFB511',
     category: 'landmark',
     coords: { x: LUNA_PARK_POS.x + 18, z: LUNA_PARK_POS.z - 15 },
-    airliftTarget: { x: LUNA_PARK_POS.x + 7, z: LUNA_PARK_POS.z - 15, yaw: -Math.PI / 2 },
+    airliftTarget: { x: LUNA_PARK_POS.x + 18, z: LUNA_PARK_POS.z - 28.2, yaw: 0 },
   },
   {
     id: 'omnichord',
@@ -72,7 +74,7 @@ export const ISLAND_ATTRACTIONS: IslandAttraction[] = [
     category: 'game',
     gameId: 'omnichord',
     coords: { x: PIANO_ZONE_POS.x, z: PIANO_ZONE_POS.z },
-    airliftTarget: { x: PIANO_ZONE_POS.x + 12, z: PIANO_ZONE_POS.z + 2.5 },
+    airliftTarget: { x: PIANO_ZONE_POS.x + 15.5, z: PIANO_ZONE_POS.z + 4.5, yaw: Math.PI },
   },
   {
     id: 'bowling',
@@ -84,8 +86,8 @@ export const ISLAND_ATTRACTIONS: IslandAttraction[] = [
     color: '#FF48B0',
     category: 'game',
     gameId: 'bowling',
-    coords: { x: LUNA_PARK_POS.x - 4, z: LUNA_PARK_POS.z - 10.5 },
-    airliftTarget: { x: LUNA_PARK_POS.x - 4, z: LUNA_PARK_POS.z - 10.5 },
+    coords: { x: LUNA_PARK_POS.x - 4, z: LUNA_PARK_POS.z - 11.5 },
+    airliftTarget: { x: LUNA_PARK_POS.x - 9.8, z: LUNA_PARK_POS.z - 8.8, yaw: 0.9 },
   },
   {
     id: 'cans',
@@ -97,8 +99,8 @@ export const ISLAND_ATTRACTIONS: IslandAttraction[] = [
     color: '#0078BF',
     category: 'game',
     gameId: 'cans',
-    coords: { x: LUNA_PARK_POS.x + 10.5, z: LUNA_PARK_POS.z + 4 },
-    airliftTarget: { x: LUNA_PARK_POS.x + 10.5, z: LUNA_PARK_POS.z + 4 },
+    coords: { x: LUNA_PARK_POS.x + 17, z: LUNA_PARK_POS.z + 5 },
+    airliftTarget: { x: LUNA_PARK_POS.x + 10.8, z: LUNA_PARK_POS.z + 5, yaw: Math.PI / 2 },
   },
   {
     id: 'ghigliottina',
@@ -109,8 +111,8 @@ export const ISLAND_ATTRACTIONS: IslandAttraction[] = [
     color: '#FF48B0',
     category: 'game',
     gameId: 'ghigliottina',
-    coords: { x: LUNA_PARK_POS.x - 18, z: LUNA_PARK_POS.z - 10 },
-    airliftTarget: { x: LUNA_PARK_POS.x - 18, z: LUNA_PARK_POS.z - 10 },
+    coords: { x: LUNA_PARK_POS.x - 19, z: LUNA_PARK_POS.z - 11 },
+    airliftTarget: { x: LUNA_PARK_POS.x - 13.6, z: LUNA_PARK_POS.z - 8.2, yaw: -2.1 },
   },
   {
     id: 'ruota',
@@ -121,8 +123,8 @@ export const ISLAND_ATTRACTIONS: IslandAttraction[] = [
     color: '#0078BF',
     category: 'game',
     gameId: 'ruota',
-    coords: { x: LUNA_PARK_POS.x - 19, z: LUNA_PARK_POS.z + 8 },
-    airliftTarget: { x: LUNA_PARK_POS.x - 19, z: LUNA_PARK_POS.z + 8 },
+    coords: { x: LUNA_PARK_POS.x - 20, z: LUNA_PARK_POS.z + 9 },
+    airliftTarget: { x: LUNA_PARK_POS.x - 14.2, z: LUNA_PARK_POS.z + 7.0, yaw: -1.2 },
   },
   {
     id: 'chianine',
@@ -133,8 +135,8 @@ export const ISLAND_ATTRACTIONS: IslandAttraction[] = [
     color: '#FFB511',
     category: 'game',
     gameId: 'chianine',
-    coords: { x: LUNA_PARK_POS.x - 4, z: LUNA_PARK_POS.z + 20 },
-    airliftTarget: { x: LUNA_PARK_POS.x - 4, z: LUNA_PARK_POS.z + 20 },
+    coords: { x: LUNA_PARK_POS.x - 4, z: LUNA_PARK_POS.z + 22 },
+    airliftTarget: { x: LUNA_PARK_POS.x - 4, z: LUNA_PARK_POS.z + 16.0, yaw: 0 },
   },
   {
     id: 'slot',
@@ -145,8 +147,8 @@ export const ISLAND_ATTRACTIONS: IslandAttraction[] = [
     color: '#E85D4A',
     category: 'game',
     gameId: 'slot',
-    coords: { x: LUNA_PARK_POS.x + 13, z: LUNA_PARK_POS.z + 17 },
-    airliftTarget: { x: LUNA_PARK_POS.x + 13, z: LUNA_PARK_POS.z + 17 },
+    coords: { x: LUNA_PARK_POS.x + 14, z: LUNA_PARK_POS.z + 18 },
+    airliftTarget: { x: LUNA_PARK_POS.x + 9.5, z: LUNA_PARK_POS.z + 14.0, yaw: 0.7 },
   },
   {
     id: 'risograph',
@@ -159,8 +161,8 @@ export const ISLAND_ATTRACTIONS: IslandAttraction[] = [
     color: '#FF48B0',
     category: 'game',
     gameId: 'enigma',
-    coords: { x: RISO_ZONE_POS.x - 10, z: RISO_ZONE_POS.z },
-    airliftTarget: { x: RISO_ZONE_POS.x - 18, z: RISO_ZONE_POS.z },
+    coords: { x: RISO_ZONE_POS.x - 15.5, z: RISO_ZONE_POS.z },
+    airliftTarget: { x: RISO_ZONE_POS.x - 21.5, z: RISO_ZONE_POS.z, yaw: Math.PI / 2 },
   },
   {
     id: 'ramp_ball',
@@ -170,8 +172,8 @@ export const ISLAND_ATTRACTIONS: IslandAttraction[] = [
     shortLabel: 'RAMPA',
     color: '#FFB511',
     category: 'landmark',
-    coords: { x: RISO_ZONE_POS.x + 12, z: RISO_ZONE_POS.z + 14 },
-    airliftTarget: { x: RISO_ZONE_POS.x + 18, z: RISO_ZONE_POS.z + 18 },
+    coords: { x: RISO_ZONE_POS.x + 14, z: RISO_ZONE_POS.z + 14 },
+    airliftTarget: { x: RISO_ZONE_POS.x + 14, z: RISO_ZONE_POS.z + 4, yaw: 0 },
   },
   {
     id: 'football',
@@ -182,7 +184,29 @@ export const ISLAND_ATTRACTIONS: IslandAttraction[] = [
     color: '#4DB870',
     category: 'landmark',
     coords: { x: -105, z: -14 },
-    airliftTarget: { x: -105, z: 6, yaw: Math.PI },
+    airliftTarget: { x: -105, z: 4, yaw: Math.PI },
+  },
+  {
+    id: 'sea_bridge',
+    name: 'Ponte Panoramico sul Mare',
+    zone: 'Litorale Sud-Est · Oceano',
+    icon: '🌉',
+    shortLabel: 'PONTE MARE',
+    color: '#0078BF',
+    category: 'landmark',
+    coords: { x: 186, z: 146 },
+    airliftTarget: { x: 186, z: 146, yaw: -Math.PI * 0.78 },
+  },
+  {
+    id: 'blocco_monolith',
+    name: 'Monolite BLOCCO CREATIVO & Rampa Spiaggia',
+    zone: 'Mare Nord · Spiaggia Lancio',
+    icon: '🟨',
+    shortLabel: 'BLOCCO',
+    color: '#FFB511',
+    category: 'landmark',
+    coords: { x: BLOCCO_MONOLITH_POS.x, z: BLOCCO_MONOLITH_POS.z },
+    airliftTarget: { x: NORTH_BEACH_RAMP.x, z: -356, yaw: Math.PI },
   },
   {
     id: 'pond',
@@ -193,7 +217,7 @@ export const ISLAND_ATTRACTIONS: IslandAttraction[] = [
     color: '#0078BF',
     category: 'landmark',
     coords: { x: POND_CENTER.x, z: POND_CENTER.z },
-    airliftTarget: { x: 70, z: POND_CENTER.z, yaw: -Math.PI / 2 },
+    airliftTarget: { x: 68, z: POND_CENTER.z, yaw: Math.PI / 2 },
   },
   ...CRYSTAL_COORDS.map(([id, cx, cz], idx) => ({
     id: `crystal_${id}`,
@@ -205,7 +229,7 @@ export const ISLAND_ATTRACTIONS: IslandAttraction[] = [
     category: 'crystal' as const,
     crystalId: id,
     coords: { x: cx, z: cz },
-    airliftTarget: { x: cx, z: cz },
+    airliftTarget: { x: cx - 2.6, z: cz + 1.4, yaw: Math.PI * 0.35 },
   })),
   {
     id: 'tunnel_n',
@@ -216,7 +240,7 @@ export const ISLAND_ATTRACTIONS: IslandAttraction[] = [
     color: '#3B8BC4',
     category: 'tunnel',
     coords: { x: 0, z: -98 },
-    airliftTarget: { x: 0, z: -100, yaw: Math.PI },
+    airliftTarget: { x: 0, z: -93, yaw: 0 },
   },
   {
     id: 'tunnel_s',
@@ -227,7 +251,7 @@ export const ISLAND_ATTRACTIONS: IslandAttraction[] = [
     color: '#3B8BC4',
     category: 'tunnel',
     coords: { x: 0, z: 6 },
-    airliftTarget: { x: 0, z: 8, yaw: 0 },
+    airliftTarget: { x: 0, z: 1, yaw: Math.PI },
   },
   {
     id: 'tunnel_e',
@@ -238,7 +262,7 @@ export const ISLAND_ATTRACTIONS: IslandAttraction[] = [
     color: '#3B8BC4',
     category: 'tunnel',
     coords: { x: 56, z: -46 },
-    airliftTarget: { x: 58, z: -46, yaw: Math.PI / 2 },
+    airliftTarget: { x: 51, z: -46, yaw: -Math.PI / 2 },
   },
   {
     id: 'tunnel_w',
@@ -249,7 +273,7 @@ export const ISLAND_ATTRACTIONS: IslandAttraction[] = [
     color: '#3B8BC4',
     category: 'tunnel',
     coords: { x: -68, z: -46 },
-    airliftTarget: { x: -70, z: -46, yaw: -Math.PI / 2 },
+    airliftTarget: { x: -63, z: -46, yaw: Math.PI / 2 },
   },
 ];
 

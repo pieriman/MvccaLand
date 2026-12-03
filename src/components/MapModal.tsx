@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X, Navigation } from 'lucide-react';
 import {
+  BLOCCO_MONOLITH_POS,
+  BRIDGE_PATH_SAMPLES,
   ISLAND_SIZE,
   POND_CENTER,
   POND_RADIUS,
@@ -115,6 +117,26 @@ export const MapModal: React.FC<Props> = ({
     }
     ctx.restore();
 
+    // Panoramic Sea Bridge Arc (distinct structural slab + guardrails over water)
+    if (BRIDGE_PATH_SAMPLES.length > 1) {
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      BRIDGE_PATH_SAMPLES.forEach((pt, idx) => {
+        const [rx, ry] = toMap(pt.x, pt.z);
+        if (idx === 0) ctx.moveTo(rx, ry);
+        else ctx.lineTo(rx, ry);
+      });
+      ctx.strokeStyle = isRiso ? '#FF48B0' : '#E85D4A';
+      ctx.lineWidth = 7;
+      ctx.stroke();
+      ctx.strokeStyle = isRiso ? '#FAF7F0' : '#EAE4D8';
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Roads + Go-Kart Peninsula Connector & 1000m Track
     ctx.strokeStyle = isRiso ? '#181818' : '#3F3D39';
     ctx.lineWidth = 3.5;
@@ -157,9 +179,23 @@ export const MapModal: React.FC<Props> = ({
     ctx.lineWidth = 1.5;
     ctx.strokeRect(gx - 3, gy - 5, 6, 10);
 
+    // Draw North Sea Monolith silhouette behind marker
+    {
+      const [bxRaw, byRaw] = toMap(BLOCCO_MONOLITH_POS.x, BLOCCO_MONOLITH_POS.z);
+      const bx = Math.max(18, Math.min(mapSize - 18, bxRaw));
+      const by = Math.max(9, Math.min(mapSize - 9, byRaw));
+      ctx.fillStyle = '#FFB511';
+      ctx.fillRect(bx - 12, by - 4, 24, 8);
+      ctx.strokeStyle = '#181818';
+      ctx.lineWidth = 1.8;
+      ctx.strokeRect(bx - 12, by - 4, 24, 8);
+    }
+
     // Draw EVERY attraction marker (interactive clickable points)
     for (const attr of visibleAttractions) {
-      const [mx, my] = toMap(attr.coords.x, attr.coords.z);
+      const [mxRaw, myRaw] = toMap(attr.coords.x, attr.coords.z);
+      const mx = Math.max(10, Math.min(mapSize - 10, mxRaw));
+      const my = Math.max(10, Math.min(mapSize - 10, myRaw));
       const isHovered = hoveredAttraction?.id === attr.id;
       const isCollectedCrystal =
         attr.crystalId !== undefined && crystals.collectedIds.includes(attr.crystalId);
@@ -207,18 +243,21 @@ export const MapModal: React.FC<Props> = ({
     ctx.font = '800 8.5px "PP Mori", Manrope, sans-serif';
     ctx.textAlign = 'center';
     const zoneCaptions: { x: number; z: number; label: string; dy?: number }[] = [
+      { x: 0, z: -412, label: 'BLOCCO CREATIVO', dy: 16 },
       { x: 0, z: -226, label: 'GO-KART 1000m', dy: -11 },
       { x: 0, z: -46, label: 'SCUOLA / MUSEO', dy: -16 },
       { x: 108, z: -32, label: 'LAGHETTO', dy: 20 },
+      { x: 186, z: 146, label: 'PONTE SUL MARE', dy: -14 },
       { x: 102, z: 98, label: 'LUNA PARK & RUOTA', dy: -26 },
       { x: -120, z: 14, label: isRiso ? 'RISOGRAPH & A' : 'MONUMENTO & A', dy: -14 },
-      { x: -58, z: 106, label: 'OMNICHORD & PIANO', dy: 18 },
+      { x: -70, z: 106, label: 'OMNICHORD & PIANO', dy: -14 },
     ];
     for (const cap of zoneCaptions) {
-      const [lx, ly] = toMap(cap.x, cap.z);
-      ctx.fillStyle = isRiso ? 'rgba(246, 242, 233, 0.88)' : 'rgba(24, 24, 24, 0.78)';
+      const [lxRaw, lyRaw] = toMap(cap.x, cap.z);
       const tw = ctx.measureText(cap.label).width + 6;
-      const ty = ly + (cap.dy ?? -11);
+      const lx = Math.max(tw / 2 + 4, Math.min(mapSize - tw / 2 - 4, lxRaw));
+      const ty = Math.max(12, Math.min(mapSize - 6, lyRaw + (cap.dy ?? -11)));
+      ctx.fillStyle = isRiso ? 'rgba(246, 242, 233, 0.88)' : 'rgba(24, 24, 24, 0.78)';
       ctx.fillRect(lx - tw / 2, ty - 8, tw, 10.5);
       ctx.fillStyle = isRiso ? '#181818' : '#FFFFFF';
       ctx.fillText(cap.label, lx, ty);
@@ -239,7 +278,9 @@ export const MapModal: React.FC<Props> = ({
     let best: IslandAttraction | null = null;
     let bestDist = 14;
     for (const attr of visibleAttractions) {
-      const [mx, my] = toMap(attr.coords.x, attr.coords.z);
+      const [mxRaw, myRaw] = toMap(attr.coords.x, attr.coords.z);
+      const mx = Math.max(10, Math.min(mapSize - 10, mxRaw));
+      const my = Math.max(10, Math.min(mapSize - 10, myRaw));
       const d = Math.hypot(canvasX - mx, canvasY - my);
       if (d < bestDist) {
         bestDist = d;

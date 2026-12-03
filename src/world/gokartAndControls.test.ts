@@ -107,7 +107,12 @@ test('Go-Kart sand runoff traps surround outer corners and surface multipliers l
   assert.equal(getSurfaceSpeedMultiplier('grass'), 0.6);
 });
 
-test('4 AI Go-Karts keep exact speed bands, overtake cleanly without colliding, and recover after player bump', () => {
+test('4 AI Go-Karts keep exact speed bands (~30s/lap pace), overtake cleanly, and recover after bump', () => {
+  const expectedLapSeconds = GOKART_TRACK_LENGTH_M / GOKART_BASE_PACE_MS;
+  assert.ok(
+    expectedLapSeconds >= 29.0 && expectedLapSeconds <= 31.0,
+    `Expected AI 100% lap time ~30s, got ${expectedLapSeconds.toFixed(2)}s`
+  );
   const karts = createAiKartsState();
   assert.equal(karts.length, 4);
 

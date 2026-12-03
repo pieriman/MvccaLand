@@ -1,4 +1,12 @@
 import * as THREE from 'three';
+import {
+  SchedulableVisitor,
+  VisitorTargetSpot,
+  assignNextVisitorTarget,
+  getRoomIdxFromZ,
+  hitsGalleryCollider,
+  resolveVisitorPauseExpiry,
+} from './visitorScheduler';
 
 export interface GalleryCollider {
   minX: number;
@@ -7,7 +15,7 @@ export interface GalleryCollider {
   maxZ: number;
 }
 
-export interface AnimatedVisitor {
+export interface AnimatedVisitor extends SchedulableVisitor {
   group: THREE.Group;
   head: THREE.Object3D;
   body: THREE.Object3D;
@@ -15,25 +23,14 @@ export interface AnimatedVisitor {
   legR: THREE.Object3D;
   armL: THREE.Object3D;
   armR: THREE.Object3D;
-  waypoints: { x: number; z: number }[];
-  waypointIdx: number;
-  targetLookYaw: number;
-  targetRoomIdx: number;
-  pauseTimer: number;
   speed: number;
   stridePhase: number;
-  laneOffsetX: number;
   hasPropArmR: boolean;
   hasGuitar: boolean;
   phase: number;
 }
 
-export interface ArtworkViewTarget {
-  x: number;
-  z: number;
-  lookYaw: number;
-  roomIdx: number;
-}
+export type ArtworkViewTarget = VisitorTargetSpot;
 
 function createFloorPlaqueTexture(name: string, subtitle: string, accentHex: string): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -300,7 +297,7 @@ interface VisitorStyle {
   pantsHex: number;
   hairHex: number;
   dress?: boolean;
-  glasses?: 'dark' | 'round' | 'frames';
+  glasses?: 'dark' | 'round' | 'frames' | 'brown_rect' | 'gray_round';
   hat?: 'rasta' | 'flowers';
   mustache?: boolean;
   guitar?: boolean;
@@ -309,6 +306,41 @@ interface VisitorStyle {
   braid?: boolean;
   cane?: boolean;
   dreadlocks?: boolean;
+  characterKind?: 'homer' | 'ronald' | 'man_beard_glasses' | 'woman_sad_emoji';
+}
+
+function createSadEmojiShirtTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#8E939B';
+  ctx.fillRect(0, 0, 128, 128);
+  // Crisp yellow circular sad emoji :(
+  ctx.fillStyle = '#FFD426';
+  ctx.beginPath();
+  ctx.arc(64, 64, 46, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#3B3F46';
+  ctx.lineWidth = 4;
+  ctx.stroke();
+  // Sad eyes
+  ctx.fillStyle = '#22252A';
+  ctx.beginPath();
+  ctx.arc(47, 52, 6.2, 0, Math.PI * 2);
+  ctx.arc(81, 52, 6.2, 0, Math.PI * 2);
+  ctx.fill();
+  // Downturned sad frown arc
+  ctx.strokeStyle = '#22252A';
+  ctx.lineWidth = 5.5;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(64, 88, 18, Math.PI * 1.18, Math.PI * 1.82);
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 function createVisitorMesh(spec: VisitorStyle): {
@@ -324,23 +356,48 @@ function createVisitorMesh(spec: VisitorStyle): {
   const body = new THREE.Group();
   group.add(body);
 
-  const skinMat = new THREE.MeshStandardMaterial({ color: spec.skinHex, roughness: 0.65 });
+  const kind = spec.characterKind;
+  const skinMat = new THREE.MeshStandardMaterial({ color: spec.skinHex, roughness: 0.62 });
   const outfitMat = new THREE.MeshStandardMaterial({ color: spec.outfitHex, roughness: 0.72 });
   const pantsMat = new THREE.MeshStandardMaterial({ color: spec.pantsHex, roughness: 0.78 });
-  const hairMat = new THREE.MeshStandardMaterial({ color: spec.hairHex, roughness: 0.75 });
-  const shoeMat = new THREE.MeshStandardMaterial({ color: 0x1b1d22, roughness: 0.65 });
+  const hairMat = new THREE.MeshStandardMaterial({ color: spec.hairHex, roughness: 0.78 });
+  const shoeMat = new THREE.MeshStandardMaterial({ color: 0x1e2025, roughness: 0.65 });
+  const redShoeMat = new THREE.MeshStandardMaterial({ color: 0xe21e26, roughness: 0.42 });
+  const redStripeMat = new THREE.MeshStandardMaterial({ color: 0xe21e26, roughness: 0.55 });
+  const whiteStripeMat = new THREE.MeshStandardMaterial({ color: 0xfafaf8, roughness: 0.55 });
 
-  // Articulated Hip-Pivoted Legs (dress figures use opaque skirt above hem so skin legs begin strictly below skirt hem)
+  // Articulated Hip-Pivoted Legs (dress figures use opaque skirt above hem; jeans use wider legs; Ronald has striped cuffs + big red shoes)
   const createLeg = (hipX: number): THREE.Group => {
     const legPivot = new THREE.Group();
     legPivot.position.set(hipX, 0.82, 0);
     if (spec.dress) {
-      // Exposed lower leg begins strictly below the skirt hem (world y <= 0.45)
       const shinCyl = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.048, 0.37, 10), skinMat);
       shinCyl.position.y = -0.555;
       const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 0.21), shoeMat);
       shoe.position.set(0, -0.78, 0.04);
       legPivot.add(shinCyl, shoe);
+    } else if (kind === 'ronald') {
+      const upperLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.068, 0.48, 10), pantsMat);
+      upperLeg.position.y = -0.24;
+      legPivot.add(upperLeg);
+      for (let s = 0; s < 4; s++) {
+        const cuff = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.06, 0.056, 0.068, 10),
+          s % 2 === 0 ? redStripeMat : whiteStripeMat
+        );
+        cuff.position.y = -0.51 - s * 0.068;
+        legPivot.add(cuff);
+      }
+      const bigShoe = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.095, 0.28), redShoeMat);
+      bigShoe.position.set(0, -0.77, 0.07);
+      legPivot.add(bigShoe);
+    } else if (kind === 'woman_sad_emoji') {
+      // Wide-leg denim jeans
+      const wideLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.092, 0.74, 12), pantsMat);
+      wideLeg.position.y = -0.37;
+      const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.075, 0.21), whiteStripeMat);
+      shoe.position.set(0, -0.78, 0.04);
+      legPivot.add(wideLeg, shoe);
     } else {
       const legCyl = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.052, 0.74, 10), pantsMat);
       legCyl.position.y = -0.37;
@@ -363,34 +420,70 @@ function createVisitorMesh(spec: VisitorStyle): {
     body.add(skirt, waistSash);
   }
 
-  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.152, 0.5, 12), outfitMat);
+  const torso = new THREE.Mesh(
+    new THREE.CylinderGeometry(kind === 'homer' ? 0.205 : 0.185, kind === 'homer' ? 0.215 : 0.152, 0.5, 12),
+    outfitMat
+  );
   torso.position.y = 1.07;
   body.add(torso);
 
-  // Connected rounded shoulders + articulated arms + skin hands
+  // Connected rounded shoulders + articulated arms (short-sleeve or striped for Ronald) + skin hands
   for (const sx of [-1, 1] as const) {
     const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.068, 10, 8), outfitMat);
     shoulder.position.set(sx * 0.195, 1.25, 0);
     body.add(shoulder);
   }
 
-  const armL = new THREE.Group();
-  armL.position.set(-0.21, 1.24, 0);
-  const armLMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.04, 0.44, 8), outfitMat);
-  armLMesh.position.y = -0.21;
-  const handL = new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 8), skinMat);
-  handL.position.y = -0.44;
-  armL.add(armLMesh, handL);
-  body.add(armL);
+  const buildArm = (shoulderX: number, addDonutProp = false): THREE.Group => {
+    const arm = new THREE.Group();
+    arm.position.set(shoulderX, 1.24, 0);
+    if (kind === 'ronald') {
+      for (let s = 0; s < 5; s++) {
+        const ring = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.048 - s * 0.001, 0.047 - s * 0.001, 0.084, 8),
+          s % 2 === 0 ? redStripeMat : whiteStripeMat
+        );
+        ring.position.y = -0.05 - s * 0.084;
+        arm.add(ring);
+      }
+    } else if (kind === 'homer' || kind === 'woman_sad_emoji') {
+      // Short-sleeve tee / polo + exposed skin forearm
+      const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.054, 0.05, 0.17, 8), outfitMat);
+      sleeve.position.y = -0.08;
+      const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.036, 0.27, 8), skinMat);
+      forearm.position.y = -0.29;
+      arm.add(sleeve, forearm);
+    } else {
+      const armMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.04, 0.44, 8), outfitMat);
+      armMesh.position.y = -0.21;
+      arm.add(armMesh);
+    }
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 8), skinMat);
+    hand.position.y = -0.44;
+    arm.add(hand);
 
-  const armR = new THREE.Group();
-  armR.position.set(0.21, 1.24, 0);
-  const armRMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.04, 0.44, 8), outfitMat);
-  armRMesh.position.y = -0.21;
-  const handR = new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 8), skinMat);
-  handR.position.y = -0.44;
-  armR.add(armRMesh, handR);
-  body.add(armR);
+    if (addDonutProp) {
+      const donutGrp = new THREE.Group();
+      donutGrp.position.set(0.02, -0.46, 0.09);
+      donutGrp.rotation.x = Math.PI * 0.32;
+      const dough = new THREE.Mesh(
+        new THREE.TorusGeometry(0.075, 0.028, 8, 14),
+        new THREE.MeshStandardMaterial({ color: 0xdca565, roughness: 0.72 })
+      );
+      const icing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.075, 0.022, 8, 14),
+        new THREE.MeshStandardMaterial({ color: 0xff62b0, roughness: 0.35 })
+      );
+      icing.position.z = 0.011;
+      donutGrp.add(dough, icing);
+      arm.add(donutGrp);
+    }
+    return arm;
+  };
+
+  const armL = buildArm(-0.21, false);
+  const armR = buildArm(0.21, kind === 'homer');
+  body.add(armL, armR);
 
   const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.054, 0.062, 0.14, 10), skinMat);
   neck.position.y = 1.35;
@@ -400,22 +493,148 @@ function createVisitorMesh(spec: VisitorStyle): {
   head.position.set(0, 1.49, 0);
   body.add(head);
 
-  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.155, 16, 12), skinMat);
+  const cranium = new THREE.Mesh(
+    kind === 'homer'
+      ? new THREE.CylinderGeometry(0.145, 0.142, 0.2, 16)
+      : new THREE.SphereGeometry(0.155, 16, 12),
+    skinMat
+  );
+  if (kind === 'homer') {
+    const domeTop = new THREE.Mesh(new THREE.SphereGeometry(0.145, 16, 10), skinMat);
+    domeTop.position.y = 0.1;
+    const domeBot = new THREE.Mesh(new THREE.SphereGeometry(0.142, 16, 10), skinMat);
+    domeBot.position.y = -0.09;
+    head.add(domeTop, domeBot);
+  }
   head.add(cranium);
 
-  // Subtle nose bridge + clear eyes on the +Z face
-  const nose = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.042, 0.032), skinMat);
-  nose.position.set(0, -0.01, 0.152);
+  // Crisp nose bridge & eyes on the +Z face
+  const nose = new THREE.Mesh(
+    kind === 'ronald' ? new THREE.SphereGeometry(0.032, 10, 10) : new THREE.BoxGeometry(0.022, 0.042, 0.032),
+    kind === 'ronald' ? redShoeMat : skinMat
+  );
+  nose.position.set(0, -0.01, kind === 'ronald' ? 0.162 : 0.152);
   head.add(nose);
 
   const eyeMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a });
-  for (const ex of [-0.048, 0.048]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.015, 6, 6), eyeMat);
-    eye.position.set(ex, 0.022, 0.146);
-    head.add(eye);
+  if (kind === 'homer') {
+    const scleraMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4 });
+    for (const ex of [-0.048, 0.048]) {
+      const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 10), scleraMat);
+      sclera.position.set(ex, 0.032, 0.132);
+      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.011, 6, 6), eyeMat);
+      pupil.position.set(ex, 0.032, 0.159);
+      head.add(sclera, pupil);
+    }
+  } else {
+    for (const ex of [-0.048, 0.048]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.015, 6, 6), eyeMat);
+      eye.position.set(ex, 0.022, 0.146);
+      head.add(eye);
+    }
   }
 
-  if (spec.hairHex !== spec.skinHex) {
+  // Character-specific faces & hairstyles (always keeping eyes unobstructed!)
+  if (kind === 'homer') {
+    // Light brown/tan chin stubble muzzle + 2 thin dark hair arches on top dome
+    const muzzle = new THREE.Mesh(
+      new THREE.SphereGeometry(0.118, 14, 10),
+      new THREE.MeshStandardMaterial({ color: 0xd9b382, roughness: 0.78 })
+    );
+    muzzle.scale.set(1.06, 0.76, 0.96);
+    muzzle.position.set(0, -0.068, 0.065);
+    head.add(muzzle);
+
+    for (const az of [-0.022, 0.024]) {
+      const arch = new THREE.Mesh(new THREE.TorusGeometry(0.088, 0.007, 6, 16, Math.PI * 0.95), hairMat);
+      arch.position.set(0, 0.185, az);
+      arch.rotation.y = Math.PI * 0.5;
+      head.add(arch);
+    }
+    const sideRidge = new THREE.Mesh(
+      new THREE.TorusGeometry(0.146, 0.008, 6, 18, Math.PI * 1.15),
+      hairMat
+    );
+    sideRidge.position.set(0, 0.025, -0.015);
+    sideRidge.rotation.x = Math.PI / 2;
+    sideRidge.rotation.z = Math.PI * 0.92;
+    head.add(sideRidge);
+  } else if (kind === 'ronald') {
+    // Bright red clown smile arc + curly red hair strictly on top crown & sides/back (eyes clear!)
+    const smileCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.07, -0.048, 0.142),
+      new THREE.Vector3(-0.03, -0.075, 0.155),
+      new THREE.Vector3(0.0, -0.082, 0.158),
+      new THREE.Vector3(0.03, -0.075, 0.155),
+      new THREE.Vector3(0.07, -0.048, 0.142),
+    ]);
+    const smile = new THREE.Mesh(
+      new THREE.TubeGeometry(smileCurve, 12, 0.011, 6, false),
+      redShoeMat
+    );
+    head.add(smile);
+
+    const puffPositions: [number, number, number, number][] = [
+      [0, 0.155, -0.04, 0.095],
+      [-0.09, 0.13, -0.02, 0.088],
+      [0.09, 0.13, -0.02, 0.088],
+      [-0.145, 0.045, -0.02, 0.084],
+      [0.145, 0.045, -0.02, 0.084],
+      [-0.135, -0.02, -0.05, 0.075],
+      [0.135, -0.02, -0.05, 0.075],
+      [0, 0.06, -0.14, 0.105],
+    ];
+    for (const [cx, cy, cz, cr] of puffPositions) {
+      const puff = new THREE.Mesh(new THREE.SphereGeometry(cr, 10, 8), hairMat);
+      puff.position.set(cx, cy, cz);
+      head.add(puff);
+    }
+  } else if (kind === 'man_beard_glasses') {
+    // Dark brown curly hair on top/back + trimmed beard leaving eyes/glasses crisp
+    const puffOffsets: [number, number, number, number][] = [
+      [0, 0.145, -0.02, 0.095],
+      [-0.085, 0.125, -0.02, 0.078],
+      [0.085, 0.125, -0.02, 0.078],
+      [-0.125, 0.05, -0.04, 0.068],
+      [0.125, 0.05, -0.04, 0.068],
+      [0, 0.04, -0.125, 0.098],
+    ];
+    for (const [cx, cy, cz, cr] of puffOffsets) {
+      const curl = new THREE.Mesh(new THREE.SphereGeometry(cr, 10, 8), hairMat);
+      curl.position.set(cx, cy, cz);
+      head.add(curl);
+    }
+    const beard = new THREE.Mesh(
+      new THREE.SphereGeometry(0.142, 14, 10, Math.PI * 0.08, Math.PI * 0.84, Math.PI * 0.56, Math.PI * 0.42),
+      hairMat
+    );
+    beard.position.set(0, -0.015, 0.02);
+    head.add(beard);
+  } else if (kind === 'woman_sad_emoji') {
+    // Long straight dark orange hair crown + rear sheet + behind-ear framing strands (eyes completely visible!)
+    const crown = new THREE.Mesh(
+      new THREE.SphereGeometry(0.164, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.42),
+      hairMat
+    );
+    crown.position.set(0, 0.034, -0.015);
+    crown.rotation.x = -0.2;
+    const backCurtain = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.42, 0.09), hairMat);
+    backCurtain.position.set(0, -0.14, -0.13);
+    head.add(crown, backCurtain);
+    for (const sx of [-1, 1] as const) {
+      const strand = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.032, 0.44, 8), hairMat);
+      strand.position.set(sx * 0.135, -0.13, -0.04);
+      head.add(strand);
+    }
+    // Yellow sad emoji chest emblem on front of gray t-shirt
+    const emojiTex = createSadEmojiShirtTexture();
+    const chestPrint = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.195, 0.195),
+      new THREE.MeshBasicMaterial({ map: emojiTex })
+    );
+    chestPrint.position.set(0, 1.09, 0.175);
+    body.add(chestPrint);
+  } else if (spec.hairHex !== spec.skinHex) {
     // Top crown cap (tilted slightly back so forehead & eyes remain 100% open)
     const hairCrown = new THREE.Mesh(
       new THREE.SphereGeometry(0.162, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.4),
@@ -468,21 +687,48 @@ function createVisitorMesh(spec: VisitorStyle): {
   }
 
   if (spec.glasses) {
-    const frameHex = spec.glasses === 'dark' ? 0x111111 : spec.glasses === 'round' ? 0xc8a44d : 0x181818;
+    const frameHex =
+      spec.glasses === 'dark'
+        ? 0x111111
+        : spec.glasses === 'round'
+          ? 0xc8a44d
+          : spec.glasses === 'brown_rect'
+            ? 0x3b2618
+            : spec.glasses === 'gray_round'
+              ? 0x7a808a
+              : 0x181818;
     const gMat = new THREE.MeshStandardMaterial({
       color: frameHex,
       roughness: 0.25,
       metalness: 0.4,
     });
     for (const gx of [-0.055, 0.055]) {
-      const lens = new THREE.Mesh(
-        spec.glasses === 'dark'
-          ? new THREE.BoxGeometry(0.075, 0.048, 0.02)
-          : new THREE.TorusGeometry(0.036, 0.008, 6, 12),
-        gMat
-      );
-      lens.position.set(gx, 0.015, 0.15);
-      head.add(lens);
+      if (spec.glasses === 'brown_rect') {
+        // Rectangular hollow frame (top/bot/left/right bars) so eyes stay visible
+        const topB = new THREE.Mesh(new THREE.BoxGeometry(0.074, 0.011, 0.016), gMat);
+        topB.position.set(gx, 0.041, 0.152);
+        const botB = topB.clone();
+        botB.position.y = -0.002;
+        const sideL = new THREE.Mesh(new THREE.BoxGeometry(0.011, 0.05, 0.016), gMat);
+        sideL.position.set(gx - 0.032, 0.02, 0.152);
+        const sideR = sideL.clone();
+        sideR.position.x = gx + 0.032;
+        head.add(topB, botB, sideL, sideR);
+      } else {
+        const lens = new THREE.Mesh(
+          spec.glasses === 'dark'
+            ? new THREE.BoxGeometry(0.075, 0.048, 0.02)
+            : new THREE.TorusGeometry(0.036, 0.008, 6, 12),
+          gMat
+        );
+        lens.position.set(gx, 0.02, 0.15);
+        head.add(lens);
+      }
+    }
+    if (spec.glasses === 'brown_rect' || spec.glasses === 'gray_round') {
+      const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.009, 0.012), gMat);
+      bridge.position.set(0, 0.026, 0.152);
+      head.add(bridge);
     }
   }
 
@@ -542,66 +788,12 @@ function createVisitorMesh(spec: VisitorStyle): {
   return { group, head, body, legL, legR, armL, armR };
 }
 
-function getRoomIdxFromZ(z: number): number {
-  if (z >= 9.0) return 0; // Atrium
-  return Math.floor((9.0 - z) / 14.0) + 1;
-}
-
-function getRoomAisleZ(roomIdx: number, z: number): number {
-  if (roomIdx <= 0) return 15.0;
-  const rMax = 9.0 - (roomIdx - 1) * 14.0;
-  const rMin = rMax - 14.0;
-  return z >= (rMax + rMin) * 0.5 ? rMax - 2.1 : rMin + 2.1;
-}
-
-function hitsCollider(x: number, z: number, colliders: GalleryCollider[], pad = 0.42): boolean {
-  for (const c of colliders) {
-    if (x > c.minX - pad && x < c.maxX + pad && z > c.minZ - pad && z < c.maxZ + pad) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function buildSafeGalleryPath(
-  fromX: number,
-  fromZ: number,
-  toX: number,
-  toZ: number,
-  spineX: number
-): { x: number; z: number }[] {
-  const fromRoom = getRoomIdxFromZ(fromZ);
-  const toRoom = getRoomIdxFromZ(toZ);
-  const pts: { x: number; z: number }[] = [];
-
-  if (fromRoom === toRoom && Math.abs(fromX - toX) < 3.5 && Math.abs(fromX) < 3.4 && Math.abs(toX) < 3.4) {
-    pts.push({ x: toX, z: toZ });
-    return pts;
-  }
-
-  const exitAisleZ = getRoomAisleZ(fromRoom, fromZ);
-  const enterAisleZ = getRoomAisleZ(toRoom, toZ);
-
-  if (Math.abs(fromX) > 1.7) {
-    pts.push({ x: fromX, z: exitAisleZ });
-  }
-  pts.push({ x: spineX, z: exitAisleZ });
-  if (fromRoom !== toRoom || Math.abs(exitAisleZ - enterAisleZ) > 1.5) {
-    pts.push({ x: spineX, z: enterAisleZ });
-  }
-  if (Math.abs(toX) > 1.7) {
-    pts.push({ x: toX, z: enterAisleZ });
-  }
-  pts.push({ x: toX, z: toZ });
-  return pts;
-}
-
 function buildFallbackGallerySpots(roomCount: number): ArtworkViewTarget[] {
   const spots: ArtworkViewTarget[] = [
-    { x: -2.4, z: 14.6, lookYaw: -Math.PI / 2, roomIdx: 0 },
-    { x: 2.5, z: 12.6, lookYaw: Math.PI / 2, roomIdx: 0 },
-    { x: -2.2, z: 18.2, lookYaw: 0, roomIdx: 0 },
-    { x: 2.2, z: 18.2, lookYaw: 0, roomIdx: 0 },
+    { x: -2.4, z: 14.6, lookYaw: -Math.PI / 2, roomIdx: 0, isArtwork: false },
+    { x: 2.5, z: 12.6, lookYaw: Math.PI / 2, roomIdx: 0, isArtwork: false },
+    { x: -2.2, z: 18.2, lookYaw: 0, roomIdx: 0, isArtwork: false },
+    { x: 2.2, z: 18.2, lookYaw: 0, roomIdx: 0, isArtwork: false },
   ];
   for (let c = 0; c < roomCount; c++) {
     const roomIdx = c + 1;
@@ -609,40 +801,17 @@ function buildFallbackGallerySpots(roomCount: number): ArtworkViewTarget[] {
     const rMin = rMax - 14.0;
     const midZ = (rMax + rMin) * 0.5;
     spots.push(
-      { x: -2.2, z: midZ + 2.4, lookYaw: -0.6, roomIdx },
-      { x: 2.2, z: midZ - 2.4, lookYaw: 0.6, roomIdx }
+      { x: -2.2, z: midZ + 2.4, lookYaw: -0.6, roomIdx, isArtwork: false },
+      { x: 2.2, z: midZ - 2.4, lookYaw: 0.6, roomIdx, isArtwork: false }
     );
   }
   return spots;
 }
 
-function pickNextTarget(
-  v: AnimatedVisitor,
-  spots: ArtworkViewTarget[],
-  colliders: GalleryCollider[]
-): void {
-  const validSpots = spots.filter((s) => !hitsCollider(s.x, s.z, colliders, 0.36));
-  const pool = validSpots.length > 0 ? validSpots : spots;
-  const otherRooms = pool.filter((s) => s.roomIdx !== v.targetRoomIdx);
-  const candidates = otherRooms.length > 0 ? otherRooms : pool;
-  const chosen = candidates[Math.floor(Math.random() * candidates.length)] ?? {
-    x: 0,
-    z: 14.5,
-    lookYaw: 0,
-    roomIdx: 0,
-  };
-
-  const curX = v.group.position.x;
-  const curZ = v.group.position.z;
-  v.waypoints = buildSafeGalleryPath(curX, curZ, chosen.x, chosen.z, v.laneOffsetX);
-  v.waypointIdx = 0;
-  v.targetLookYaw = chosen.lookYaw;
-  v.targetRoomIdx = chosen.roomIdx;
-}
-
 /**
- * Populates the Triennale galleries with 8 iconic 20th-century pop/art visitors
- * who stroll naturally across all museum rooms and admire artworks without floor plaques.
+ * Populates the Triennale galleries with 12 stylized pop/art visitors
+ * (incl. Homer Simpson, Ronald McDonald, and a synchronized Couple)
+ * who stroll naturally across rooms and always keep at least 1 visitor admiring an artwork.
  */
 export function buildTwentiethCenturyVisitors(
   scene: THREE.Scene,
@@ -655,7 +824,14 @@ export function buildTwentiethCenturyVisitors(
       ? [...artworkTargets, ...buildFallbackGallerySpots(roomCount).slice(0, 4)]
       : buildFallbackGallerySpots(roomCount);
 
-  const specs: Array<{ spec: VisitorStyle; x: number; z: number; yaw: number }> = [
+  const specs: Array<{
+    spec: VisitorStyle;
+    x: number;
+    z: number;
+    yaw: number;
+    pairLeaderIdx?: number;
+    pairFollowerIdx?: number;
+  }> = [
     {
       spec: {
         name: 'MARILYN MONROE',
@@ -784,13 +960,107 @@ export function buildTwentiethCenturyVisitors(
       z: 10.4,
       yaw: -0.7,
     },
+    {
+      spec: {
+        name: 'HOMER SIMPSON',
+        subtitle: 'Springfield · Donuts',
+        accentHex: '#FDD835',
+        skinHex: 0xfdd835,
+        outfitHex: 0xfafaf8,
+        pantsHex: 0x265999,
+        hairHex: 0x181818,
+        characterKind: 'homer',
+      },
+      x: -0.9,
+      z: 13.8,
+      yaw: 0.4,
+    },
+    {
+      spec: {
+        name: 'RONALD MCDONALD',
+        subtitle: 'Pop Icon · Stripes',
+        accentHex: '#E21E26',
+        skinHex: 0xfcfcfc,
+        outfitHex: 0xffd000,
+        pantsHex: 0xffd000,
+        hairHex: 0xd91e18,
+        characterKind: 'ronald',
+      },
+      x: 0.9,
+      z: 4.5,
+      yaw: -0.35,
+    },
+    {
+      spec: {
+        name: 'UOMO CON OCCHIALI',
+        subtitle: 'Visitatore in Coppia',
+        accentHex: '#7EC6ED',
+        skinHex: 0xeec8b2,
+        outfitHex: 0x7ec6ed,
+        pantsHex: 0x274d82,
+        hairHex: 0x3e2723,
+        glasses: 'brown_rect',
+        characterKind: 'man_beard_glasses',
+      },
+      x: -0.65,
+      z: 16.4,
+      yaw: 0.0,
+      pairFollowerIdx: 11,
+    },
+    {
+      spec: {
+        name: 'DONNA CON EMOJI TRISTE',
+        subtitle: 'Visitatrice in Coppia',
+        accentHex: '#8E939B',
+        skinHex: 0xf2cfbc,
+        outfitHex: 0x8e939b,
+        pantsHex: 0x3b669e,
+        hairHex: 0xb84a14,
+        glasses: 'gray_round',
+        characterKind: 'woman_sad_emoji',
+      },
+      x: 0.12,
+      z: 16.4,
+      yaw: 0.0,
+      pairLeaderIdx: 10,
+    },
   ];
 
+  // Pick valid real artwork spots for initial paused watchers so at least 2-3 visitors admire artworks immediately
+  const artworkOnly = spots.filter(
+    (s) => Boolean(s.isArtwork) && !hitsGalleryCollider(s.x, s.z, colliders, 0.36)
+  );
+  const initialWatcherIndices = new Map<number, number>([
+    [0, 38],
+    [1, 72],
+    [3, 104],
+  ]);
+
   const visitors: AnimatedVisitor[] = [];
+  let artCursor = 0;
   specs.forEach((item, idx) => {
     const built = createVisitorMesh(item.spec);
-    built.group.position.set(item.x, 0, item.z);
-    built.group.rotation.y = item.yaw;
+    let spawnX = item.x;
+    let spawnZ = item.z;
+    let spawnYaw = item.yaw;
+    let startPause = 0;
+    let isAtArtwork = false;
+    let targetIsArtwork = false;
+
+    const fixedPause = initialWatcherIndices.get(idx);
+    if (fixedPause !== undefined && artworkOnly.length > 0) {
+      const targetSpot = artworkOnly[artCursor % artworkOnly.length];
+      artCursor++;
+      spawnX = targetSpot.x;
+      spawnZ = targetSpot.z;
+      spawnYaw = targetSpot.lookYaw;
+      startPause = fixedPause;
+      isAtArtwork = true;
+      targetIsArtwork = true;
+    }
+
+    built.group.position.set(spawnX, 0, spawnZ);
+    built.group.rotation.y = spawnYaw;
     scene.add(built.group);
 
     const visitor: AnimatedVisitor = {
@@ -801,22 +1071,34 @@ export function buildTwentiethCenturyVisitors(
       legR: built.legR,
       armL: built.armL,
       armR: built.armR,
+      x: spawnX,
+      z: spawnZ,
       waypoints: [],
       waypointIdx: 0,
-      targetLookYaw: item.yaw,
-      targetRoomIdx: getRoomIdxFromZ(item.z),
-      pauseTimer: idx % 2 === 0 ? 12 + idx * 5.5 : 0, // Mix of visitors admiring artworks/windows and strolling slowly
-      speed: 0.76 + (idx % 4) * 0.05,
+      targetLookYaw: spawnYaw,
+      targetRoomIdx: getRoomIdxFromZ(spawnZ),
+      pauseTimer: startPause,
+      isAtArtwork,
+      targetIsArtwork,
+      pendingPauseDuration: 45 + (idx % 4) * 18,
+      speed: item.pairLeaderIdx !== undefined || item.pairFollowerIdx !== undefined ? 0.8 : 0.76 + (idx % 4) * 0.05,
       stridePhase: idx * 0.85,
       laneOffsetX: -0.9 + (idx % 5) * 0.45,
       hasPropArmR: Boolean(item.spec.cane || item.spec.staff),
       hasGuitar: Boolean(item.spec.guitar),
       phase: idx * 0.9,
+      pairLeaderIdx: item.pairLeaderIdx,
+      pairFollowerIdx: item.pairFollowerIdx,
     };
-
-    pickNextTarget(visitor, spots, colliders);
     visitors.push(visitor);
   });
+
+  // Assign initial destinations for strolling visitors (and keep Couple synchronized from frame 0)
+  for (let idx = 0; idx < visitors.length; idx++) {
+    if (visitors[idx].pauseTimer <= 0 && visitors[idx].pairLeaderIdx === undefined) {
+      assignNextVisitorTarget(visitors, idx, spots, colliders);
+    }
+  }
 
   // Store spots reference on array for continuous patrol updates
   (visitors as AnimatedVisitor[] & { _spots?: ArtworkViewTarget[] })._spots = spots;
@@ -838,6 +1120,8 @@ export function updateMuseumVisitors(
 
   for (let i = 0; i < visitors.length; i++) {
     const v = visitors[i];
+    v.x = v.group.position.x;
+    v.z = v.group.position.z;
     const t = elapsed + v.phase;
 
     if (v.pauseTimer > 0) {
@@ -852,14 +1136,20 @@ export function updateMuseumVisitors(
       v.head.rotation.y = Math.sin(t * 0.75) * 0.22;
 
       if (v.pauseTimer <= 0 && spots.length > 0) {
-        pickNextTarget(v, spots, colliders);
+        if (v.pairLeaderIdx !== undefined) {
+          // Couple follower defers next target choice to leader so they walk/stop together
+          v.pauseTimer = 0.2;
+        } else {
+          resolveVisitorPauseExpiry(visitors, i, spots, colliders);
+        }
       }
       continue;
     }
 
     const wp = v.waypoints[v.waypointIdx];
     if (!wp) {
-      v.pauseTimer = 30 + Math.random() * 90;
+      v.pauseTimer = v.pendingPauseDuration > 0 ? v.pendingPauseDuration : 30 + Math.random() * 90;
+      v.isAtArtwork = v.targetIsArtwork;
       continue;
     }
 
@@ -873,7 +1163,8 @@ export function updateMuseumVisitors(
       v.waypointIdx++;
       if (v.waypointIdx >= v.waypoints.length) {
         // Reached destination facing artwork or panoramic window: stop 30-120s
-        v.pauseTimer = 30 + Math.random() * 90;
+        v.pauseTimer = v.pendingPauseDuration > 0 ? v.pendingPauseDuration : 30 + Math.random() * 90;
+        v.isAtArtwork = v.targetIsArtwork;
       }
       continue;
     }
@@ -881,11 +1172,11 @@ export function updateMuseumVisitors(
     dx /= dist;
     dz /= dist;
 
-    // Gentle crowd separation from other visitors
+    // Gentle crowd separation (skip own couple partner so they stroll cozily side-by-side)
     let sepX = 0;
     let sepZ = 0;
     for (let j = 0; j < visitors.length; j++) {
-      if (i === j) continue;
+      if (i === j || j === v.pairLeaderIdx || j === v.pairFollowerIdx) continue;
       const other = visitors[j].group.position;
       const ox = curX - other.x;
       const oz = curZ - other.z;
@@ -898,28 +1189,31 @@ export function updateMuseumVisitors(
     }
 
     const stepDist = Math.min(dist, v.speed * dt);
-    const vx = (dx + sepX * 0.45);
-    const vz = (dz + sepZ * 0.45);
+    const vx = dx + sepX * 0.45;
+    const vz = dz + sepZ * 0.45;
     const vLen = Math.hypot(vx, vz) || 1;
     const moveX = (vx / vLen) * stepDist;
     const moveZ = (vz / vLen) * stepDist;
 
-    let nextX = Math.max(-7.6, Math.min(7.6, curX + moveX));
-    let nextZ = Math.min(19.6, curZ + moveZ);
+    const nextX = Math.max(-7.6, Math.min(7.6, curX + moveX));
+    const nextZ = Math.min(19.6, curZ + moveZ);
 
-    if (!hitsCollider(nextX, curZ, colliders, 0.36)) {
+    if (!hitsGalleryCollider(nextX, curZ, colliders, 0.36)) {
       v.group.position.x = nextX;
     }
-    if (!hitsCollider(v.group.position.x, nextZ, colliders, 0.36)) {
+    if (!hitsGalleryCollider(v.group.position.x, nextZ, colliders, 0.36)) {
       v.group.position.z = nextZ;
     }
+    v.x = v.group.position.x;
+    v.z = v.group.position.z;
 
     // If jammed against an unexpected collider, skip to next target cleanly
     if (
       Math.hypot(v.group.position.x - curX, v.group.position.z - curZ) < stepDist * 0.15 &&
-      spots.length > 0
+      spots.length > 0 &&
+      v.pairLeaderIdx === undefined
     ) {
-      pickNextTarget(v, spots, colliders);
+      assignNextVisitorTarget(visitors, i, spots, colliders);
       continue;
     }
 
