@@ -283,3 +283,29 @@ body[data-theme="rally"] .riso-squiggle {
   text-decoration-color: #E85D4A;
   text-underline-offset: 5px;
 }
+
+@keyframes mvcca-fs-blink {
+  0%, 100% {
+    background: #FF48B0;
+    background-color: #FF48B0;
+    border-color: #FFB511;
+    color: #FFFFFF;
+    transform: scale(1);
+    box-shadow: 0 0 0 2px rgba(255, 72, 176, 0.45), 0 4px 12px rgba(255, 72, 176, 0.4);
+  }
+  50% {
+    background: #FFB511;
+    background-color: #FFB511;
+    border-color: #FF48B0;
+    color: #181818;
+    transform: scale(1.07);
+    box-shadow: 0 0 0 3px rgba(255, 181, 17, 0.55), 0 4px 14px rgba(255, 181, 17, 0.45);
+  }
+}
+
+.btn-fullscreen-pulse {
+  animation: mvcca-fs-blink 1.15s ease-in-out infinite !important;
+  border-width: 2px !important;
+  font-weight: 900 !important;
+}
+

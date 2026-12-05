@@ -36,8 +36,19 @@ import {
   UNDERPASS_BOOST_SPEED_KMH,
   GOKART_OFFTRACK_SAND_MAX_KMH,
   GOKART_OFFTRACK_GRASS_MAX_KMH,
+  GOKART_RUNOFF_BOG_MARGIN_M,
+  computeSpeedSensitiveMaxSteer,
+  computeWheelFrictionSlip,
   resolveVehicleMaxSpeedKmh,
+  stabilizeHighSpeedYawRate,
 } from './vehiclePhysics';
+import {
+  MUSEUM_COUPLE_MIN_SEPARATION,
+  MUSEUM_VISITOR_MIN_SEPARATION,
+  SchedulableVisitor,
+  applySoftVisitorSeparation,
+  computeStaggeredViewingSpot,
+} from './visitorScheduler';
 import {
   GOKART_UNDERPASS,
   NORTH_BEACH_RAMP,
@@ -334,4 +345,148 @@ test('audioSynth remains strictly muted across Go-Kart lap chimes, horn, coins, 
   audioSynth.playCoinClink();
   audioSynth.updateEngine(110, false, 'road', true, true, false);
   assert.equal(audioSynth.isMuted(), true, 'Muted audio must NEVER auto-enable on Go-Kart lap chime or engine update');
+});
+
+test('Speed-sensitive steering tapers smoothly from ~0.48 rad (low speed) to ~0.16 rad at 130 km/h', () => {
+  const s0 = computeSpeedSensitiveMaxSteer(0);
+  const s15 = computeSpeedSensitiveMaxSteer(15);
+  const s60 = computeSpeedSensitiveMaxSteer(60);
+  const s100 = computeSpeedSensitiveMaxSteer(100);
+  const s130 = computeSpeedSensitiveMaxSteer(130);
+  const s168 = computeSpeedSensitiveMaxSteer(168);
+
+  assert.ok(Math.abs(s0 - 0.48) < 1e-6);
+  assert.ok(Math.abs(s15 - 0.48) < 1e-6);
+  assert.ok(s60 < s15 && s100 < s60 && s130 < s100, 'Steering angle must decrease monotonically with speed');
+  assert.ok(Math.abs(s130 - 0.16) < 0.005, `Expected ~0.16 rad at 130 km/h, got ${s130}`);
+  assert.ok(s168 <= 0.125 && s168 >= 0.115, `Expected ~0.12 rad at boost speed, got ${s168}`);
+  assert.ok(computeSpeedSensitiveMaxSteer(40, true) <= 0.16, 'Boost zone caps max steering angle');
+});
+
+test('Wheel frictionSlip is strictly rear-biased (rear > front) across all surfaces and speeds', () => {
+  const cases: Parameters<typeof computeWheelFrictionSlip>[0][] = [
+    { isBogged: false, surface: 'road', speedKmh: 30, inTrackAsphalt: false },
+    { isBogged: false, surface: 'road', speedKmh: 75, inTrackAsphalt: false },
+    { isBogged: false, surface: 'road', speedKmh: 60, inTrackAsphalt: true },
+    { isBogged: false, surface: 'road', speedKmh: 130, inTrackAsphalt: true },
+    { isBogged: true, surface: 'sand', speedKmh: 18, inTrackAsphalt: false },
+    { isBogged: true, surface: 'grass', speedKmh: 20, inTrackAsphalt: false },
+  ];
+  for (const c of cases) {
+    const slip = computeWheelFrictionSlip(c);
+    assert.ok(
+      slip.rear > slip.front,
+      `Expected rear frictionSlip (${slip.rear}) > front (${slip.front}) for ${JSON.stringify(c)}`
+    );
+  }
+});
+
+test('stabilizeHighSpeedYawRate damps high-speed yaw, clamps snap spins, and damps harder when straightening', () => {
+  const turning = stabilizeHighSpeedYawRate(1.1, 35, 0.8, 0.05, 4);
+  const straight = stabilizeHighSpeedYawRate(1.1, 35, 0.0, 0.05, 4);
+  assert.ok(turning < 1.1 && turning > 0, 'Yaw rate should damp smoothly while cornering');
+  assert.ok(straight < turning, 'Yaw rate should damp harder when straightening out of a curve');
+
+  const extremeSpin = stabilizeHighSpeedYawRate(4.5, 36, 1.0, 0.016, 4);
+  assert.ok(extremeSpin <= 1.35, `Expected extreme high-speed spin clamped, got ${extremeSpin}`);
+});
+
+test('Off-track bogging applies ONLY within 25m of Go-Kart edges; normal island meadows run at full 75 km/h', () => {
+  assert.equal(GOKART_RUNOFF_BOG_MARGIN_M, 25);
+
+  const islandGrass = resolveVehicleMaxSpeedKmh({
+    inGokartZone: false,
+    inUnderpass: false,
+    onNorthBeachLaunch: false,
+    surface: 'grass',
+  });
+  assert.equal(islandGrass.maxKmh, ISLAND_LIMITER_SPEED_KMH);
+  assert.equal(islandGrass.isBogged, false);
+
+  const nearSand = resolveVehicleMaxSpeedKmh({
+    inGokartZone: true,
+    inUnderpass: false,
+    onNorthBeachLaunch: false,
+    surface: 'sand',
+    distFromGokartEdge: 5,
+  });
+  assert.equal(nearSand.isBogged, true);
+  assert.equal(nearSand.maxKmh, GOKART_OFFTRACK_SAND_MAX_KMH);
+
+  const edgeGrass = resolveVehicleMaxSpeedKmh({
+    inGokartZone: true,
+    inUnderpass: false,
+    onNorthBeachLaunch: false,
+    surface: 'grass',
+    distFromGokartEdge: 24,
+  });
+  assert.equal(edgeGrass.isBogged, true);
+  assert.equal(edgeGrass.maxKmh, GOKART_OFFTRACK_GRASS_MAX_KMH);
+
+  const farInfield = resolveVehicleMaxSpeedKmh({
+    inGokartZone: true,
+    inUnderpass: false,
+    onNorthBeachLaunch: false,
+    surface: 'grass',
+    distFromGokartEdge: 30,
+  });
+  assert.equal(farInfield.isBogged, false);
+  assert.equal(farInfield.maxKmh, ISLAND_LIMITER_SPEED_KMH);
+});
+
+test('Go-Kart underpass floor sits at least 4.5m below Go-Kart asphalt surface', () => {
+  const drop = GOKART_TRACK_Y - GOKART_UNDERPASS.floorY;
+  assert.ok(drop >= 4.5, `Expected track-to-underpass-floor drop >= 4.5m, got ${drop.toFixed(2)}m`);
+  assert.ok(GOKART_UNDERPASS.ceilingY <= GOKART_TRACK_Y - 0.5, 'Bridge deck should stay comfortably below track asphalt');
+});
+
+test('Museum visitors receive staggered viewing slots (±1.3m) and soft separation prevents overlapping', () => {
+  const mkVisitor = (x: number, z: number, extra: Partial<SchedulableVisitor> = {}): SchedulableVisitor => ({
+    x,
+    z,
+    waypoints: [],
+    waypointIdx: 0,
+    targetLookYaw: 0,
+    targetRoomIdx: 1,
+    pauseTimer: 40,
+    isAtArtwork: true,
+    targetIsArtwork: true,
+    pendingPauseDuration: 45,
+    laneOffsetX: 0,
+    ...extra,
+  });
+
+  const baseSpot = { x: 0, z: -2, lookYaw: 0, roomIdx: 1, isArtwork: true };
+  const v0 = mkVisitor(0, -2);
+  const v1 = mkVisitor(4, -5);
+  const slot = computeStaggeredViewingSpot(baseSpot, [v0, v1], 1, [], MUSEUM_VISITOR_MIN_SEPARATION);
+  assert.ok(
+    Math.hypot(slot.x - v0.x, slot.z - v0.z) >= MUSEUM_VISITOR_MIN_SEPARATION - 1e-3,
+    `Expected staggered slot >= ${MUSEUM_VISITOR_MIN_SEPARATION}m away, got (${slot.x}, ${slot.z})`
+  );
+
+  // Overlapping independent visitors should push apart toward >= 1.3m
+  const overlapPair = [mkVisitor(0, 0), mkVisitor(0.1, 0)];
+  for (let i = 0; i < 40; i++) {
+    applySoftVisitorSeparation(overlapPair, 0.05, [], MUSEUM_VISITOR_MIN_SEPARATION);
+  }
+  const sepDist = Math.hypot(overlapPair[0].x - overlapPair[1].x, overlapPair[0].z - overlapPair[1].z);
+  assert.ok(
+    sepDist >= MUSEUM_VISITOR_MIN_SEPARATION - 0.05,
+    `Expected separated visitors >= ~1.3m apart, got ${sepDist.toFixed(2)}m`
+  );
+
+  // Couple partners keep cozy >= 0.92m spacing without pushing to full 1.3m
+  const couple = [
+    mkVisitor(0, 0, { pairFollowerIdx: 1 }),
+    mkVisitor(0.2, 0, { pairLeaderIdx: 0 }),
+  ];
+  for (let i = 0; i < 40; i++) {
+    applySoftVisitorSeparation(couple, 0.05, [], MUSEUM_VISITOR_MIN_SEPARATION);
+  }
+  const coupleDist = Math.hypot(couple[0].x - couple[1].x, couple[0].z - couple[1].z);
+  assert.ok(
+    coupleDist >= MUSEUM_COUPLE_MIN_SEPARATION - 0.05 && coupleDist <= 1.05,
+    `Expected couple spacing ~0.92m, got ${coupleDist.toFixed(2)}m`
+  );
 });

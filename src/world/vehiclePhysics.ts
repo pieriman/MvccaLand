@@ -9,21 +9,26 @@ export const UNDERPASS_BOOST_SPEED_MS = UNDERPASS_BOOST_SPEED_KMH / 3.6; // ~46.
 
 export const GOKART_OFFTRACK_SAND_MAX_KMH = 21;
 export const GOKART_OFFTRACK_GRASS_MAX_KMH = 24;
+/** Only bog down off-track within 25m outside the Go-Kart circuit asphalt edge. */
+export const GOKART_RUNOFF_BOG_MARGIN_M = 25;
 
 export interface SpeedCapQuery {
   inGokartZone: boolean;
   inUnderpass: boolean;
   onNorthBeachLaunch: boolean;
   surface: 'road' | 'parking' | 'sand' | 'grass' | 'wheat' | 'water' | 'pond';
+  /** Signed distance from Go-Kart asphalt edge in meters (<= 0 on asphalt, > 0 outside edge). */
+  distFromGokartEdge?: number;
   driveSpeedScale?: number;
   turboActive?: boolean;
 }
 
 /**
  * Resolves the effective top speed (km/h) enforcing:
- *  - Island / normal roads: 75 km/h smart speed limiter (scaled by off-road surface factor)
+ *  - Island / normal roads & meadows: 75 km/h smart speed limiter (no 20 km/h bogging on normal grass!)
  *  - Go-Kart circuit asphalt: uncapped 130 km/h (full electric power!)
- *  - Go-Kart off-track grass/sand: heavy bogging down to 21–24 km/h to block corner cutting
+ *  - Go-Kart runoff sand/grass strictly within 25m outside track edge: heavy bogging down to 21–24 km/h
+ *  - Meadows > 25m outside Go-Kart edges (e.g. far infield approaching underpass): normal 75 km/h cruising
  *  - Go-Kart center underground boost underpass & beach launch ramp: 168 km/h launch runway
  */
 export function resolveVehicleMaxSpeedKmh({
@@ -31,6 +36,7 @@ export function resolveVehicleMaxSpeedKmh({
   inUnderpass,
   onNorthBeachLaunch,
   surface,
+  distFromGokartEdge,
   driveSpeedScale = 1,
   turboActive = false,
 }: SpeedCapQuery): { maxKmh: number; limiterActive: boolean; isBogged: boolean } {
@@ -46,14 +52,29 @@ export function resolveVehicleMaxSpeedKmh({
   }
 
   if (inGokartZone) {
-    if (surface === 'sand') {
-      return { maxKmh: GOKART_OFFTRACK_SAND_MAX_KMH, limiterActive: false, isBogged: true };
-    }
-    if (surface === 'grass' || surface === 'wheat') {
+    const isOffAsphalt = surface === 'sand' || surface === 'grass' || surface === 'wheat';
+    const withinRunoffBand =
+      distFromGokartEdge === undefined
+        ? true
+        : distFromGokartEdge > 0 && distFromGokartEdge <= GOKART_RUNOFF_BOG_MARGIN_M;
+
+    if (isOffAsphalt && withinRunoffBand) {
+      if (surface === 'sand') {
+        return { maxKmh: GOKART_OFFTRACK_SAND_MAX_KMH, limiterActive: false, isBogged: true };
+      }
       return { maxKmh: GOKART_OFFTRACK_GRASS_MAX_KMH, limiterActive: false, isBogged: true };
     }
     if (surface === 'water' || surface === 'pond') {
       return { maxKmh: 18, limiterActive: false, isBogged: true };
+    }
+    if (isOffAsphalt && !withinRunoffBand) {
+      // Far open infield / meadow (> 25m from track edges): normal island meadow speed (no slow bog!)
+      const farMult = surface === 'sand' ? 0.82 : 1.0;
+      return {
+        maxKmh: ISLAND_LIMITER_SPEED_KMH * scale * farMult * turboMult,
+        limiterActive: false,
+        isBogged: false,
+      };
     }
     return {
       maxKmh: CAR_MAX_CRUISE_SPEED_KMH * scale * turboMult,
@@ -62,14 +83,94 @@ export function resolveVehicleMaxSpeedKmh({
     };
   }
 
-  // Normal island driving: smart 75 km/h speed limiter for relaxed controllable cruising
+  // Normal island driving: full 75 km/h on roads AND normal grass/wheat meadows (zero 20 km/h bog!)
   const islandOffroadMult =
-    surface === 'sand' ? 0.58 : surface === 'grass' || surface === 'wheat' ? 0.78 : surface === 'water' || surface === 'pond' ? 0.45 : 1.0;
+    surface === 'sand' ? 0.82 : surface === 'water' || surface === 'pond' ? 0.45 : 1.0;
   return {
     maxKmh: ISLAND_LIMITER_SPEED_KMH * scale * islandOffroadMult * turboMult,
     limiterActive: true,
     isBogged: false,
   };
+}
+
+/**
+ * Speed-sensitive maximum front steering angle (radians) to prevent high-speed spin-outs:
+ *  - Low speed (<= 18 km/h): 0.48 rad (agile tight-cornering & parking)
+ *  - Smooth progressive taper toward 130 km/h: 0.16 rad (clean, planted sweeping turns)
+ *  - Above 130 km/h (underpass boost): gently tapers down to 0.12 rad for laser stability
+ */
+export function computeSpeedSensitiveMaxSteer(speedKmh: number, inBoostZone = false): number {
+  const v = Number.isFinite(speedKmh) ? Math.max(0, speedKmh) : 0;
+  const lowSteer = 0.48;
+  const highSteer = 0.16;
+  const boostFloor = 0.12;
+
+  let maxSteer: number;
+  if (v <= 18) {
+    maxSteer = lowSteer;
+  } else if (v <= CAR_MAX_CRUISE_SPEED_KMH) {
+    const t = (v - 18) / (CAR_MAX_CRUISE_SPEED_KMH - 18);
+    const curved = Math.pow(t, 0.82);
+    maxSteer = lowSteer + (highSteer - lowSteer) * curved;
+  } else {
+    const t = Math.min(1, (v - CAR_MAX_CRUISE_SPEED_KMH) / (UNDERPASS_BOOST_SPEED_KMH - CAR_MAX_CRUISE_SPEED_KMH));
+    maxSteer = highSteer + (boostFloor - highSteer) * t;
+  }
+
+  if (inBoostZone) {
+    return Math.min(maxSteer, 0.16);
+  }
+  return maxSteer;
+}
+
+/**
+ * Computes front/rear `frictionSlip` values with consistent rear-biased grip (`rear > front`)
+ * so the rear axle stays planted and refuses to snap into spin-outs at 130+ km/h.
+ */
+export function computeWheelFrictionSlip(params: {
+  isBogged: boolean;
+  surface: SpeedCapQuery['surface'];
+  speedKmh: number;
+  inTrackAsphalt: boolean;
+}): { front: number; rear: number } {
+  const { isBogged, surface, speedKmh, inTrackAsphalt } = params;
+  if (isBogged) {
+    return surface === 'sand'
+      ? { front: 1.35, rear: 1.58 }
+      : { front: 1.50, rear: 1.75 };
+  }
+  if (inTrackAsphalt) {
+    const hiBlend = Math.max(0, Math.min(1, (speedKmh - 45) / 85));
+    return {
+      front: 2.45 + hiBlend * 0.25, // 2.45 -> 2.70
+      rear: 2.95 + hiBlend * 0.55,  // 2.95 -> 3.50 (strictly higher rear grip!)
+    };
+  }
+  return { front: 2.45, rear: 2.95 };
+}
+
+/**
+ * Light vertical-axis (Y) angular damping & spin-rate stabilizer for clean corner exits at high speed.
+ */
+export function stabilizeHighSpeedYawRate(
+  yawRateRadS: number,
+  speedMs: number,
+  steerInput: number,
+  dt: number,
+  wheelsOnGround: number
+): number {
+  if (!Number.isFinite(yawRateRadS) || wheelsOnGround < 2 || speedMs < 6) {
+    return yawRateRadS;
+  }
+  const safeDt = Math.max(0, Math.min(0.1, dt));
+  const speedFactor = Math.max(0, Math.min(1, (speedMs - 6) / 30));
+  const straightening = Math.abs(steerInput) < 0.18 ? 1.65 : 1.0;
+  // Gentle exponential damping around vertical Y axis (stronger when straightening out of a turn)
+  const dampRate = (1.35 + speedFactor * 2.6) * straightening;
+  const damped = yawRateRadS * Math.exp(-dampRate * safeDt);
+  // Soft ceiling on maximum sustained yaw velocity at high speed so car never snaps 180°
+  const maxSafeYaw = 2.4 - speedFactor * 1.15; // 2.4 rad/s slow -> 1.25 rad/s at 130 km/h
+  return Math.max(-maxSafeYaw, Math.min(maxSafeYaw, damped));
 }
 
 export interface ElectricDriveParams {

@@ -1,8 +1,11 @@
 import * as THREE from 'three';
 import {
+  MUSEUM_VISITOR_MIN_SEPARATION,
   SchedulableVisitor,
   VisitorTargetSpot,
+  applySoftVisitorSeparation,
   assignNextVisitorTarget,
+  computeStaggeredViewingSpot,
   getRoomIdxFromZ,
   hitsGalleryCollider,
   resolveVisitorPauseExpiry,
@@ -1075,8 +1078,15 @@ export function buildTwentiethCenturyVisitors(
     if (fixedPause !== undefined && artworkOnly.length > 0) {
       const targetSpot = artworkOnly[artCursor % artworkOnly.length];
       artCursor++;
-      spawnX = targetSpot.x;
-      spawnZ = targetSpot.z;
+      const staggered = computeStaggeredViewingSpot(
+        targetSpot,
+        visitors,
+        idx,
+        colliders,
+        MUSEUM_VISITOR_MIN_SEPARATION
+      );
+      spawnX = staggered.x;
+      spawnZ = staggered.z;
       spawnYaw = targetSpot.lookYaw;
       startPause = fixedPause;
       isAtArtwork = true;
@@ -1196,19 +1206,23 @@ export function updateMuseumVisitors(
     dx /= dist;
     dz /= dist;
 
-    // Gentle crowd separation (skip own couple partner so they stroll cozily side-by-side)
+    // Gentle crowd separation with slight lateral slide (skip own couple partner)
     let sepX = 0;
     let sepZ = 0;
+    const avoidRadius = 1.45;
     for (let j = 0; j < visitors.length; j++) {
       if (i === j || j === v.pairLeaderIdx || j === v.pairFollowerIdx) continue;
       const other = visitors[j].group.position;
       const ox = curX - other.x;
       const oz = curZ - other.z;
       const d = Math.hypot(ox, oz);
-      if (d > 0.01 && d < 1.15) {
-        const push = (1.15 - d) * 0.65;
-        sepX += (ox / d) * push;
-        sepZ += (oz / d) * push;
+      if (d > 0.01 && d < avoidRadius) {
+        const push = (avoidRadius - d) * 0.85;
+        const nx = ox / d;
+        const nz = oz / d;
+        const slideSign = i < j ? 1 : -1;
+        sepX += (nx - nz * 0.25 * slideSign) * push;
+        sepZ += (nz + nx * 0.25 * slideSign) * push;
       }
     }
 
@@ -1254,6 +1268,14 @@ export function updateMuseumVisitors(
     v.armR.rotation.x = v.hasPropArmR ? swing * 0.2 : v.hasGuitar ? -0.18 : swing * 0.35;
     v.body.position.y = Math.abs(swing) * 0.028;
     v.head.rotation.y = Math.sin(t * 0.5) * 0.08;
+  }
+
+  // Final soft physical separation pass so no two visitors ever overlap while strolling or admiring
+  applySoftVisitorSeparation(visitors, dt, colliders, MUSEUM_VISITOR_MIN_SEPARATION);
+  for (let i = 0; i < visitors.length; i++) {
+    const v = visitors[i];
+    v.group.position.x = v.x;
+    v.group.position.z = v.z;
   }
 }
 

@@ -47,9 +47,12 @@ import {
   UNDERPASS_BOOST_SPEED_MS,
   clampVerticalVelocitySpike,
   computeElectricDriveForce,
+  computeSpeedSensitiveMaxSteer,
   computeWheelDownforce,
+  computeWheelFrictionSlip,
   nextStreetLampColor,
   resolveVehicleMaxSpeedKmh,
+  stabilizeHighSpeedYawRate,
 } from './vehiclePhysics';
 import { stepProgressiveSteering } from './controlCurves';
 import { RALLY_HEX, RISO_HEX, setInkEdgesVisible } from './materials';
@@ -69,6 +72,7 @@ import {
   GOKART_TRACK_Y,
   LapTrackerState,
   createLapTrackerState,
+  distanceToGokartTrack,
   getSurfaceSpeedMultiplier,
   stepLapTracker,
 } from './gokartTrack';
@@ -781,11 +785,11 @@ export class MvccaWorldEngine {
       directionLocal: new CANNON.Vec3(0, -1, 0),
       suspensionStiffness: 32,
       suspensionRestLength: 0.42,
-      frictionSlip: 2.35, // subtle drift!
+      frictionSlip: 2.45, // baseline front grip (rear wheels raised to 2.95 below)
       dampingRelaxation: 6.0,
       dampingCompression: 7.2,
       maxSuspensionForce: 100000,
-      rollInfluence: 0.05,
+      rollInfluence: 0.08,
       axleLocal: new CANNON.Vec3(-1, 0, 0),
       chassisConnectionPointLocal: new CANNON.Vec3(0, 0, 0),
       maxSuspensionTravel: 0.34,
@@ -800,9 +804,12 @@ export class MvccaWorldEngine {
       [0.92, -0.14, -1.25], // Rear Right
     ];
 
-    wheelCoords.forEach(([x, y, z]) => {
+    wheelCoords.forEach(([x, y, z], wheelIdx) => {
       wheelOptions.chassisConnectionPointLocal.set(x, y, z);
-      this.vehicle.addWheel({ ...wheelOptions });
+      this.vehicle.addWheel({
+        ...wheelOptions,
+        frictionSlip: wheelIdx >= 2 ? 2.95 : 2.45,
+      });
     });
 
     this.vehicle.addToWorld(this.world);
@@ -2300,11 +2307,16 @@ export class MvccaWorldEngine {
     this.currentHasThrottle =
       canDrive && (Math.abs(accelInput) > 0.03 || this.turboActiveTimer > 0 || (inBoostZone && Math.hypot(this.chassisBody.velocity.x, this.chassisBody.velocity.z) > 8));
 
+    const distFromGokartEdge = this.lapTracker.inZone
+      ? distanceToGokartTrack(p.x, p.z).dist
+      : undefined;
+
     const speedCap = resolveVehicleMaxSpeedKmh({
       inGokartZone: this.lapTracker.inZone,
       inUnderpass,
       onNorthBeachLaunch: onNorthRamp,
       surface: surf,
+      distFromGokartEdge,
       driveSpeedScale: this.config.driveSpeed,
       turboActive: this.turboActiveTimer > 0,
     });
@@ -2370,24 +2382,21 @@ export class MvccaWorldEngine {
     });
 
     const inTrackCornerZone = this.lapTracker.inZone && surf === 'road' && !inUnderpass;
-    const maxSteer = inTrackCornerZone ? 0.55 : inBoostZone ? 0.36 : 0.52;
+    const speedKmhNow = horizSpeed * 3.6;
+    const maxSteer = computeSpeedSensitiveMaxSteer(speedKmhNow, inBoostZone);
     this.lastSteerInput = steerInput;
 
-    // Cornering grip balance: loose slip when bogged off-track, rear drift in Go-Kart hairpins
-    if (speedCap.isBogged) {
-      for (let i = 0; i < 4; i++) {
-        this.vehicle.wheelInfos[i].frictionSlip = surf === 'sand' ? 1.32 : 1.48;
-      }
-    } else if (inTrackCornerZone && horizSpeed > 18 && !braking) {
-      this.vehicle.wheelInfos[0].frictionSlip = 2.18;
-      this.vehicle.wheelInfos[1].frictionSlip = 2.18;
-      this.vehicle.wheelInfos[2].frictionSlip = 1.58;
-      this.vehicle.wheelInfos[3].frictionSlip = 1.58;
-    } else {
-      for (let i = 0; i < 4; i++) {
-        this.vehicle.wheelInfos[i].frictionSlip = 2.35;
-      }
-    }
+    // Rear-biased grip balance (rear frictionSlip strictly > front) to prevent high-speed spin-outs
+    const wheelSlip = computeWheelFrictionSlip({
+      isBogged: speedCap.isBogged,
+      surface: surf,
+      speedKmh: speedKmhNow,
+      inTrackAsphalt: inTrackCornerZone,
+    });
+    this.vehicle.wheelInfos[0].frictionSlip = wheelSlip.front;
+    this.vehicle.wheelInfos[1].frictionSlip = wheelSlip.front;
+    this.vehicle.wheelInfos[2].frictionSlip = wheelSlip.rear;
+    this.vehicle.wheelInfos[3].frictionSlip = wheelSlip.rear;
 
     // Subtle speed-proportional downforce on grounded wheels for rock-solid road holding
     let wheelsOnGround = 0;
@@ -2398,6 +2407,15 @@ export class MvccaWorldEngine {
     if (downforce > 0) {
       this.chassisBody.applyForce(new CANNON.Vec3(0, -downforce, 0), this.chassisBody.position);
     }
+
+    // Light vertical Y-axis yaw damping to stabilize corner exits at 130+ km/h
+    this.chassisBody.angularVelocity.y = stabilizeHighSpeedYawRate(
+      this.chassisBody.angularVelocity.y,
+      horizSpeed,
+      steerInput,
+      dt,
+      wheelsOnGround
+    );
 
     // Note: in cannon-es RaycastVehicle with indexRightAxis=0 & indexUpAxis=1,
     // forwardWS points along local -Z; negate enginePush so +accel pushes along local +Z.

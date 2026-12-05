@@ -59,14 +59,14 @@ export const MultiplayerChatBox: React.FC<MultiplayerChatBoxProps> = ({
           onClick={() => setOpen(true)}
           aria-label="Apri Chat Online"
           title="Apri Chat Online"
-          className={`riso-btn pointer-events-auto relative w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[9px] font-extrabold leading-none ${
+          className={`riso-btn pointer-events-auto relative w-11 py-0.5 px-0.5 flex flex-col items-center justify-center gap-0 text-[7.5px] font-extrabold leading-tight ${
             chatMuted ? 'opacity-65' : ''
           }`}
         >
-          <span className="text-xs" aria-hidden="true">{chatMuted ? '🔇' : '💬'}</span>
+          <span className="text-[11px] leading-none" aria-hidden="true">{chatMuted ? '🔇' : '💬'}</span>
           <span>Chat</span>
           {messages.length > 0 && !chatMuted && (
-            <span className="absolute -top-1 -right-1 px-1 min-w-[14px] h-[14px] flex items-center justify-center bg-[#FF48B0] text-white text-[8px] font-black rounded-full">
+            <span className="absolute -top-1 -right-1 px-1 min-w-[13px] h-[13px] flex items-center justify-center bg-[#FF48B0] text-white text-[7.5px] font-black rounded-full">
               {messages.length > 9 ? '9+' : messages.length}
             </span>
           )}

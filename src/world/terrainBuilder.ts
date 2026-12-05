@@ -960,29 +960,51 @@ export function buildTerrainAndNature(
   addInkEdges(entryPad, 30);
   underpassGroup.add(entryPad);
 
-  // Continuous left & right waterproof concrete retaining walls along the entire trench & tube
-  const wallLen = u.entryTopZ - u.exitTopZ + 2.0;
-  const wallCenterZ = (u.entryTopZ + u.exitTopZ) * 0.5;
+  // Continuous left & right waterproof concrete retaining walls along the trench & tube
+  // CRITICAL: Under the North Go-Kart bridge cover (bridgeCoverZMin..bridgeCoverZMax), BOTH visual meshes
+  // AND physics colliders MUST terminate strictly at u.ceilingY (1.95m, 0.65m BELOW Go-Kart asphalt at 2.60m)
+  // so ZERO invisible barrier or mesh seam ever protrudes onto the racing line!
   const uWallBotY = u.floorY - 0.8;
-  const uWallTopY = GOKART_TRACK_Y + 0.08;
-  const uWallH = uWallTopY - uWallBotY;
-  for (const sgn of [-1, 1] as const) {
-    const wx = u.x + sgn * (u.halfWidth + 0.45);
+  const addRetainingWallSpan = (wx: number, zSouth: number, zNorth: number, topY: number) => {
+    const spanLen = zSouth - zNorth;
+    if (spanLen <= 0.1) return;
+    const h = Math.max(0.4, topY - uWallBotY);
+    const cz = (zSouth + zNorth) * 0.5;
+    const cy = uWallBotY + h * 0.5;
+
     const wallMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(0.9, uWallH, wallLen),
+      new THREE.BoxGeometry(0.9, h, spanLen),
       underpassWallMat
     );
-    wallMesh.position.set(wx, uWallBotY + uWallH * 0.5, wallCenterZ);
+    wallMesh.position.set(wx, cy, cz);
     wallMesh.receiveShadow = !isSoftwareGl;
     addInkEdges(wallMesh, 28);
     underpassGroup.add(wallMesh);
 
+    const wallBody = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+    wallBody.addShape(new CANNON.Box(new CANNON.Vec3(0.45, h * 0.5, spanLen * 0.5)));
+    wallBody.position.set(wx, cy, cz);
+    tunnelColliders.push(wallBody);
+  };
+
+  const openWallTopSouthY = GOKART_TRACK_Y - 0.18;
+  const openWallTopNorthY = Math.min(GOKART_TRACK_Y - 0.35, Math.max(u.ceilingY, uExitTopY + 0.15));
+
+  for (const sgn of [-1, 1] as const) {
+    const wx = u.x + sgn * (u.halfWidth + 0.45);
+    // South open descent ramp retaining wall (infield -> bridge south edge)
+    addRetainingWallSpan(wx, u.entryTopZ + 0.8, u.bridgeCoverZMax + 0.1, openWallTopSouthY);
+    // Covered underground tube retaining wall strictly capped at u.ceilingY (zero protrusion!)
+    addRetainingWallSpan(wx, u.bridgeCoverZMax + 0.1, u.bridgeCoverZMin - 0.1, u.ceilingY);
+    // North open climb ramp retaining wall (bridge north edge -> beach exit)
+    addRetainingWallSpan(wx, u.bridgeCoverZMin - 0.1, u.exitTopZ - 0.8, openWallTopNorthY);
+
     // Glowing boost guide rail strip along the inside of each retaining wall
     const stripH = 0.26;
     const stripSegs: [number, number, number, number][] = [
-      [u.entryTopZ, u.entryTopY + 1.0, u.downEndZ, u.floorY + 1.1],
+      [u.entryTopZ, u.entryTopY + 0.75, u.downEndZ, u.floorY + 1.1],
       [u.downEndZ, u.floorY + 1.1, u.flatEndZ, u.floorY + 1.1],
-      [u.flatEndZ, u.floorY + 1.1, u.exitTopZ, uExitTopY + 0.9],
+      [u.flatEndZ, u.floorY + 1.1, u.exitTopZ, uExitTopY + 0.75],
     ];
     for (const [zs, ys, zn, yn] of stripSegs) {
       const dz = zs - zn;
@@ -996,37 +1018,36 @@ export function buildTerrainAndNature(
       strip.rotation.x = Math.atan2(dy, dz);
       underpassGroup.add(strip);
     }
-
-    const wallBody = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
-    wallBody.addShape(new CANNON.Box(new CANNON.Vec3(0.45, uWallH * 0.5 + 0.6, wallLen * 0.5)));
-    wallBody.position.set(wx, uWallBotY + uWallH * 0.5 + 0.3, wallCenterZ);
-    tunnelColliders.push(wallBody);
   }
 
-  // Solid North Go-Kart Track Overpass Bridge Slab spanning above the underpass (z in [-347, -312])
-  // Keeps upper Go-Kart loop 100% flat & rock-solid for AI karts and racing players!
+  // Solid North Go-Kart Track Overpass Bridge Slab spanning above the underpass (z in [-349, -310])
+  // Keeps upper Go-Kart loop 100% flat, continuous & rock-solid for AI karts and racing players!
   const bridgeSpanZ = u.bridgeCoverZMax - u.bridgeCoverZMin;
   const bridgeMidZ = (u.bridgeCoverZMax + u.bridgeCoverZMin) * 0.5;
   const bridgeSlabH = GOKART_TRACK_Y - u.ceilingY;
+  // Sit visual grass cap 0.05m below GOKART_TRACK_Y so it never z-fights or pokes through track asphalt
+  const bridgeVisH = Math.max(0.25, bridgeSlabH - 0.05);
   const bridgeCapMesh = new THREE.Mesh(
-    new THREE.BoxGeometry(u.halfWidth * 2 + 8.5, bridgeSlabH, bridgeSpanZ),
+    new THREE.BoxGeometry(u.halfWidth * 2 + 12.0, bridgeVisH, bridgeSpanZ),
     underpassBridgeGrassMat
   );
-  bridgeCapMesh.position.set(u.x, u.ceilingY + bridgeSlabH * 0.5, bridgeMidZ);
+  bridgeCapMesh.position.set(u.x, u.ceilingY + bridgeVisH * 0.5, bridgeMidZ);
   bridgeCapMesh.receiveShadow = !isSoftwareGl;
   underpassGroup.add(bridgeCapMesh);
 
   const uSoffit = new THREE.Mesh(
-    new THREE.BoxGeometry(u.halfWidth * 2 + 0.8, 0.24, bridgeSpanZ),
+    new THREE.BoxGeometry(u.halfWidth * 2 + 0.8, 0.22, bridgeSpanZ),
     tunnelCeilingMat
   );
-  uSoffit.position.set(u.x, u.ceilingY + 0.08, bridgeMidZ);
+  uSoffit.position.set(u.x, u.ceilingY + 0.06, bridgeMidZ);
   addInkEdges(uSoffit, 30);
   underpassGroup.add(uSoffit);
 
-  // Overhead physics bridge deck flush with GOKART_TRACK_Y so tires driving the Go-Kart loop NEVER dip
+  // Wide overhead physics bridge deck flush at GOKART_TRACK_Y (2.60m) with generous diagonal margin
   const gkBridgeBody = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
-  gkBridgeBody.addShape(new CANNON.Box(new CANNON.Vec3(u.halfWidth + 5.5, bridgeSlabH * 0.5, bridgeSpanZ * 0.5)));
+  gkBridgeBody.addShape(
+    new CANNON.Box(new CANNON.Vec3(u.halfWidth + 10.5, bridgeSlabH * 0.5, bridgeSpanZ * 0.5 + 1.0))
+  );
   gkBridgeBody.position.set(u.x, GOKART_TRACK_Y - bridgeSlabH * 0.5, bridgeMidZ);
   tunnelColliders.push(gkBridgeBody);
 
@@ -1039,40 +1060,47 @@ export function buildTerrainAndNature(
 
   // Prominent Start Gantry Arch in Go-Kart Infield inviting players into the Boost Underpass!
   const signBoostIn = createTunnelSignTexture('BOOST >>> BLOCCO CREATIVO', 'SOTTOPASSO ACCELERAZIONE', '#FF48B0');
-  const buildUnderpassArch = (az: number, ay: number, faceSouth: boolean, tex: THREE.CanvasTexture) => {
+  const buildUnderpassArch = (
+    az: number,
+    ay: number,
+    faceSouth: boolean,
+    tex: THREE.CanvasTexture,
+    archH = 5.1
+  ) => {
     const arch = new THREE.Group();
     arch.position.set(u.x, ay, az);
     arch.rotation.y = faceSouth ? 0 : Math.PI;
+    const beamH = archH < 4.5 ? 1.05 : 1.45;
     for (const sgn of [-1, 1] as const) {
-      const col = new THREE.Mesh(new THREE.BoxGeometry(1.1, 5.2, 1.4), tunnelPortalMat);
-      col.position.set(sgn * (u.halfWidth + 0.55), 2.6, 0);
+      const col = new THREE.Mesh(new THREE.BoxGeometry(1.1, archH, 1.4), tunnelPortalMat);
+      col.position.set(sgn * (u.halfWidth + 0.55), archH * 0.5, 0);
       addInkEdges(col, 28);
       arch.add(col);
     }
-    const beam = new THREE.Mesh(new THREE.BoxGeometry(u.halfWidth * 2 + 2.4, 1.45, 1.6), tunnelPortalMat);
-    beam.position.set(0, 5.1, 0);
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(u.halfWidth * 2 + 2.4, beamH, 1.6), tunnelPortalMat);
+    beam.position.set(0, archH, 0);
     addInkEdges(beam, 28);
     arch.add(beam);
 
     const glow = new THREE.Mesh(new THREE.BoxGeometry(u.halfWidth * 2 + 0.4, 0.22, 0.24), underpassAccentMat);
-    glow.position.set(0, 4.3, 0.82);
+    glow.position.set(0, archH - beamH * 0.55, 0.82);
     arch.add(glow);
 
     const plaque = new THREE.Mesh(
-      new THREE.PlaneGeometry(8.8, 1.15),
+      new THREE.PlaneGeometry(8.8, beamH * 0.78),
       new THREE.MeshBasicMaterial({ map: tex })
     );
-    plaque.position.set(0, 5.12, 0.84);
+    plaque.position.set(0, archH + 0.02, 0.84);
     const plaqueBack = plaque.clone();
     plaqueBack.rotation.y = Math.PI;
-    plaqueBack.position.set(0, 5.12, -0.84);
+    plaqueBack.position.set(0, archH + 0.02, -0.84);
     arch.add(plaque, plaqueBack);
     underpassGroup.add(arch);
   };
-  buildUnderpassArch(u.entryTopZ + 1.0, u.entryTopY, true, signBoostIn);
-  // Safety side curb markers flanking open descent trench edges at surface level
+  buildUnderpassArch(u.entryTopZ + 1.0, u.entryTopY, true, signBoostIn, 5.1);
+  // Low-profile North exit portal sitting cleanly below GOKART_TRACK_Y (top at -2.6 + 4.15 + 0.52 = 2.07m < 2.60m)
   const signBoostExit = createTunnelSignTexture('SALTO >>> BLOCCO CREATIVO', 'RAMPA SPIAGGIA NORD', '#0078BF');
-  buildUnderpassArch(u.bridgeCoverZMin - 0.6, u.floorY, false, signBoostExit);
+  buildUnderpassArch(u.bridgeCoverZMin - 0.6, u.floorY, false, signBoostExit, 4.15);
   void NORTH_BEACH_RAMP;
 
   group.add(underpassGroup);

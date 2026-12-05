@@ -65,14 +65,14 @@ export const GOKART_UNDERPASS = {
   x: 0,
   halfWidth: 5.0,
   entryTopZ: -264,
-  downEndZ: -306,
-  flatEndZ: -344,
+  downEndZ: -304,
+  flatEndZ: -346,
   exitTopZ: -370,
   entryTopY: GOKART_TRACK_Y,
-  floorY: -2.2,
-  ceilingY: 2.15,
-  bridgeCoverZMin: -347,
-  bridgeCoverZMax: -312,
+  floorY: -2.6,
+  ceilingY: 1.95,
+  bridgeCoverZMin: -349,
+  bridgeCoverZMax: -310,
 };
 
 export const JUMP_RAMP_ZONES: { x: number; z: number; radius: number }[] = [

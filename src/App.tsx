@@ -307,8 +307,10 @@ export default function App() {
   const museumGyroLastRef = useRef<HeadAnglesRad | null>(null);
   const [showMuseumTip, setShowMuseumTip] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [showPortraitTip, setShowPortraitTip] = useState(false);
-  const portraitTipShownRef = useRef(false);
+  const [fsBannerDismissed, setFsBannerDismissed] = useState(false);
+  const mobileBottomPadding = isFullscreen
+    ? 'calc(24px + env(safe-area-inset-bottom))'
+    : 'calc(68px + env(safe-area-inset-bottom))';
   const [orientToast, setOrientToast] = useState<string | null>(null);
   const [limiterToast, setLimiterToast] = useState<string | null>(null);
   const limiterToastTimerRef = useRef<number | null>(null);
@@ -948,20 +950,6 @@ export default function App() {
   useEffect(() => {
     audioSynth.setEnabled(audioOn);
   }, [audioOn]);
-
-  // 5-second auto-hiding dismissible tip banner on Mobile Portrait when entering road
-  useEffect(() => {
-    if (!started || viewMode !== 'island') return;
-    if (layoutMode === 'mobile-portrait' && !portraitTipShownRef.current) {
-      portraitTipShownRef.current = true;
-      setShowPortraitTip(true);
-      const id = window.setTimeout(() => setShowPortraitTip(false), 5000);
-      return () => window.clearTimeout(id);
-    }
-    if (layoutMode !== 'mobile-portrait') {
-      setShowPortraitTip(false);
-    }
-  }, [started, viewMode, layoutMode]);
 
   // 6-second auto-hiding tap-to-close guide tip when entering the Rally Museum on mobile/touch
   useEffect(() => {
@@ -2402,10 +2390,7 @@ export default function App() {
               className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between px-2 pt-2"
               style={{
                 paddingTop: 'max(8px, env(safe-area-inset-top))',
-                paddingBottom:
-                  viewMode === 'museum'
-                    ? 'calc(28px + env(safe-area-inset-bottom))'
-                    : 'calc(24px + env(safe-area-inset-bottom))',
+                paddingBottom: mobileBottomPadding,
               }}
             >
               {/* TOP 2 COMPACT ROWS */}
@@ -2691,8 +2676,10 @@ export default function App() {
                       type="button"
                       data-testid="btn-fullscreen"
                       onClick={toggleFullscreen}
-                      aria-label="Schermo intero"
-                      className="riso-btn px-1.5 py-1 text-[10px] flex items-center justify-center shrink-0"
+                      aria-label={isFullscreen ? 'Esci da schermo intero' : 'Attiva schermo intero'}
+                      className={`riso-btn px-1.5 py-1 text-[10px] flex items-center justify-center shrink-0 ${
+                        !isFullscreen ? 'btn-fullscreen-pulse' : ''
+                      }`}
                     >
                       {isFullscreen ? <Minimize className="h-3.5 w-3.5" /> : <Maximize className="h-3.5 w-3.5" />}
                     </button>
@@ -2712,22 +2699,45 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* 5-second auto-dismissible Portrait Tip Banner (Island) */}
-                {viewMode === 'island' && showPortraitTip && (
+                {/* Large, high-contrast Fullscreen invitation banner when NOT in Fullscreen (Portrait: Island & Museum) */}
+                {!isFullscreen && !fsBannerDismissed && (
                   <div
-                    data-testid="mobile-portrait-tip"
-                    className="riso-box pointer-events-auto flex items-center justify-between gap-2 px-2.5 py-1.5 text-[10px] font-bold leading-snug"
+                    data-testid="mobile-fullscreen-banner"
+                    className={`pointer-events-auto border-[2.5px] border-[#181818] bg-[#FAF7F0] text-[#181818] shadow-[4px_4px_0px_#181818] px-3.5 py-2.5 flex flex-col gap-2 ${
+                      isRiso ? '' : 'rounded-2xl'
+                    }`}
                   >
-                    <span>
-                      📱 Consiglio: attiva ⛶ Schermo Intero o ruota in orizzontale per guidare al meglio
-                    </span>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex flex-col gap-0.5">
+                        <span className="text-[13px] font-black leading-tight tracking-tight text-[#181818]">
+                          📱 Schermo intero consigliato
+                        </span>
+                        <span className="text-[11px] font-bold leading-snug text-[#181818]/80">
+                          {viewMode === 'island'
+                            ? 'Rimuovi la barra del browser o ruota in orizzontale per guidare al meglio.'
+                            : 'Esplora le sale a tutto schermo senza la barra del browser.'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="btn-close-fs-banner"
+                        onClick={() => setFsBannerDismissed(true)}
+                        aria-label="Chiudi avviso schermo intero"
+                        className="shrink-0 w-7 h-7 flex items-center justify-center border-2 border-[#181818] bg-white text-[#181818] hover:bg-[#181818] hover:text-white cursor-pointer rounded-md"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => setShowPortraitTip(false)}
-                      aria-label="Chiudi consiglio"
-                      className="shrink-0 p-0.5 opacity-75 hover:opacity-100 cursor-pointer"
+                      data-testid="btn-banner-fullscreen"
+                      onClick={toggleFullscreen}
+                      className={`w-full px-3 py-2 border-2 border-[#181818] bg-[#FFB511] hover:bg-[#FF48B0] hover:text-white active:scale-[0.99] text-[#181818] text-[12px] font-black uppercase tracking-wide flex items-center justify-center gap-2 shadow-[2px_2px_0px_#181818] cursor-pointer transition-colors ${
+                        isRiso ? '' : 'rounded-xl'
+                      }`}
                     >
-                      <X className="h-3.5 w-3.5" />
+                      <Maximize className="h-4 w-4 shrink-0" />
+                      <span>VAI A SCHERMO INTERO</span>
                     </button>
                   </div>
                 )}
@@ -3249,10 +3259,10 @@ export default function App() {
                 )}
               </div>
 
-              {/* LEFT VERTICAL EDGE RAIL: Stile, Garage, Premi, Chat, Clacson, Turbo */}
+              {/* LEFT VERTICAL EDGE RAIL: Stile, Garage, Premi, Chat, Clacson, Turbo (compact to clear raised bottom controls) */}
               <div
                 data-testid="landscape-left-rail"
-                className="fixed left-1.5 top-1.5 z-20 flex flex-col gap-1 pointer-events-auto"
+                className="fixed left-1.5 top-1 z-20 flex flex-col gap-0.5 pointer-events-auto"
                 style={{ left: 'max(6px, env(safe-area-inset-left))' }}
               >
                 <button
@@ -3260,12 +3270,12 @@ export default function App() {
                   data-testid="theme-switch-hud"
                   onClick={(e) => selectThemeStyle(isRiso ? 'rally' : 'riso', e)}
                   aria-label={`Stile attuale ${isRiso ? 'RISO' : 'RALLY'}, tocca per cambiare`}
-                  className={`riso-btn w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-black leading-none ${
+                  className={`riso-btn w-11 py-0.5 px-0.5 flex flex-col items-center justify-center gap-0 text-[7.5px] font-black leading-tight ${
                     isRiso ? '!bg-[#FF48B0] !text-white' : '!bg-[#E85D4A] !text-white'
                   }`}
                 >
                   <span>{isRiso ? 'RISO' : 'RALLY'}</span>
-                  <span className="opacity-80 text-[7px]">Stile</span>
+                  <span className="opacity-80 text-[6.5px] leading-none">Stile</span>
                 </button>
                 {viewMode === 'island' && (
                   <button
@@ -3276,9 +3286,9 @@ export default function App() {
                       setActiveModal('garage');
                     }}
                     aria-label="Apri Garage"
-                    className="riso-btn w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-extrabold leading-none"
+                    className="riso-btn w-11 py-0.5 px-0.5 flex flex-col items-center justify-center gap-0 text-[7.5px] font-extrabold leading-tight"
                   >
-                    <Car className="h-3.5 w-3.5 text-[#E85D4A]" />
+                    <Car className="h-3 w-3 text-[#E85D4A]" />
                     <span>Garage</span>
                   </button>
                 )}
@@ -3290,9 +3300,9 @@ export default function App() {
                     setActiveModal('rewards');
                   }}
                   aria-label="Apri Negozio Premi"
-                  className="riso-btn w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-extrabold leading-none"
+                  className="riso-btn w-11 py-0.5 px-0.5 flex flex-col items-center justify-center gap-0 text-[7.5px] font-extrabold leading-tight"
                 >
-                  <Trophy className="h-3.5 w-3.5 text-[#FF48B0]" />
+                  <Trophy className="h-3 w-3 text-[#FF48B0]" />
                   <span>Premi</span>
                 </button>
                 <MultiplayerChatBox
@@ -3313,9 +3323,9 @@ export default function App() {
                       engineRef.current?.triggerHorn();
                     }}
                     aria-label="Suona Clacson"
-                    className="riso-btn w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-extrabold leading-none"
+                    className="riso-btn w-11 py-0.5 px-0.5 flex flex-col items-center justify-center gap-0 text-[7.5px] font-extrabold leading-tight"
                   >
-                    <Megaphone className="h-3.5 w-3.5 text-[#FF48B0]" />
+                    <Megaphone className="h-3 w-3 text-[#FF48B0]" />
                     <span>Clacson</span>
                   </button>
                 )}
@@ -3328,7 +3338,7 @@ export default function App() {
                       e.currentTarget.blur();
                       engineRef.current?.triggerTurbo();
                     }}
-                    className={`w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-black leading-none ${
+                    className={`w-11 py-0.5 px-0.5 flex flex-col items-center justify-center gap-0 text-[7.5px] font-black leading-tight ${
                       hud.turboActive
                         ? 'riso-btn-pink animate-pulse'
                         : hud.turboCooldown01 > 0
@@ -3336,7 +3346,7 @@ export default function App() {
                           : 'riso-btn-pink'
                     }`}
                   >
-                    <Zap className="h-3.5 w-3.5" />
+                    <Zap className="h-3 w-3" />
                     <span>{hud.turboCooldown01 > 0 ? `${Math.ceil(hud.turboCooldown01 * 4.2)}s` : 'Turbo'}</span>
                   </button>
                 )}
@@ -3345,7 +3355,7 @@ export default function App() {
               {/* RIGHT VERTICAL EDGE RAIL: Mappa, Audio, Orario, Controlli, Fullscreen, Orienta */}
               <div
                 data-testid="landscape-right-rail"
-                className="fixed right-1.5 top-1.5 z-20 flex flex-col gap-1 pointer-events-auto"
+                className="fixed right-1.5 top-1 z-20 flex flex-col gap-0.5 pointer-events-auto"
                 style={{ right: 'max(6px, env(safe-area-inset-right))' }}
               >
                 {viewMode === 'island' && (
@@ -3357,9 +3367,9 @@ export default function App() {
                       setActiveModal('map');
                     }}
                     aria-label="Apri Mappa ed Elicottero"
-                    className="riso-btn w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-extrabold leading-none"
+                    className="riso-btn w-11 py-0.5 px-0.5 flex flex-col items-center justify-center gap-0 text-[7.5px] font-extrabold leading-tight"
                   >
-                    <MapIcon className="h-3.5 w-3.5 text-[#0078BF]" />
+                    <MapIcon className="h-3 w-3 text-[#0078BF]" />
                     <span>Mappa</span>
                   </button>
                 )}
@@ -3368,11 +3378,11 @@ export default function App() {
                   data-testid="btn-toggle-audio"
                   onClick={toggleAudio}
                   aria-label={audioOn ? 'Disattiva Audio' : 'Attiva Audio'}
-                  className={`riso-btn w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-extrabold leading-none ${
+                  className={`riso-btn w-11 py-0.5 px-0.5 flex flex-col items-center justify-center gap-0 text-[7.5px] font-extrabold leading-tight ${
                     audioOn ? '!bg-[#4DB870] !text-[#181818]' : ''
                   }`}
                 >
-                  {audioOn ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                  {audioOn ? <Volume2 className="h-3 w-3" /> : <VolumeX className="h-3 w-3" />}
                   <span>Audio</span>
                 </button>
                 <button
@@ -3380,14 +3390,14 @@ export default function App() {
                   data-testid="time-selector"
                   onClick={handleCycleTimeSetting}
                   aria-label={`Orario ${timeSetting}`}
-                  className="riso-btn w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-extrabold leading-none"
+                  className="riso-btn w-11 py-0.5 px-0.5 flex flex-col items-center justify-center gap-0 text-[7.5px] font-extrabold leading-tight"
                 >
                   {timeSetting === 'live' ? (
-                    <Clock className="h-3.5 w-3.5 text-[#0078BF]" />
+                    <Clock className="h-3 w-3 text-[#0078BF]" />
                   ) : timeSetting === 'day' ? (
-                    <Sun className="h-3.5 w-3.5 text-[#FFB511]" />
+                    <Sun className="h-3 w-3 text-[#FFB511]" />
                   ) : (
-                    <Moon className="h-3.5 w-3.5 text-[#FF48B0]" />
+                    <Moon className="h-3 w-3 text-[#FF48B0]" />
                   )}
                   <span>{timeSetting === 'live' ? 'Live' : timeSetting === 'day' ? 'Giorno' : 'Notte'}</span>
                 </button>
@@ -3397,14 +3407,14 @@ export default function App() {
                     data-testid="btn-cycle-drive-mode"
                     onClick={cycleDriveMode}
                     aria-label="Cambia controlli guida"
-                    className={`riso-btn w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-extrabold leading-none ${
+                    className={`riso-btn w-11 py-0.5 px-0.5 flex flex-col items-center justify-center gap-0 text-[7.5px] font-extrabold leading-tight ${
                       activeIslandDriveMode === 'pedals_gyro' ? '!bg-[#FFB511] !text-[#181818]' : ''
                     }`}
                   >
                     {activeIslandDriveMode === 'pedals_gyro' ? (
-                      <Compass className="h-3.5 w-3.5" />
+                      <Compass className="h-3 w-3" />
                     ) : (
-                      <Gamepad2 className="h-3.5 w-3.5" />
+                      <Gamepad2 className="h-3 w-3" />
                     )}
                     <span>{activeIslandDriveMode === 'pedals_gyro' ? 'Giro' : 'Frecce'}</span>
                   </button>
@@ -3420,11 +3430,11 @@ export default function App() {
                         ? 'Giroscopio visuale attivo (tocca per disattivare)'
                         : 'Attiva giroscopio visuale nel Museo'
                     }
-                    className={`riso-btn w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-extrabold leading-none ${
+                    className={`riso-btn w-11 py-0.5 px-0.5 flex flex-col items-center justify-center gap-0 text-[7.5px] font-extrabold leading-tight ${
                       museumGyroOn ? '!bg-[#FFB511] !text-[#181818]' : ''
                     }`}
                   >
-                    <Compass className="h-3.5 w-3.5" />
+                    <Compass className="h-3 w-3" />
                     <span>Giro</span>
                   </button>
                 )}
@@ -3432,10 +3442,12 @@ export default function App() {
                   type="button"
                   data-testid="btn-fullscreen"
                   onClick={toggleFullscreen}
-                  aria-label="Schermo intero"
-                  className="riso-btn w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-extrabold leading-none"
+                  aria-label={isFullscreen ? 'Esci da schermo intero' : 'Attiva schermo intero'}
+                  className={`riso-btn w-11 py-0.5 px-0.5 flex flex-col items-center justify-center gap-0 text-[7.5px] font-extrabold leading-tight ${
+                    !isFullscreen ? 'btn-fullscreen-pulse' : ''
+                  }`}
                 >
-                  {isFullscreen ? <Minimize className="h-3.5 w-3.5" /> : <Maximize className="h-3.5 w-3.5" />}
+                  {isFullscreen ? <Minimize className="h-3 w-3" /> : <Maximize className="h-3 w-3" />}
                   <span>Full</span>
                 </button>
                 <button
@@ -3445,9 +3457,9 @@ export default function App() {
                     void handleToggleOrientLandscape(e);
                   }}
                   aria-label="Orienta schermo"
-                  className="riso-btn w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-extrabold leading-none"
+                  className="riso-btn w-11 py-0.5 px-0.5 flex flex-col items-center justify-center gap-0 text-[7.5px] font-extrabold leading-tight"
                 >
-                  <RotateCw className="h-3.5 w-3.5 text-[#0078BF]" />
+                  <RotateCw className="h-3 w-3 text-[#0078BF]" />
                   <span>Orienta</span>
                 </button>
               </div>
@@ -3473,8 +3485,40 @@ export default function App() {
                 </div>
               )}
 
-              {/* Subtle Top-Center Toasts (clear of vehicle center) */}
-              <div className="fixed top-10 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1 pointer-events-none">
+              {/* Subtle Top-Center Fullscreen Banner & Toasts (clear of vehicle center and side rails) */}
+              <div className="fixed top-9 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1 pointer-events-none max-w-[min(560px,calc(100vw-124px))]">
+                {!isFullscreen && !fsBannerDismissed && (
+                  <div
+                    data-testid="mobile-fullscreen-banner"
+                    className={`pointer-events-auto border-2 border-[#181818] bg-[#FAF7F0] text-[#181818] shadow-[3px_3px_0px_#181818] px-3 py-1.5 flex items-center gap-2.5 ${
+                      isRiso ? '' : 'rounded-xl'
+                    }`}
+                  >
+                    <span className="text-[11px] font-extrabold leading-tight whitespace-nowrap">
+                      📱 Espandi la visuale
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="btn-banner-fullscreen"
+                      onClick={toggleFullscreen}
+                      className={`px-2.5 py-1 border-2 border-[#181818] bg-[#FFB511] hover:bg-[#FF48B0] hover:text-white active:scale-95 text-[#181818] text-[11px] font-black uppercase tracking-wide flex items-center gap-1.5 whitespace-nowrap shadow-[2px_2px_0px_#181818] cursor-pointer transition-colors ${
+                        isRiso ? '' : 'rounded-lg'
+                      }`}
+                    >
+                      <Maximize className="h-3.5 w-3.5 shrink-0" />
+                      <span>VAI A SCHERMO INTERO</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="btn-close-fs-banner"
+                      onClick={() => setFsBannerDismissed(true)}
+                      aria-label="Chiudi avviso schermo intero"
+                      className="shrink-0 w-6 h-6 flex items-center justify-center border-2 border-[#181818] bg-white text-[#181818] hover:bg-[#181818] hover:text-white cursor-pointer rounded"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
                 {orientToast && (
                   <div className="riso-box px-3 py-1 text-[10px] font-extrabold">{orientToast}</div>
                 )}
@@ -3527,10 +3571,7 @@ export default function App() {
                 style={{
                   left: 'max(8px, env(safe-area-inset-left))',
                   right: 'max(8px, env(safe-area-inset-right))',
-                  paddingBottom:
-                    viewMode === 'museum'
-                      ? 'calc(28px + env(safe-area-inset-bottom))'
-                      : 'calc(18px + env(safe-area-inset-bottom))',
+                  paddingBottom: mobileBottomPadding,
                 }}
               >
                 {viewMode === 'island' ? (
