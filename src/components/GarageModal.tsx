@@ -7,10 +7,12 @@ interface Props {
   themeStyle: ThemeStyle;
   garage: GarageConfig;
   driveMode: DriveControlMode;
+  gyroInverted?: boolean;
   isMobile?: boolean;
   hatUnlocked: boolean;
   onChange: (next: GarageConfig) => void;
   onChangeDriveMode: (mode: DriveControlMode) => void;
+  onToggleGyroInverted?: () => void;
   onOpenRewards?: () => void;
   onClose: () => void;
 }
@@ -53,10 +55,12 @@ export const GarageModal: React.FC<Props> = ({
   themeStyle,
   garage,
   driveMode,
+  gyroInverted = false,
   isMobile = false,
   hatUnlocked,
   onChange,
   onChangeDriveMode,
+  onToggleGyroInverted,
   onOpenRewards,
   onClose,
 }) => {
@@ -273,9 +277,26 @@ export const GarageModal: React.FC<Props> = ({
             })}
           </div>
           {driveMode === 'pedals_gyro' && (
-            <p className="mt-2 text-[11px] font-bold opacity-80">
-              💡 Suggerimento: su strada usa il tasto 🎯 Centra Giro per calibrare subito l’angolo neutro del telefono.
-            </p>
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[11px] font-bold opacity-80">
+                💡 Inclina lo schermo come un volante (±22° max, deadzone ±3,5°). Usa ⌖ Centra per calibrare l’offset.
+              </p>
+              {onToggleGyroInverted && (
+                <button
+                  type="button"
+                  data-testid="btn-garage-invert-gyro"
+                  aria-pressed={gyroInverted}
+                  onClick={onToggleGyroInverted}
+                  className={`px-3 py-1.5 text-[11px] font-extrabold cursor-pointer transition-colors ${
+                    gyroInverted
+                      ? 'bg-[#FFB511] text-[#181818] border-2 border-[#181818]'
+                      : 'riso-btn'
+                  } ${isRiso ? '' : 'rounded-lg'}`}
+                >
+                  ⇄ Inverti sterzo: {gyroInverted ? 'ON' : 'OFF'}
+                </button>
+              )}
+            </div>
           )}
         </div>
 

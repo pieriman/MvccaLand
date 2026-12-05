@@ -521,6 +521,50 @@ class MvccaAudioSynth {
   }
 
   /**
+   * Crisp hollow plastic "clack / tok" sound when knocking a Go-Kart apex bollard.
+   */
+  public playBollardClack(impactSpeedMs = 14): void {
+    if (!this.enabled || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    const intensity = Math.max(0.45, Math.min(1.0, impactSpeedMs / 24));
+
+    // Short hollow plastic knock body
+    const osc = this.ctx.createOscillator();
+    const oscGain = this.ctx.createGain();
+    const pitch = 390 + Math.random() * 85;
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(pitch, t);
+    osc.frequency.exponentialRampToValueAtTime(145, t + 0.065);
+    oscGain.gain.setValueAtTime(0.18 * intensity, t);
+    oscGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.085);
+    osc.connect(oscGain);
+    oscGain.connect(this.ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.09);
+
+    // High plastic snap transient (bandpass-filtered noise)
+    const len = Math.max(1, Math.floor(this.ctx.sampleRate * 0.045));
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.24));
+    }
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = buf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1650 + Math.random() * 350, t);
+    bp.Q.value = 2.6;
+    const nGain = this.ctx.createGain();
+    nGain.gain.setValueAtTime(0.22 * intensity, t);
+    nGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.045);
+    noise.connect(bp);
+    bp.connect(nGain);
+    nGain.connect(this.ctx.destination);
+    noise.start(t);
+  }
+
+  /**
    * Rich bubbly splash sound when falling into the sea or pond.
    */
   public playSplash(): void {

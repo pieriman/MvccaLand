@@ -53,8 +53,10 @@ import {
 } from './types/config';
 import {
   DEFAULT_CONFIG,
+  RANDOMIZABLE_VEHICLES,
   VEHICLE_COLORS,
   fetchMvccaConfig,
+  generateRandomGarageConfig,
   resolveSeasonalLightingFromDate,
 } from './services/configService';
 import {
@@ -67,8 +69,10 @@ import { MuseumInteriorEngine } from './world/MuseumInteriorEngine';
 import { GAMES_REGISTRY, getGameDisplayTitle } from './games/registry';
 import { audioSynth } from './world/audioSynth';
 import {
+  GYRO_STEER_DEADZONE_DEG,
+  GYRO_STEER_MAX_TILT_DEG,
   computeCalibratedGyroSteer,
-  extractOrientedTiltRightDeg,
+  computeQuaternionGyroTiltRightDeg,
 } from './world/controlCurves';
 import {
   HeadAnglesRad,
@@ -113,9 +117,18 @@ const CRYSTALS_STORAGE_KEY = 'mvcca_crystals_v1';
 const COINS_STORAGE_KEY = 'mvcca_coins_v1';
 const REWARDS_STORAGE_KEY = 'mvcca_rewards_v1';
 const DRIVE_MODE_STORAGE_KEY = 'mvcca_drive_mode_v1';
+const GYRO_INVERT_STORAGE_KEY = 'mvcca_gyro_invert_v1';
 const CLIENT_ID_STORAGE_KEY = 'mvcca_client_id_v1';
 const NICKNAME_STORAGE_KEY = 'mvcca_nickname_v1';
 const SHIRT_COLOR_STORAGE_KEY = 'mvcca_shirt_color_v1';
+
+function loadGyroInverted(): boolean {
+  try {
+    return localStorage.getItem(GYRO_INVERT_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 function loadOrCreateShirtColor(): string {
   try {
@@ -205,17 +218,29 @@ function loadGarage(): GarageConfig {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<GarageConfig> | null;
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const validVehicle =
+          parsed.vehicle && RANDOMIZABLE_VEHICLES.includes(parsed.vehicle)
+            ? parsed.vehicle
+            : generateRandomGarageConfig().vehicle;
+        const validColor =
+          typeof parsed.color === 'string' && /^#[0-9A-Fa-f]{6}$/.test(parsed.color)
+            ? parsed.color
+            : VEHICLE_COLORS[0].hex;
+        const validHat = typeof parsed.hat === 'string' ? parsed.hat : 'none';
         return {
-          vehicle: parsed.vehicle || 'rally80',
-          color: parsed.color || VEHICLE_COLORS[0].hex,
-          hat: parsed.hat || 'clown',
+          vehicle: validVehicle,
+          color: validColor,
+          hat: validHat,
         };
       }
     }
+    // Brand-new visitor: generate a unique random vehicle, color, and roof accessory & persist it
+    const generated = generateRandomGarageConfig();
+    localStorage.setItem(GARAGE_STORAGE_KEY, JSON.stringify(generated));
+    return generated;
   } catch {
-    // ignore storage errors
+    return generateRandomGarageConfig();
   }
-  return { vehicle: 'rally80', color: VEHICLE_COLORS[0].hex, hat: 'clown' };
 }
 
 function loadCrystals(): CrystalState {
@@ -297,9 +322,11 @@ export default function App() {
 
   const [audioOn, setAudioOn] = useState(false);
   const [driveMode, setDriveMode] = useState<DriveControlMode>(() => loadDriveMode());
+  const [gyroInverted, setGyroInverted] = useState<boolean>(() => loadGyroInverted());
   const touchButtonsRef = useRef({ left: false, right: false, gas: false, brake: false });
   const lastGyroTiltRef = useRef(0);
-  const gyroZeroTiltRef = useRef<number | null>(null);
+  const gyroZeroTiltRef = useRef<number>(0);
+  const lastGyroSteerOutRef = useRef(0);
   const [museumGyroOn, setMuseumGyroOn] = useState<boolean>(
     () => typeof window !== 'undefined' && (detectTouchDevice() || window.innerWidth < 900)
   );
@@ -972,36 +999,114 @@ export default function App() {
     }
   }, [isMobileLayout]);
 
-  // Additive orientation-aware Gyroscope head-look inside the Rally Museum
+  // On smartphone, never use the circular analog joypad for driving the car (default: Frecce + Pedali)
+  const activeIslandDriveMode: DriveControlMode =
+    isMobileLayout && driveMode === 'joypad' ? 'pedals_arrows' : driveMode;
+
+  // Live refs so our single global `deviceorientation` listener NEVER unmounts across Museum <-> Road switches
+  const viewModeRef = useRef(viewMode);
+  const activeIslandDriveModeRef = useRef(activeIslandDriveMode);
+  const museumGyroOnRef = useRef(museumGyroOn);
+  const gyroInvertedRef = useRef(gyroInverted);
+  viewModeRef.current = viewMode;
+  activeIslandDriveModeRef.current = activeIslandDriveMode;
+  museumGyroOnRef.current = museumGyroOn;
+  gyroInvertedRef.current = gyroInverted;
+
+  // Single persistent global `deviceorientation` listener (gimbal-lock-free Three.js Quaternions)
+  // Stays mounted across Island <-> Museum transitions so iOS/Android permissions & readings never drop!
   useEffect(() => {
-    if (viewMode !== 'museum' || !museumGyroOn) {
-      museumEngineRef.current?.setGyroLook(false, 0, 0);
-      return;
-    }
-    museumGyroBaseRef.current = null;
     const onOrientation = (e: DeviceOrientationEvent) => {
       const angle = readScreenOrientationAngle();
-      const head = extractMuseumGyroHeadAngles(e.alpha, e.beta, e.gamma, angle);
-      if (!head) return;
-      museumGyroLastRef.current = head;
-      if (museumGyroBaseRef.current === null) {
-        museumGyroBaseRef.current = head;
+
+      // Always keep driving quaternion tilt fresh (even while inside Museum) for instant Museum -> Road return
+      const tiltRight = computeQuaternionGyroTiltRightDeg(e.alpha, e.beta, e.gamma, angle);
+      if (tiltRight !== null) {
+        lastGyroTiltRef.current = tiltRight;
       }
-      const delta = computeMuseumGyroHeadDelta(head, museumGyroBaseRef.current);
-      museumEngineRef.current?.setGyroLook(true, delta.yaw, delta.pitch);
+
+      if (viewModeRef.current === 'museum') {
+        if (!museumGyroOnRef.current) return;
+        const head = extractMuseumGyroHeadAngles(e.alpha, e.beta, e.gamma, angle);
+        if (!head) return;
+        museumGyroLastRef.current = head;
+        if (museumGyroBaseRef.current === null) {
+          museumGyroBaseRef.current = head;
+        }
+        const delta = computeMuseumGyroHeadDelta(head, museumGyroBaseRef.current);
+        museumEngineRef.current?.setGyroLook(true, delta.yaw, delta.pitch);
+        return;
+      }
+
+      if (activeIslandDriveModeRef.current === 'pedals_gyro' && tiltRight !== null) {
+        const steer = computeCalibratedGyroSteer(
+          tiltRight,
+          gyroZeroTiltRef.current,
+          GYRO_STEER_MAX_TILT_DEG,
+          GYRO_STEER_DEADZONE_DEG,
+          gyroInvertedRef.current
+        );
+        lastGyroSteerOutRef.current = steer;
+        document.body.dataset.gyroSteer = steer.toFixed(3);
+        document.body.dataset.gyroTiltDeg = tiltRight.toFixed(1);
+        engineRef.current?.setGyroSteer(true, steer);
+      }
     };
+
     const onScreenRotate = () => {
+      // Reset optional custom offset back to true physical horizon (0°) on orientation change
+      gyroZeroTiltRef.current = 0;
+      lastGyroSteerOutRef.current = 0;
       museumGyroBaseRef.current = null;
-      museumEngineRef.current?.setGyroLook(true, 0, 0);
+      if (viewModeRef.current === 'museum' && museumGyroOnRef.current) {
+        museumEngineRef.current?.setGyroLook(true, 0, 0);
+      } else if (viewModeRef.current === 'island' && activeIslandDriveModeRef.current === 'pedals_gyro') {
+        engineRef.current?.setGyroSteer(true, 0);
+      }
     };
+
     window.addEventListener('deviceorientation', onOrientation);
     window.addEventListener('orientationchange', onScreenRotate);
+    const screenOrient = typeof window !== 'undefined' ? window.screen?.orientation : undefined;
+    screenOrient?.addEventListener?.('change', onScreenRotate);
     return () => {
       window.removeEventListener('deviceorientation', onOrientation);
       window.removeEventListener('orientationchange', onScreenRotate);
-      museumEngineRef.current?.setGyroLook(false, 0, 0);
+      screenOrient?.removeEventListener?.('change', onScreenRotate);
     };
-  }, [viewMode, museumGyroOn, museumData]);
+  }, []);
+
+  // Sync engine gyro active flags cleanly when toggling Museum <-> Road, driveMode, or invert (without removing listener!)
+  useEffect(() => {
+    if (viewMode === 'museum') {
+      engineRef.current?.setGyroSteer(false, 0);
+      if (museumGyroOn) {
+        museumGyroBaseRef.current = null;
+      } else {
+        museumEngineRef.current?.setGyroLook(false, 0, 0);
+      }
+      return;
+    }
+
+    museumEngineRef.current?.setGyroLook(false, 0, 0);
+    if (activeIslandDriveMode === 'pedals_gyro') {
+      const steer = computeCalibratedGyroSteer(
+        lastGyroTiltRef.current,
+        gyroZeroTiltRef.current,
+        GYRO_STEER_MAX_TILT_DEG,
+        GYRO_STEER_DEADZONE_DEG,
+        gyroInverted
+      );
+      lastGyroSteerOutRef.current = steer;
+      document.body.dataset.gyroSteer = steer.toFixed(3);
+      engineRef.current?.setGyroSteer(true, steer);
+    } else {
+      lastGyroSteerOutRef.current = 0;
+      delete document.body.dataset.gyroSteer;
+      delete document.body.dataset.gyroTiltDeg;
+      engineRef.current?.setGyroSteer(false, 0);
+    }
+  }, [viewMode, activeIslandDriveMode, museumGyroOn, gyroInverted, museumData]);
 
   const handleToggleMuseumGyro = useCallback(
     async (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -1039,39 +1144,6 @@ export default function App() {
     []
   );
 
-  // On smartphone, never use the circular analog joypad for driving the car (default: Frecce + Pedali)
-  const activeIslandDriveMode: DriveControlMode =
-    isMobileLayout && driveMode === 'joypad' ? 'pedals_arrows' : driveMode;
-
-  // Orientation-aware calibrated Gyroscope listener (active in pedals_gyro mode)
-  useEffect(() => {
-    if (activeIslandDriveMode !== 'pedals_gyro' || viewMode !== 'island') {
-      engineRef.current?.setGyroSteer(false, 0);
-      return;
-    }
-    gyroZeroTiltRef.current = null;
-    const onOrientation = (e: DeviceOrientationEvent) => {
-      const angle = readScreenOrientationAngle();
-      const tiltRight = extractOrientedTiltRightDeg(e.beta, e.gamma, angle);
-      lastGyroTiltRef.current = tiltRight;
-      if (gyroZeroTiltRef.current === null) {
-        gyroZeroTiltRef.current = tiltRight;
-      }
-      const steer = computeCalibratedGyroSteer(tiltRight, gyroZeroTiltRef.current, 30, 4.0);
-      engineRef.current?.setGyroSteer(true, steer);
-    };
-    const onScreenRotate = () => {
-      gyroZeroTiltRef.current = null;
-      engineRef.current?.setGyroSteer(true, 0);
-    };
-    window.addEventListener('deviceorientation', onOrientation);
-    window.addEventListener('orientationchange', onScreenRotate);
-    return () => {
-      window.removeEventListener('deviceorientation', onOrientation);
-      window.removeEventListener('orientationchange', onScreenRotate);
-    };
-  }, [activeIslandDriveMode, viewMode]);
-
   const syncTouchButtonsToEngine = useCallback(() => {
     const b = touchButtonsRef.current;
     const steer = (b.right ? 1 : 0) - (b.left ? 1 : 0);
@@ -1096,7 +1168,8 @@ export default function App() {
     }
     touchButtonsRef.current = { left: false, right: false, gas: false, brake: false };
     engineRef.current?.setJoypad(0, 0, false);
-    gyroZeroTiltRef.current = null;
+    // Default to true physical horizon (0°); user can optionally tap ⌖ Centra to offset
+    gyroZeroTiltRef.current = 0;
     setDriveMode(next);
     try {
       localStorage.setItem(DRIVE_MODE_STORAGE_KEY, next);
@@ -1108,7 +1181,22 @@ export default function App() {
   const handleRecenterGyro = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
     e.currentTarget.blur();
     gyroZeroTiltRef.current = lastGyroTiltRef.current;
+    lastGyroSteerOutRef.current = 0;
+    document.body.dataset.gyroSteer = '0.000';
     engineRef.current?.setGyroSteer(true, 0);
+  }, []);
+
+  const handleToggleGyroInverted = useCallback((e?: React.MouseEvent<HTMLButtonElement>) => {
+    e?.currentTarget.blur();
+    setGyroInverted((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(GYRO_INVERT_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
   }, []);
 
   const handleGarageChange = (next: GarageConfig) => {
@@ -2049,7 +2137,7 @@ export default function App() {
                     {driveMode === 'pedals_gyro' && (
                       <div
                         data-testid="touch-gyro-controls"
-                        className="flex flex-col items-start gap-1.5 pointer-events-auto"
+                        className="flex items-center gap-1.5 pointer-events-auto"
                       >
                         <button
                           type="button"
@@ -2059,6 +2147,17 @@ export default function App() {
                         >
                           <Compass className="h-4 w-4" />
                           <span>⌖ Centra</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="btn-invert-gyro"
+                          aria-pressed={gyroInverted}
+                          onClick={handleToggleGyroInverted}
+                          className={`riso-btn px-2.5 py-2.5 text-xs font-extrabold ${
+                            gyroInverted ? '!bg-[#FFB511] !text-[#181818]' : ''
+                          }`}
+                        >
+                          ⇄ Inverti
                         </button>
                       </div>
                     )}
@@ -3094,14 +3193,27 @@ export default function App() {
                           <span className="opacity-65 text-[8px]">RETRO</span>
                         </button>
 
-                        <button
-                          type="button"
-                          data-testid="btn-recenter-gyro"
-                          onClick={handleRecenterGyro}
-                          className="riso-btn px-3 py-1.5 text-[10px] font-extrabold mb-2"
-                        >
-                          ⌖ Centra
-                        </button>
+                        <div className="flex flex-col items-center gap-1 mb-1">
+                          <button
+                            type="button"
+                            data-testid="btn-recenter-gyro"
+                            onClick={handleRecenterGyro}
+                            className="riso-btn px-3 py-1.5 text-[10px] font-extrabold"
+                          >
+                            ⌖ Centra
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="btn-invert-gyro"
+                            aria-pressed={gyroInverted}
+                            onClick={handleToggleGyroInverted}
+                            className={`riso-btn px-2.5 py-1 text-[9px] font-extrabold ${
+                              gyroInverted ? '!bg-[#FFB511] !text-[#181818]' : ''
+                            }`}
+                          >
+                            ⇄ Inverti{gyroInverted ? ' ✓' : ''}
+                          </button>
+                        </div>
 
                         <button
                           type="button"
@@ -3708,14 +3820,27 @@ export default function App() {
                         </button>
                       )}
                       {activeIslandDriveMode === 'pedals_gyro' && (
-                        <button
-                          type="button"
-                          data-testid="btn-recenter-gyro"
-                          onClick={handleRecenterGyro}
-                          className="riso-btn px-2.5 py-1 text-[10px] font-extrabold"
-                        >
-                          ⌖ Centra
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            data-testid="btn-recenter-gyro"
+                            onClick={handleRecenterGyro}
+                            className="riso-btn px-2.5 py-1 text-[10px] font-extrabold"
+                          >
+                            ⌖ Centra
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="btn-invert-gyro"
+                            aria-pressed={gyroInverted}
+                            onClick={handleToggleGyroInverted}
+                            className={`riso-btn px-2 py-1 text-[10px] font-extrabold ${
+                              gyroInverted ? '!bg-[#FFB511] !text-[#181818]' : ''
+                            }`}
+                          >
+                            ⇄ Inverti{gyroInverted ? ' ✓' : ''}
+                          </button>
+                        </div>
                       )}
                     </div>
 
@@ -3867,12 +3992,14 @@ export default function App() {
           themeStyle={themeStyle}
           garage={garage}
           driveMode={activeIslandDriveMode}
+          gyroInverted={gyroInverted}
           isMobile={isMobileLayout}
           hatUnlocked={hatUnlocked}
           onChange={handleGarageChange}
           onChangeDriveMode={(mode) => {
             void handleChangeDriveMode(mode);
           }}
+          onToggleGyroInverted={() => handleToggleGyroInverted()}
           onOpenRewards={() => setActiveModal('rewards')}
           onClose={() => setActiveModal(null)}
         />

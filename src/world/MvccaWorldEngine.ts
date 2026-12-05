@@ -32,6 +32,7 @@ import {
   getSurfaceType,
   gokartUnderpassFloorY,
   groundHeightAt,
+  isInBloccoCreativoSeaZone,
   isNearSchoolParking,
   isPointInGokartUnderpass,
   isPointInTunnel,
@@ -43,6 +44,8 @@ import {
   tunnelFloorHeightAt,
 } from './terrainMath';
 import {
+  BOLLARD_HIT_RADIUS_M,
+  BOLLARD_PENALTY_DURATION_S,
   CAR_MAX_CRUISE_SPEED_MS,
   UNDERPASS_BOOST_SPEED_MS,
   clampVerticalVelocitySpike,
@@ -53,6 +56,8 @@ import {
   nextStreetLampColor,
   resolveVehicleMaxSpeedKmh,
   stabilizeHighSpeedYawRate,
+  stepApexBollardPhysics,
+  triggerApexBollardHit,
 } from './vehiclePhysics';
 import { stepProgressiveSteering } from './controlCurves';
 import { RALLY_HEX, RISO_HEX, setInkEdgesVisible } from './materials';
@@ -307,6 +312,7 @@ export class MvccaWorldEngine {
   private heliTargetPos = new THREE.Vector3();
   private heliTargetYaw: number | null = null;
   private waterCooldown = 0;
+  private bollardPenaltyTimer = 0;
   private boingCooldown = 0;
   private cowCooldown = 0;
   private duckCooldown = 0;
@@ -2035,6 +2041,7 @@ export class MvccaWorldEngine {
     // 5. Interactive Tree Shakes/Surprises, Pole Vibration, Grass Bending, Trails, Dust, Splash, Wind, Fireworks, Remote Cars
     this.stepTreeAnimationsAndEffects(dt);
     this.stepPoleAnimations(dt);
+    this.stepApexBollards(dt);
     this.updateGrassBending(dt);
     if (this.themeStyle === 'riso' || this.confettiTrailUnlocked) {
       this.updateInkTrails();
@@ -2307,6 +2314,10 @@ export class MvccaWorldEngine {
     this.currentHasThrottle =
       canDrive && (Math.abs(accelInput) > 0.03 || this.turboActiveTimer > 0 || (inBoostZone && Math.hypot(this.chassisBody.velocity.x, this.chassisBody.velocity.z) > 8));
 
+    if (this.bollardPenaltyTimer > 0) {
+      this.bollardPenaltyTimer = Math.max(0, this.bollardPenaltyTimer - dt);
+    }
+
     const distFromGokartEdge = this.lapTracker.inZone
       ? distanceToGokartTrack(p.x, p.z).dist
       : undefined;
@@ -2317,6 +2328,7 @@ export class MvccaWorldEngine {
       onNorthBeachLaunch: onNorthRamp,
       surface: surf,
       distFromGokartEdge,
+      bollardPenaltyActive: this.bollardPenaltyTimer > 0,
       driveSpeedScale: this.config.driveSpeed,
       turboActive: this.turboActiveTimer > 0,
     });
@@ -2516,8 +2528,10 @@ export class MvccaWorldEngine {
       this.spawnSplash(p.x, WATER_LEVEL, p.z);
       audioSynth.playSplash();
       const safe = getNearestSafeShore(p.x, p.z);
+      const fromBloccoZone = isInBloccoCreativoSeaZone(p.x, p.z);
       this.waterCooldown = 4.0;
-      this.summonHelicopterAirlift(safe.x, safe.z);
+      // When rescued from the North "BLOCCO CREATIVO" sea zone, face smoothly toward the school piazza exit
+      this.summonHelicopterAirlift(safe.x, safe.z, fromBloccoZone ? 0 : undefined);
     }
   }
 
@@ -2539,9 +2553,15 @@ export class MvccaWorldEngine {
         this.heliTimer = 0;
       }
     } else if (this.heliPhase === 'carry') {
-      const t = Math.min(1, this.heliTimer / 1.35);
+      const horizDist = Math.hypot(
+        this.heliTargetPos.x - this.heliStartPos.x,
+        this.heliTargetPos.z - this.heliStartPos.z
+      );
+      const carryDuration = horizDist > 200 ? 1.85 : 1.35;
+      const t = Math.min(1, this.heliTimer / carryDuration);
       const smooth = t * t * (3 - 2 * t);
-      const arcLift = Math.sin(t * Math.PI) * 16;
+      const arcPeak = Math.max(16, Math.min(30, horizDist * 0.065));
+      const arcLift = Math.sin(t * Math.PI) * arcPeak;
       const cx = THREE.MathUtils.lerp(this.heliStartPos.x, this.heliTargetPos.x, smooth);
       const cy = THREE.MathUtils.lerp(this.heliStartPos.y, this.heliTargetPos.y, smooth) + arcLift;
       const cz = THREE.MathUtils.lerp(this.heliStartPos.z, this.heliTargetPos.z, smooth);
@@ -2932,6 +2952,40 @@ export class MvccaWorldEngine {
           phase: Math.random() * Math.PI * 2,
           life: 5.5,
         });
+      }
+    }
+  }
+
+  private stepApexBollards(dt: number): void {
+    const bollards = this.landmarks.apexBollards;
+    if (!bollards || bollards.length === 0) return;
+
+    const p = this.chassisBody.position;
+    const v = this.chassisBody.velocity;
+    const canHit = this.mode === 'playing' && this.heliPhase === 'idle' && !this.ridingFerris;
+
+    for (let i = 0; i < bollards.length; i++) {
+      const b = bollards[i];
+      if (canHit && !b.knocked) {
+        if (
+          Math.abs(p.y - b.homeY) < 2.2 &&
+          Math.hypot(p.x - b.homeX, p.z - b.homeZ) < BOLLARD_HIT_RADIUS_M
+        ) {
+          const seed = (i % 2 === 0 ? 1 : -1) * (0.6 + Math.random() * 0.8);
+          triggerApexBollardHit(b, p.x, p.z, v.x, v.z, seed);
+          // Apply 1.2s soft sand-like speed penalty (~25 km/h max) without bouncing the car
+          this.bollardPenaltyTimer = Math.max(this.bollardPenaltyTimer, BOLLARD_PENALTY_DURATION_S);
+          audioSynth.playBollardClack(Math.hypot(v.x, v.z));
+        }
+      }
+
+      if (b.knocked || b.popTimer > 0) {
+        const { scale } = stepApexBollardPhysics(b, dt, (x, z) =>
+          Math.max(WATER_LEVEL - 0.6, groundHeightAt(x, z))
+        );
+        b.group.position.set(b.x, b.y, b.z);
+        b.group.rotation.set(b.rotX, b.rotY, b.rotZ);
+        b.group.scale.setScalar(scale);
       }
     }
   }

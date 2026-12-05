@@ -27,6 +27,7 @@ import {
   computeGokartApexBollards,
   distanceToGokartTrack,
 } from './gokartTrack';
+import { ApexBollardPhysicsState } from './vehiclePhysics';
 import {
   FOOTBALL_BALL_COLORS,
   FOOTBALL_PITCH,
@@ -102,11 +103,16 @@ export interface PoleRig {
   colorHex: number;
 }
 
+export interface ApexBollardRig extends ApexBollardPhysicsState {
+  group: THREE.Group;
+}
+
 export interface LandmarksBuildResult {
   group: THREE.Group;
   staticColliders: CANNON.Body[];
   rubberColliders: CANNON.Body[];
   poleRigs: PoleRig[];
+  apexBollards: ApexBollardRig[];
   stations: GameStationMarker[];
   crystals: CrystalMarker[];
   signs: SignMarker[];
@@ -1586,17 +1592,20 @@ export function buildLandmarksAndProps(
     rubberColliders.push(tb);
   }
 
-  // Physical Anti-Cut Inner Apex Bollards / Cones ("Paletti / Birilli Fisici") along main Go-Kart corners
+  // Dynamic Fly-Away Inner Apex Bollards / Cones ("Paletti / Birilli") along main Go-Kart corners
+  // Zero physical bounce on vehicle (proximity detection in engine: launches bollard, applies 1.2s speed penalty, respawns after 10s)
   const bollardAccentMat = new THREE.MeshStandardMaterial({ color: 0xff6b1a, roughness: 0.42 });
   const bollardBandMat = new THREE.MeshStandardMaterial({ color: 0xfaf7f0, roughness: 0.35 });
   const bollardBaseMat = new THREE.MeshStandardMaterial({ color: 0x202226, roughness: 0.78 });
   const bollardBaseGeo = new THREE.BoxGeometry(0.68, 0.14, 0.68);
   const bollardPostGeo = new THREE.CylinderGeometry(0.14, 0.24, 1.05, 10);
   const bollardBandGeo = new THREE.CylinderGeometry(0.175, 0.205, 0.24, 10);
-  const apexBollards = computeGokartApexBollards();
-  for (const ab of apexBollards) {
+  const apexBollardPlacements = computeGokartApexBollards();
+  const apexBollards: ApexBollardRig[] = [];
+  for (const ab of apexBollardPlacements) {
     const bGrp = new THREE.Group();
-    bGrp.position.set(ab.x, GOKART_TRACK_Y + 0.04, ab.z);
+    const homeY = GOKART_TRACK_Y + 0.04;
+    bGrp.position.set(ab.x, homeY, ab.z);
     bGrp.rotation.y = ab.yaw;
 
     const base = new THREE.Mesh(bollardBaseGeo, bollardBaseMat);
@@ -1611,10 +1620,30 @@ export function buildLandmarksAndProps(
     bGrp.add(base, post, band);
     group.add(bGrp);
 
-    const bb = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
-    bb.addShape(new CANNON.Cylinder(0.28, 0.36, 1.15, 8));
-    bb.position.set(ab.x, GOKART_TRACK_Y + 0.58, ab.z);
-    rubberColliders.push(bb);
+    apexBollards.push({
+      group: bGrp,
+      homeX: ab.x,
+      homeY,
+      homeZ: ab.z,
+      homeYaw: ab.yaw,
+      knocked: false,
+      respawnTimer: 0,
+      popTimer: 0,
+      x: ab.x,
+      y: homeY,
+      z: ab.z,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      rotX: 0,
+      rotY: ab.yaw,
+      rotZ: 0,
+      angVx: 0,
+      angVy: 0,
+      angVz: 0,
+      groundY: GOKART_TRACK_Y,
+      bounces: 0,
+    });
   }
   void GOKART_ZONE_CENTER;
 
@@ -1981,6 +2010,7 @@ export function buildLandmarksAndProps(
     staticColliders,
     rubberColliders,
     poleRigs,
+    apexBollards,
     stations,
     crystals,
     signs,

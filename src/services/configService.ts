@@ -1,12 +1,15 @@
 import {
   GameId,
+  GarageConfig,
   GhigliottinaRound,
+  HatId,
   MvccaConfig,
   RewardItem,
   RewardType,
   RuotaPhrase,
   ThemeStyle,
   TimeMode,
+  VehicleId,
 } from '../types/config';
 
 export const RISO_PALETTE = {
@@ -30,6 +33,42 @@ export const VEHICLE_COLORS: { id: string; name: string; hex: string }[] = [
   { id: 'terracotta', name: 'Terracotta', hex: '#E85D4A' },
   { id: 'green', name: 'Verde Menta', hex: '#4DB870' },
 ];
+
+export const RANDOMIZABLE_VEHICLES: readonly VehicleId[] = [
+  'rally80',
+  'apecar',
+  'wacom',
+  'muukart',
+  'applemouse',
+];
+
+/** Unlocked roof accessories available for random first-visit assignment (excludes reward-locked crown). */
+export const RANDOMIZABLE_HATS: readonly HatId[] = [
+  'none',
+  'apple',
+  'chameleon',
+  'clown',
+  'horns',
+  'stylus',
+  'beret',
+  'antenna',
+];
+
+/**
+ * Generates a unique randomized vehicle, body color, and roof accessory for every brand-new visitor.
+ */
+export function generateRandomGarageConfig(rng: () => number = Math.random): GarageConfig {
+  const pick = <T,>(arr: readonly T[]): T => {
+    const raw = rng();
+    const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(0.9999999, raw)) : 0;
+    return arr[Math.floor(clamped * arr.length)] ?? arr[0];
+  };
+  return {
+    vehicle: pick(RANDOMIZABLE_VEHICLES),
+    color: pick(VEHICLE_COLORS).hex,
+    hat: pick(RANDOMIZABLE_HATS),
+  };
+}
 
 export const DEFAULT_REWARDS_LIST: RewardItem[] = [
   {

@@ -25,12 +25,18 @@ import {
   applyPlayerBumpToKart,
 } from './gokartAi';
 import {
+  GYRO_STEER_DEADZONE_DEG,
+  GYRO_STEER_MAX_TILT_DEG,
   applySoftJoypadCurve,
   computeCalibratedGyroSteer,
-  extractOrientedTiltRightDeg,
+  computeQuaternionGyroTiltRightDeg,
   stepProgressiveSteering,
 } from './controlCurves';
 import {
+  ApexBollardPhysicsState,
+  BOLLARD_PENALTY_DURATION_S,
+  BOLLARD_PENALTY_MAX_KMH,
+  BOLLARD_RESPAWN_SECONDS,
   ISLAND_LIMITER_SPEED_KMH,
   CAR_MAX_CRUISE_SPEED_KMH,
   UNDERPASS_BOOST_SPEED_KMH,
@@ -41,6 +47,8 @@ import {
   computeWheelFrictionSlip,
   resolveVehicleMaxSpeedKmh,
   stabilizeHighSpeedYawRate,
+  stepApexBollardPhysics,
+  triggerApexBollardHit,
 } from './vehiclePhysics';
 import {
   MUSEUM_COUPLE_MIN_SEPARATION,
@@ -50,14 +58,25 @@ import {
   computeStaggeredViewingSpot,
 } from './visitorScheduler';
 import {
+  BLOCCO_MONOLITH_POS,
   GOKART_UNDERPASS,
   NORTH_BEACH_RAMP,
+  PARKING_POS,
+  SCHOOL_HEIGHT,
+  getNearestSafeShore,
   gokartUnderpassFloorY,
+  isInBloccoCreativoSeaZone,
   isPointInGokartUnderpass,
   isPointInUnderpassBoostZone,
   isPointInWater,
   isInsideAnyRoundabout,
 } from './terrainMath';
+import {
+  RANDOMIZABLE_HATS,
+  RANDOMIZABLE_VEHICLES,
+  VEHICLE_COLORS,
+  generateRandomGarageConfig,
+} from '../services/configService';
 import { classifyViewportMode } from '../utils/viewportMode';
 import { audioSynth } from './audioSynth';
 
@@ -300,22 +319,53 @@ test('applySoftJoypadCurve zeroes radial deadzone, stays progressive mid-throw, 
   assert.ok(Math.abs(full.steer - 1) < 1e-6);
 });
 
-test('Gyro orientation extraction & calibrated steer honor 0/90/180/270 deg, +/-4 deg deadzone, and right-tilt = right-turn (-)', () => {
-  assert.equal(extractOrientedTiltRightDeg(15, 22, 0), 22);
-  assert.equal(extractOrientedTiltRightDeg(15, 22, 90), 15);
-  assert.equal(extractOrientedTiltRightDeg(15, 22, 180), -22);
-  assert.equal(extractOrientedTiltRightDeg(15, 22, 270), -15);
+test('Quaternion gyroscope tilt handles 0/90/180/270 deg without gimbal lock, uses ±3.5° deadzone, ±22° max, and invert toggle', () => {
+  assert.equal(GYRO_STEER_DEADZONE_DEG, 3.5);
+  assert.equal(GYRO_STEER_MAX_TILT_DEG, 22);
 
-  // Within +/- 4° deadzone -> 0
+  // Empty sensor frame returns null
+  assert.equal(computeQuaternionGyroTiltRightDeg(null, null, null, 0), null);
+
+  // Portrait (0°): right edge down (+gamma = +20°) => POSITIVE tiltDeg (~+20°), invariant to alpha yaw!
+  const p0 = computeQuaternionGyroTiltRightDeg(0, 0, 20, 0)!;
+  const p0Yaw = computeQuaternionGyroTiltRightDeg(137, 0, 20, 0)!;
+  assert.ok(Math.abs(p0 - 20) < 0.2, `Expected +20° in portrait 0°, got ${p0}`);
+  assert.ok(Math.abs(p0Yaw - p0) < 0.05, 'Tilt must be invariant to compass yaw alpha');
+
+  // Portrait upside-down (180°): right edge down (-gamma = -20°) => POSITIVE tiltDeg (~+20°)
+  const p180 = computeQuaternionGyroTiltRightDeg(0, 0, -20, 180)!;
+  assert.ok(Math.abs(p180 - 20) < 0.2, `Expected +20° in portrait 180°, got ${p180}`);
+
+  // Landscape-primary (90°, top points left, held upright gamma = -90°): right side (bottom) down => beta = +20° => +20°
+  const l90 = computeQuaternionGyroTiltRightDeg(0, 20, -90, 90)!;
+  assert.ok(Math.abs(l90 - 20) < 0.2, `Expected +20° in landscape 90°, got ${l90}`);
+
+  // Landscape-secondary (270°, top points right, held upright gamma = +90°): right side (top) down => beta = -20° => +20°
+  const l270 = computeQuaternionGyroTiltRightDeg(0, -20, 90, 270)!;
+  assert.ok(Math.abs(l270 - 20) < 0.2, `Expected +20° in landscape 270°, got ${l270}`);
+
+  // Neutral upright in landscape 90° and 270° => 0°
+  assert.ok(Math.abs(computeQuaternionGyroTiltRightDeg(42, 0, -90, 90)!) < 0.05);
+  assert.ok(Math.abs(computeQuaternionGyroTiltRightDeg(42, 0, 90, 270)!) < 0.05);
+
+  // Within ±3.5° deadzone => 0 steer
   assert.equal(computeCalibratedGyroSteer(10, 9), 0);
-  assert.equal(computeCalibratedGyroSteer(3.8, 0), 0);
-  assert.equal(computeCalibratedGyroSteer(-3.8, 0), 0);
+  assert.equal(computeCalibratedGyroSteer(3.4, 0), 0);
+  assert.equal(computeCalibratedGyroSteer(-3.4, 0), 0);
 
-  // Left tilt (-) steers left (+), right tilt (+) steers right (-) matching engine convention
-  const leftTilt = computeCalibratedGyroSteer(-20, 0);
-  const rightTilt = computeCalibratedGyroSteer(20, 0);
-  assert.ok(leftTilt > 0.3, `Tilting left should steer left (+), got ${leftTilt}`);
-  assert.ok(rightTilt < -0.3, `Tilting right should steer right (-), got ${rightTilt}`);
+  // Outside deadzone: right tilt (+) => NEGATIVE engine steer (turns right); left tilt (-) => POSITIVE steer (turns left)
+  const leftTilt = computeCalibratedGyroSteer(-14, 0);
+  const rightTilt = computeCalibratedGyroSteer(14, 0);
+  assert.ok(leftTilt > 0.35 && leftTilt < 0.8, `Expected progressive left steer, got ${leftTilt}`);
+  assert.ok(rightTilt < -0.35 && rightTilt > -0.8, `Expected progressive right steer, got ${rightTilt}`);
+
+  // Full lock comfortably reached at ±22°
+  assert.ok(Math.abs(computeCalibratedGyroSteer(22, 0) - -1) < 1e-6);
+  assert.ok(Math.abs(computeCalibratedGyroSteer(-22, 0) - 1) < 1e-6);
+
+  // Invert toggle flips final steering sign cleanly
+  assert.equal(computeCalibratedGyroSteer(14, 0, 22, 3.5, true), -rightTilt);
+  assert.equal(computeCalibratedGyroSteer(-22, 0, 22, 3.5, true), -1);
 });
 
 test('stepProgressiveSteering ramps smoothly on press and self-centers briskly on release', () => {
@@ -489,4 +539,126 @@ test('Museum visitors receive staggered viewing slots (±1.3m) and soft separati
     coupleDist >= MUSEUM_COUPLE_MIN_SEPARATION - 0.05 && coupleDist <= 1.05,
     `Expected couple spacing ~0.92m, got ${coupleDist.toFixed(2)}m`
   );
+});
+
+test('Go-Kart apex bollards launch dynamically, apply ~25 km/h speed penalty (1.2s), and respawn upright after 10s', () => {
+  assert.equal(BOLLARD_PENALTY_MAX_KMH, 25);
+  assert.equal(BOLLARD_PENALTY_DURATION_S, 1.2);
+  assert.equal(BOLLARD_RESPAWN_SECONDS, 10);
+
+  const b: ApexBollardPhysicsState = {
+    homeX: 12,
+    homeY: GOKART_TRACK_Y + 0.04,
+    homeZ: -210,
+    homeYaw: 0.4,
+    knocked: false,
+    respawnTimer: 0,
+    popTimer: 0,
+    x: 12,
+    y: GOKART_TRACK_Y + 0.04,
+    z: -210,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    rotX: 0,
+    rotY: 0.4,
+    rotZ: 0,
+    angVx: 0,
+    angVy: 0,
+    angVz: 0,
+    groundY: GOKART_TRACK_Y,
+    bounces: 0,
+  };
+
+  triggerApexBollardHit(b, 11, -211, 20, 0, 1);
+  assert.equal(b.knocked, true);
+  assert.equal(b.respawnTimer, 10);
+  assert.ok(b.vx > 8 && b.vy > 4, 'Bollard must fly forward and upward on impact');
+  assert.ok(Math.hypot(b.angVx, b.angVy, b.angVz) > 6, 'Bollard must tumble dynamically in air');
+
+  // Step 0.4s of flight: bollard moved well away from home and rotated
+  for (let i = 0; i < 8; i++) stepApexBollardPhysics(b, 0.05);
+  assert.ok(Math.hypot(b.x - b.homeX, b.z - b.homeZ) > 3.0);
+  assert.ok(Math.abs(b.rotZ) > 0.5 || Math.abs(b.rotX) > 0.5);
+
+  // Speed cap applies 25 km/h soft penalty on track asphalt while active, without overwriting slower 21 km/h sand
+  const asphaltPenalty = resolveVehicleMaxSpeedKmh({
+    inGokartZone: true,
+    inUnderpass: false,
+    onNorthBeachLaunch: false,
+    surface: 'road',
+    bollardPenaltyActive: true,
+  });
+  assert.equal(asphaltPenalty.maxKmh, 25);
+  assert.equal(asphaltPenalty.isBogged, true);
+
+  const sandPenalty = resolveVehicleMaxSpeedKmh({
+    inGokartZone: true,
+    inUnderpass: false,
+    onNorthBeachLaunch: false,
+    surface: 'sand',
+    distFromGokartEdge: 5,
+    bollardPenaltyActive: true,
+  });
+  assert.equal(sandPenalty.maxKmh, GOKART_OFFTRACK_SAND_MAX_KMH);
+
+  // After remaining 9.6s (total 10s), bollard automatically resets upright at home coordinates
+  let respawned = false;
+  for (let i = 0; i < 195; i++) {
+    const res = stepApexBollardPhysics(b, 0.05);
+    if (res.respawned) respawned = true;
+  }
+  assert.equal(respawned, true, 'Bollard must respawn after 10 seconds');
+  assert.equal(b.knocked, false);
+  assert.equal(b.x, b.homeX);
+  assert.equal(b.y, b.homeY);
+  assert.equal(b.z, b.homeZ);
+  assert.equal(b.rotY, b.homeYaw);
+
+  // Muted audioSynth stays strictly muted on plastic clack
+  audioSynth.setEnabled(false);
+  audioSynth.playBollardClack(18);
+  assert.equal(audioSynth.isMuted(), true);
+});
+
+test('Sea rescue near BLOCCO CREATIVO lands at MVCCA School parking piazza; other coasts return nearest shore', () => {
+  // Splash straight off North beach ramp toward BLOCCO CREATIVO
+  assert.equal(isInBloccoCreativoSeaZone(0, -408), true);
+  assert.equal(isInBloccoCreativoSeaZone(BLOCCO_MONOLITH_POS.x + 25, BLOCCO_MONOLITH_POS.z - 15), true);
+
+  const rescueNorth = getNearestSafeShore(0, -415);
+  assert.equal(rescueNorth.x, PARKING_POS.x);
+  assert.equal(rescueNorth.z, PARKING_POS.z);
+  assert.equal(rescueNorth.y, SCHOOL_HEIGHT + 1.5);
+
+  // South-East ocean rescue stays on nearest local shore (NOT school parking)
+  assert.equal(isInBloccoCreativoSeaZone(210, 210), false);
+  const rescueSE = getNearestSafeShore(210, 210);
+  assert.ok(rescueSE.x > 0 && rescueSE.z > 0, 'SE coast rescue should stay on SE shore');
+});
+
+test('generateRandomGarageConfig covers all 5 vehicles, colors, and unlocked roof accessories without reward-locked crown', () => {
+  const seenVehicles = new Set<string>();
+  const seenColors = new Set<string>();
+  const seenHats = new Set<string>();
+
+  for (let i = 0; i < 64; i++) {
+    const u = (i % 8) / 8 + 0.01;
+    const cfg = generateRandomGarageConfig(() => u);
+    seenVehicles.add(cfg.vehicle);
+    seenColors.add(cfg.color);
+    seenHats.add(cfg.hat);
+    assert.ok(RANDOMIZABLE_VEHICLES.includes(cfg.vehicle));
+    assert.ok(VEHICLE_COLORS.some((c) => c.hex === cfg.color));
+    assert.ok(RANDOMIZABLE_HATS.includes(cfg.hat));
+    assert.notEqual(cfg.hat, 'crown', 'Reward-locked crown must not be auto-assigned to new users');
+  }
+
+  for (const v of ['rally80', 'apecar', 'wacom', 'muukart', 'applemouse']) {
+    assert.ok(seenVehicles.has(v), `Expected randomizer to include vehicle ${v}`);
+  }
+  for (const h of ['none', 'apple', 'chameleon', 'clown', 'horns', 'stylus']) {
+    assert.ok(seenHats.has(h), `Expected randomizer to include hat ${h}`);
+  }
+  assert.equal(seenColors.size, VEHICLE_COLORS.length);
 });

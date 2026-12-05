@@ -12,6 +12,179 @@ export const GOKART_OFFTRACK_GRASS_MAX_KMH = 24;
 /** Only bog down off-track within 25m outside the Go-Kart circuit asphalt edge. */
 export const GOKART_RUNOFF_BOG_MARGIN_M = 25;
 
+/** Go-Kart inner-apex bollard ("birillo") hit constants: zero bounce, light speed penalty, 10s respawn. */
+export const BOLLARD_HIT_RADIUS_M = 1.6;
+export const BOLLARD_PENALTY_MAX_KMH = 25;
+export const BOLLARD_PENALTY_DURATION_S = 1.2;
+export const BOLLARD_RESPAWN_SECONDS = 10.0;
+
+export interface ApexBollardPhysicsState {
+  homeX: number;
+  homeY: number;
+  homeZ: number;
+  homeYaw: number;
+  knocked: boolean;
+  respawnTimer: number;
+  popTimer: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rotX: number;
+  rotY: number;
+  rotZ: number;
+  angVx: number;
+  angVy: number;
+  angVz: number;
+  groundY: number;
+  bounces: number;
+}
+
+/**
+ * Launches a Go-Kart apex bollard dynamically in the direction of vehicle impact without
+ * exerting any physical bounce back on the vehicle. Automatically arms the 10s respawn timer.
+ */
+export function triggerApexBollardHit(
+  b: ApexBollardPhysicsState,
+  carX: number,
+  carZ: number,
+  carVx: number,
+  carVz: number,
+  spinSeed = 1
+): void {
+  const carSpeed = Math.hypot(carVx, carVz);
+  let outX = b.homeX - carX;
+  let outZ = b.homeZ - carZ;
+  const outLen = Math.hypot(outX, outZ);
+  if (outLen > 1e-4) {
+    outX /= outLen;
+    outZ /= outLen;
+  } else {
+    outX = 0;
+    outZ = 1;
+  }
+
+  let dirX = outX;
+  let dirZ = outZ;
+  if (carSpeed > 1.2) {
+    const vnx = carVx / carSpeed;
+    const vnz = carVz / carSpeed;
+    // Blend 72% vehicle travel direction with 28% outward radial deflection for lively flying scatter
+    dirX = vnx * 0.72 + outX * 0.28;
+    dirZ = vnz * 0.72 + outZ * 0.28;
+    const dLen = Math.hypot(dirX, dirZ) || 1;
+    dirX /= dLen;
+    dirZ /= dLen;
+  }
+
+  const launchSpeed = Math.max(7.2, Math.min(26, carSpeed * 0.92 + 5.2));
+  const spinSign = spinSeed >= 0 ? 1 : -1;
+  const spinMag = 7.5 + Math.min(9.5, carSpeed * 0.34);
+
+  b.knocked = true;
+  b.respawnTimer = BOLLARD_RESPAWN_SECONDS;
+  b.popTimer = 0;
+  b.x = b.homeX;
+  b.y = b.homeY + 0.08;
+  b.z = b.homeZ;
+  b.vx = dirX * launchSpeed;
+  b.vy = 4.8 + Math.min(6.4, carSpeed * 0.22);
+  b.vz = dirZ * launchSpeed;
+  b.rotX = 0;
+  b.rotY = b.homeYaw;
+  b.rotZ = 0;
+  // Tumble head-over-heels away from the car plus lively twist
+  b.angVx = dirZ * spinMag;
+  b.angVy = spinSign * (4.5 + Math.abs(spinSeed) * 3.5);
+  b.angVz = -dirX * spinMag;
+  b.bounces = 0;
+}
+
+/**
+ * Steps a knocked Go-Kart apex bollard through ballistic flight, ground bounce, and 10s respawn.
+ * Returns the visual scale factor (1 upright, shrinks just before teleporting back, pops up smoothly).
+ */
+export function stepApexBollardPhysics(
+  b: ApexBollardPhysicsState,
+  dt: number,
+  sampleGroundY?: (x: number, z: number) => number
+): { respawned: boolean; scale: number } {
+  const safeDt = Math.max(0, Math.min(0.1, dt));
+  if (!b.knocked) {
+    if (b.popTimer > 0) {
+      b.popTimer = Math.max(0, b.popTimer - safeDt);
+      const t = 1 - b.popTimer / 0.28;
+      // Gentle elastic spring-in on respawn
+      const scale = 0.25 + 0.75 * (1 - Math.pow(1 - t, 3));
+      return { respawned: false, scale };
+    }
+    return { respawned: false, scale: 1 };
+  }
+
+  b.respawnTimer -= safeDt;
+  if (b.respawnTimer <= 0) {
+    b.knocked = false;
+    b.respawnTimer = 0;
+    b.popTimer = 0.28;
+    b.x = b.homeX;
+    b.y = b.homeY;
+    b.z = b.homeZ;
+    b.vx = 0;
+    b.vy = 0;
+    b.vz = 0;
+    b.rotX = 0;
+    b.rotY = b.homeYaw;
+    b.rotZ = 0;
+    b.angVx = 0;
+    b.angVy = 0;
+    b.angVz = 0;
+    b.bounces = 0;
+    return { respawned: true, scale: 0.25 };
+  }
+
+  // Ballistic arc with mild air drag
+  b.vy -= 21.5 * safeDt;
+  const airDrag = Math.exp(-0.32 * safeDt);
+  b.vx *= airDrag;
+  b.vz *= airDrag;
+
+  b.x += b.vx * safeDt;
+  b.y += b.vy * safeDt;
+  b.z += b.vz * safeDt;
+
+  b.rotX += b.angVx * safeDt;
+  b.rotY += b.angVy * safeDt;
+  b.rotZ += b.angVz * safeDt;
+
+  const floorY = (sampleGroundY ? sampleGroundY(b.x, b.z) : b.groundY) + 0.16;
+  if (b.y < floorY) {
+    b.y = floorY;
+    if (b.vy < -1.4 && b.bounces < 4) {
+      b.vy = -b.vy * 0.36;
+      b.vx *= 0.62;
+      b.vz *= 0.62;
+      b.angVx *= 0.6;
+      b.angVy *= 0.6;
+      b.angVz *= 0.6;
+      b.bounces++;
+    } else {
+      b.vy = 0;
+      const slideDrag = Math.exp(-6.5 * safeDt);
+      b.vx *= slideDrag;
+      b.vz *= slideDrag;
+      b.angVx *= slideDrag;
+      b.angVy *= slideDrag;
+      b.angVz *= slideDrag;
+    }
+  }
+
+  // Smooth shrink-out in the final 0.3s before popping back to home spot
+  const scale = b.respawnTimer < 0.3 ? Math.max(0.08, b.respawnTimer / 0.3) : 1;
+  return { respawned: false, scale };
+}
+
 export interface SpeedCapQuery {
   inGokartZone: boolean;
   inUnderpass: boolean;
@@ -19,6 +192,8 @@ export interface SpeedCapQuery {
   surface: 'road' | 'parking' | 'sand' | 'grass' | 'wheat' | 'water' | 'pond';
   /** Signed distance from Go-Kart asphalt edge in meters (<= 0 on asphalt, > 0 outside edge). */
   distFromGokartEdge?: number;
+  /** Temporary ~1.2s speed penalty (~25 km/h max) triggered after knocking a Go-Kart apex bollard. */
+  bollardPenaltyActive?: boolean;
   driveSpeedScale?: number;
   turboActive?: boolean;
 }
@@ -37,6 +212,7 @@ export function resolveVehicleMaxSpeedKmh({
   onNorthBeachLaunch,
   surface,
   distFromGokartEdge,
+  bollardPenaltyActive = false,
   driveSpeedScale = 1,
   turboActive = false,
 }: SpeedCapQuery): { maxKmh: number; limiterActive: boolean; isBogged: boolean } {
@@ -51,6 +227,8 @@ export function resolveVehicleMaxSpeedKmh({
     };
   }
 
+  let resolved: { maxKmh: number; limiterActive: boolean; isBogged: boolean };
+
   if (inGokartZone) {
     const isOffAsphalt = surface === 'sand' || surface === 'grass' || surface === 'wheat';
     const withinRunoffBand =
@@ -60,37 +238,47 @@ export function resolveVehicleMaxSpeedKmh({
 
     if (isOffAsphalt && withinRunoffBand) {
       if (surface === 'sand') {
-        return { maxKmh: GOKART_OFFTRACK_SAND_MAX_KMH, limiterActive: false, isBogged: true };
+        resolved = { maxKmh: GOKART_OFFTRACK_SAND_MAX_KMH, limiterActive: false, isBogged: true };
+      } else {
+        resolved = { maxKmh: GOKART_OFFTRACK_GRASS_MAX_KMH, limiterActive: false, isBogged: true };
       }
-      return { maxKmh: GOKART_OFFTRACK_GRASS_MAX_KMH, limiterActive: false, isBogged: true };
-    }
-    if (surface === 'water' || surface === 'pond') {
-      return { maxKmh: 18, limiterActive: false, isBogged: true };
-    }
-    if (isOffAsphalt && !withinRunoffBand) {
+    } else if (surface === 'water' || surface === 'pond') {
+      resolved = { maxKmh: 18, limiterActive: false, isBogged: true };
+    } else if (isOffAsphalt && !withinRunoffBand) {
       // Far open infield / meadow (> 25m from track edges): normal island meadow speed (no slow bog!)
       const farMult = surface === 'sand' ? 0.82 : 1.0;
-      return {
+      resolved = {
         maxKmh: ISLAND_LIMITER_SPEED_KMH * scale * farMult * turboMult,
         limiterActive: false,
         isBogged: false,
       };
+    } else {
+      resolved = {
+        maxKmh: CAR_MAX_CRUISE_SPEED_KMH * scale * turboMult,
+        limiterActive: false,
+        isBogged: false,
+      };
     }
-    return {
-      maxKmh: CAR_MAX_CRUISE_SPEED_KMH * scale * turboMult,
-      limiterActive: false,
+  } else {
+    // Normal island driving: full 75 km/h on roads AND normal grass/wheat meadows (zero 20 km/h bog!)
+    const islandOffroadMult =
+      surface === 'sand' ? 0.82 : surface === 'water' || surface === 'pond' ? 0.45 : 1.0;
+    resolved = {
+      maxKmh: ISLAND_LIMITER_SPEED_KMH * scale * islandOffroadMult * turboMult,
+      limiterActive: true,
       isBogged: false,
     };
   }
 
-  // Normal island driving: full 75 km/h on roads AND normal grass/wheat meadows (zero 20 km/h bog!)
-  const islandOffroadMult =
-    surface === 'sand' ? 0.82 : surface === 'water' || surface === 'pond' ? 0.45 : 1.0;
-  return {
-    maxKmh: ISLAND_LIMITER_SPEED_KMH * scale * islandOffroadMult * turboMult,
-    limiterActive: true,
-    isBogged: false,
-  };
+  if (bollardPenaltyActive && resolved.maxKmh > BOLLARD_PENALTY_MAX_KMH) {
+    return {
+      maxKmh: BOLLARD_PENALTY_MAX_KMH,
+      limiterActive: resolved.limiterActive,
+      isBogged: true,
+    };
+  }
+
+  return resolved;
 }
 
 /**

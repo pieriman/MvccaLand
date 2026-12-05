@@ -818,12 +818,30 @@ export function getSurfaceType(x: number, z: number): SurfaceType {
   return 'grass';
 }
 
+/**
+ * Returns true when a point lies in the North Sea zone in front of or around the giant
+ * "BLOCCO CREATIVO" monolith (e.g. after launching off the North beach ramp).
+ */
+export function isInBloccoCreativoSeaZone(x: number, z: number): boolean {
+  const dx = x - BLOCCO_MONOLITH_POS.x;
+  const dz = z - BLOCCO_MONOLITH_POS.z;
+  if (Math.hypot(dx, dz) <= 140) return true;
+  return z <= -365 && Math.abs(dx) <= 135;
+}
+
 export function getNearestSafeShore(x: number, z: number): { x: number; y: number; z: number } {
   if (isPointInPond(x, z)) {
     const angle = Math.atan2(z - POND_CENTER.z, x - POND_CENTER.x);
     const sx = POND_CENTER.x + Math.cos(angle) * (POND_RADIUS + 7);
     const sz = POND_CENTER.z + Math.sin(angle) * (POND_RADIUS + 7);
     return { x: sx, y: groundHeightAt(sx, sz) + 1.5, z: sz };
+  }
+  if (isInBloccoCreativoSeaZone(x, z)) {
+    return {
+      x: PARKING_POS.x,
+      y: SCHOOL_HEIGHT + 1.5,
+      z: PARKING_POS.z,
+    };
   }
   const angle = Math.atan2(z, x);
   const coastR = islandCoastRadius(angle);
