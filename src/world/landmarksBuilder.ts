@@ -24,12 +24,13 @@ import {
   GOKART_TRACK_WIDTH,
   GOKART_TRACK_Y,
   GOKART_ZONE_CENTER,
+  computeGokartApexBollards,
   distanceToGokartTrack,
 } from './gokartTrack';
 import {
   FOOTBALL_BALL_COLORS,
   FOOTBALL_PITCH,
-  isInsideFootballPitch,
+  mapBallColorForTheme,
 } from './footballPitch';
 import {
   RALLY_HEX,
@@ -38,6 +39,7 @@ import {
   createBannerTexture,
   createRisoColorDensityBarTexture,
   createRisoColorWheelTexture,
+  createRisoStippleTexture,
   createSignTexture,
   createStripedAwningTexture,
 } from './materials';
@@ -231,7 +233,10 @@ function buildLetterMesh(letter: BlockLetter, colorHex: number): THREE.Group {
   return g;
 }
 
-function buildTuscanFarmhouse(rotY: number, isSoftwareGl: boolean): THREE.Group {
+function buildTuscanFarmhouse(
+  rotY: number,
+  isSoftwareGl: boolean
+): { group: THREE.Group; applyTheme: (isRiso: boolean) => void } {
   const g = new THREE.Group();
   g.rotation.y = rotY;
   const stoneMat = new THREE.MeshStandardMaterial({ color: 0xe6d4b5, roughness: 0.9 });
@@ -243,33 +248,47 @@ function buildTuscanFarmhouse(rotY: number, isSoftwareGl: boolean): THREE.Group 
   body.position.y = 2.7;
   body.castShadow = !isSoftwareGl;
   body.receiveShadow = !isSoftwareGl;
+  addInkEdges(body);
   g.add(body);
 
-  // Pitched terracotta roof prism using ConeGeometry(4-sided) or sloped slabs
+  // Pitched terracotta roof prism
   const roofL = new THREE.Mesh(new THREE.BoxGeometry(11.4, 0.42, 5.2), roofMat);
   roofL.position.set(0, 6.2, -2.15);
   roofL.rotation.x = 0.44;
   roofL.castShadow = !isSoftwareGl;
+  addInkEdges(roofL);
   g.add(roofL);
 
   const roofR = new THREE.Mesh(new THREE.BoxGeometry(11.4, 0.42, 5.2), roofMat);
   roofR.position.set(0, 6.2, 2.15);
   roofR.rotation.x = -0.44;
   roofR.castShadow = !isSoftwareGl;
+  addInkEdges(roofR);
   g.add(roofR);
 
-  // Wooden barn door + green shutters
+  // Wooden barn door + green/teal shutters
   const door = new THREE.Mesh(new THREE.BoxGeometry(2.1, 3.0, 0.25), woodMat);
   door.position.set(0, 1.5, 4.15);
+  addInkEdges(door);
   g.add(door);
 
   for (const wx of [-3.2, 3.2]) {
     const win = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.4, 0.22), shutterMat);
     win.position.set(wx, 3.4, 4.15);
+    addInkEdges(win);
     g.add(win);
   }
 
-  return g;
+  const applyTheme = (isRiso: boolean) => {
+    stoneMat.color.setHex(isRiso ? RISO_HEX.paper : 0xe6d4b5);
+    stoneMat.roughness = isRiso ? 0.78 : 0.9;
+    roofMat.color.setHex(isRiso ? RISO_HEX.pink : 0xc85b42);
+    roofMat.roughness = isRiso ? 0.72 : 0.78;
+    shutterMat.color.setHex(isRiso ? RISO_HEX.teal : 0x4b7454);
+    woodMat.color.setHex(isRiso ? RISO_HEX.ink : 0x6f4e37);
+  };
+
+  return { group: g, applyTheme };
 }
 
 export function buildLandmarksAndProps(
@@ -403,8 +422,15 @@ export function buildLandmarksAndProps(
     title: 'Terminale Segreto Enigma A',
   });
 
-  // Physical Jump Ramp #1 near Studio/Risograph Plaza
-  const addStuntRamp = (rampX: number, rampZ: number, rotY: number, colorHex: number) => {
+  // Physical Jump Ramp #1 & #2
+  const stuntRampMats: { mat: THREE.MeshStandardMaterial; rallyHex: number; risoHex: number }[] = [];
+  const addStuntRamp = (
+    rampX: number,
+    rampZ: number,
+    rotY: number,
+    rallyHex: number,
+    risoHex: number
+  ) => {
     const rampY = groundHeightAt(rampX, rampZ);
     const rampLen = 9.5;
     const rampW = 6.4;
@@ -412,7 +438,8 @@ export function buildLandmarksAndProps(
     const rampAngle = Math.atan2(rampH, rampLen);
     const rampHyp = Math.hypot(rampLen, rampH);
 
-    const mat = new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.48 });
+    const mat = new THREE.MeshStandardMaterial({ color: rallyHex, roughness: 0.48 });
+    stuntRampMats.push({ mat, rallyHex, risoHex });
     const rampMesh = new THREE.Mesh(new THREE.BoxGeometry(rampW, 0.4, rampHyp), mat);
     rampMesh.position.set(rampX, rampY + rampH * 0.42, rampZ);
     rampMesh.rotation.order = 'YXZ';
@@ -429,15 +456,17 @@ export function buildLandmarksAndProps(
     staticColliders.push(rampBody);
   };
 
-  addStuntRamp(rx + 14, rz + 14, 0, RISO_HEX.yellow);
-  addStuntRamp(26, 108, 0.25, 0xe85d4a); // Stunt ramp #2 on South Meadow!
+  addStuntRamp(rx + 14, rz + 14, 0, 0xf2b531, RISO_HEX.yellow);
+  addStuntRamp(26, 108, 0.25, 0xe85d4a, RISO_HEX.pink); // Stunt ramp #2 on South Meadow!
 
   // Giant Pushable Ball centered on the Football Pitch center spot (with 6-color respawn support)
   const ballX = FOOTBALL_PITCH.centerX;
   const ballZ = FOOTBALL_PITCH.centerZ;
   const ballY = FOOTBALL_PITCH.groundY + FOOTBALL_PITCH.ballRadius + 0.05;
+  let currentBallRawHex = FOOTBALL_BALL_COLORS[0];
+  let currentThemeStyle: ThemeStyle = 'rally';
   const giantBallMat = new THREE.MeshStandardMaterial({
-    color: FOOTBALL_BALL_COLORS[0],
+    color: currentBallRawHex,
     roughness: 0.36,
     metalness: 0.06,
   });
@@ -463,10 +492,12 @@ export function buildLandmarksAndProps(
     initialQuat: new CANNON.Quaternion(),
   };
   const setGiantBallColor = (hex: number) => {
-    giantBallMat.color.setHex(hex);
+    currentBallRawHex = hex;
+    giantBallMat.color.setHex(mapBallColorForTheme(hex, currentThemeStyle));
   };
 
   // Football Pitch ("Campo da Calcio MVCCA") 44m x 28m around the Giant Ball + 2 White Goals (1.5x ball height = 6.6m)
+  let applyFootballPitchTheme!: (isRiso: boolean) => void;
   {
     const pitchGroup = new THREE.Group();
     const pxC = FOOTBALL_PITCH.centerX;
@@ -475,7 +506,24 @@ export function buildLandmarksAndProps(
     const halfL = FOOTBALL_PITCH.lengthX * 0.5;
     const halfW = FOOTBALL_PITCH.widthZ * 0.5;
 
-    // Alternating subtle green turf bands so the pitch reads crisply from ground & sky
+    const turfRisoTexA = createRisoStippleTexture(
+      '#2E8B78',
+      'rgba(250, 247, 240, 0.34)',
+      'rgba(24, 24, 24, 0.20)',
+      maxAniso,
+      2,
+      4
+    );
+    const turfRisoTexB = createRisoStippleTexture(
+      '#FAF7F0',
+      'rgba(46, 139, 120, 0.62)',
+      'rgba(255, 72, 176, 0.24)',
+      maxAniso,
+      2,
+      4
+    );
+
+    // Alternating subtle green turf bands in Rally; crisp Teal/Ivory RISO stipple turf in RISO
     const turfMatA = new THREE.MeshBasicMaterial({
       color: 0x4db870,
       transparent: true,
@@ -557,24 +605,29 @@ export function buildLandmarksAndProps(
 
     // Two Large White Goals at x = centerX ± lengthX/2 (Goal height = 6.6m = 1.5x ball diameter)
     const postMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.35 });
-    const netCanvas = document.createElement('canvas');
-    netCanvas.width = 64;
-    netCanvas.height = 64;
-    const nCtx = netCanvas.getContext('2d')!;
-    nCtx.clearRect(0, 0, 64, 64);
-    nCtx.strokeStyle = 'rgba(255,255,255,0.82)';
-    nCtx.lineWidth = 4;
-    nCtx.strokeRect(0, 0, 64, 64);
-    nCtx.beginPath();
-    nCtx.moveTo(32, 0);
-    nCtx.lineTo(32, 64);
-    nCtx.moveTo(0, 32);
-    nCtx.lineTo(64, 32);
-    nCtx.stroke();
-    const netTex = new THREE.CanvasTexture(netCanvas);
-    netTex.wrapS = THREE.RepeatWrapping;
-    netTex.wrapT = THREE.RepeatWrapping;
-    netTex.repeat.set(6, 4);
+    const buildGoalNetTex = (strokeStyle: string) => {
+      const netCanvas = document.createElement('canvas');
+      netCanvas.width = 64;
+      netCanvas.height = 64;
+      const nCtx = netCanvas.getContext('2d')!;
+      nCtx.clearRect(0, 0, 64, 64);
+      nCtx.strokeStyle = strokeStyle;
+      nCtx.lineWidth = 4;
+      nCtx.strokeRect(0, 0, 64, 64);
+      nCtx.beginPath();
+      nCtx.moveTo(32, 0);
+      nCtx.lineTo(32, 64);
+      nCtx.moveTo(0, 32);
+      nCtx.lineTo(64, 32);
+      nCtx.stroke();
+      const tex = new THREE.CanvasTexture(netCanvas);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(6, 4);
+      return tex;
+    };
+    const netTex = buildGoalNetTex('rgba(255,255,255,0.82)');
+    const netRisoTex = buildGoalNetTex('rgba(24,24,24,0.88)');
     const netMat = new THREE.MeshBasicMaterial({
       map: netTex,
       transparent: true,
@@ -598,7 +651,7 @@ export function buildLandmarksAndProps(
       const goalGrp = new THREE.Group();
       goalGrp.position.set(gx, FOOTBALL_PITCH.groundY, pzC);
 
-      // Front posts & crossbar
+      // Front & rear posts + depth struts
       for (const sz of [-gW * 0.5, gW * 0.5]) {
         const post = new THREE.Mesh(postGeo, postMat);
         post.position.set(0, gH * 0.5, sz);
@@ -607,12 +660,15 @@ export function buildLandmarksAndProps(
 
         const backPost = new THREE.Mesh(postGeo, postMat);
         backPost.position.set(outDir * gD, gH * 0.5, sz);
+        addInkEdges(backPost, 28);
         goalGrp.add(backPost);
 
         const topStrut = new THREE.Mesh(depthStrutGeo, postMat);
         topStrut.position.set(outDir * gD * 0.5, gH, sz);
+        addInkEdges(topStrut, 28);
         const botStrut = new THREE.Mesh(depthStrutGeo, postMat);
         botStrut.position.set(outDir * gD * 0.5, 0.14, sz);
+        addInkEdges(botStrut, 28);
         goalGrp.add(topStrut, botStrut);
 
         // Physics post collider
@@ -627,6 +683,7 @@ export function buildLandmarksAndProps(
       addInkEdges(crossbar, 28);
       const backTopBar = new THREE.Mesh(barGeo, postMat);
       backTopBar.position.set(outDir * gD, gH, 0);
+      addInkEdges(backTopBar, 28);
       goalGrp.add(crossbar, backTopBar);
 
       // Crossbar physics collider
@@ -662,6 +719,42 @@ export function buildLandmarksAndProps(
     }
 
     group.add(pitchGroup);
+
+    applyFootballPitchTheme = (isRiso: boolean) => {
+      if (isRiso) {
+        turfMatA.color.setHex(0xffffff);
+        turfMatA.map = turfRisoTexA;
+        turfMatA.opacity = 0.82;
+        turfMatA.needsUpdate = true;
+
+        turfMatB.color.setHex(0xffffff);
+        turfMatB.map = turfRisoTexB;
+        turfMatB.opacity = 0.8;
+        turfMatB.needsUpdate = true;
+
+        postMat.color.setHex(RISO_HEX.paper);
+        postMat.roughness = 0.72;
+        netMat.map = netRisoTex;
+        netMat.opacity = 0.84;
+        netMat.needsUpdate = true;
+      } else {
+        turfMatA.color.setHex(0x4db870);
+        turfMatA.map = null;
+        turfMatA.opacity = 0.26;
+        turfMatA.needsUpdate = true;
+
+        turfMatB.color.setHex(0x3aa35c);
+        turfMatB.map = null;
+        turfMatB.opacity = 0.28;
+        turfMatB.needsUpdate = true;
+
+        postMat.color.setHex(0xffffff);
+        postMat.roughness = 0.35;
+        netMat.map = netTex;
+        netMat.opacity = 0.72;
+        netMat.needsUpdate = true;
+      }
+    };
   }
 
   // ============================================================================
@@ -1407,6 +1500,11 @@ export function buildLandmarksAndProps(
   group.add(gantry);
 
   // 2 Tiered Spectator Grandstands ("Tribune") overlooking the Start/Finish straight
+  const standThemeRefs: {
+    frameMat: THREE.MeshStandardMaterial;
+    canopyMat: THREE.MeshStandardMaterial;
+    seatMats: { mat: THREE.MeshStandardMaterial; risoHex: number; rallyHex: number }[];
+  }[] = [];
   const buildGrandstand = (gx: number, gz: number, rotY: number) => {
     const gy = groundHeightAt(gx, gz);
     const stand = new THREE.Group();
@@ -1414,12 +1512,15 @@ export function buildLandmarksAndProps(
     stand.rotation.y = rotY;
 
     const frameMat = new THREE.MeshStandardMaterial({ color: 0x2e3440, roughness: 0.65 });
-    const seatPalette = [0xe1392d, 0xfaf7f0, 0x0078bf, 0xffb511];
+    const rallySeatPalette = [0xe1392d, 0xfaf7f0, 0x0078bf, 0xffb511];
+    const risoSeatPalette = [RISO_HEX.pink, RISO_HEX.paper, RISO_HEX.blue, RISO_HEX.yellow];
+    const seatMats: { mat: THREE.MeshStandardMaterial; risoHex: number; rallyHex: number }[] = [];
     for (let row = 0; row < 4; row++) {
-      const bench = new THREE.Mesh(
-        new THREE.BoxGeometry(16, 0.72, 1.3),
-        new THREE.MeshStandardMaterial({ color: seatPalette[row % seatPalette.length], roughness: 0.52 })
-      );
+      const rallyHex = rallySeatPalette[row % rallySeatPalette.length];
+      const risoHex = risoSeatPalette[row % risoSeatPalette.length];
+      const seatMat = new THREE.MeshStandardMaterial({ color: rallyHex, roughness: 0.52 });
+      seatMats.push({ mat: seatMat, risoHex, rallyHex });
+      const bench = new THREE.Mesh(new THREE.BoxGeometry(16, 0.72, 1.3), seatMat);
       bench.position.set(0, 0.55 + row * 0.72, -1.8 + row * 1.15);
       bench.castShadow = !isSoftwareGl;
       addInkEdges(bench);
@@ -1428,15 +1529,14 @@ export function buildLandmarksAndProps(
     const backWall = new THREE.Mesh(new THREE.BoxGeometry(16.2, 4.4, 0.4), frameMat);
     backWall.position.set(0, 2.2, 2.35);
     addInkEdges(backWall);
-    const canopy = new THREE.Mesh(
-      new THREE.BoxGeometry(16.6, 0.25, 6.2),
-      new THREE.MeshStandardMaterial({ color: 0xf4efe3, roughness: 0.65 })
-    );
+    const canopyMat = new THREE.MeshStandardMaterial({ color: 0xf4efe3, roughness: 0.65 });
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(16.6, 0.25, 6.2), canopyMat);
     canopy.position.set(0, 4.65, 0.15);
     canopy.rotation.x = 0.12;
     addInkEdges(canopy);
     stand.add(backWall, canopy);
     group.add(stand);
+    standThemeRefs.push({ frameMat, canopyMat, seatMats });
 
     const sb = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
     sb.addShape(new CANNON.Box(new CANNON.Vec3(8.2, 2.2, 2.8)));
@@ -1485,17 +1585,54 @@ export function buildLandmarksAndProps(
     tb.quaternion.setFromEuler(0, rot, 0);
     rubberColliders.push(tb);
   }
+
+  // Physical Anti-Cut Inner Apex Bollards / Cones ("Paletti / Birilli Fisici") along main Go-Kart corners
+  const bollardAccentMat = new THREE.MeshStandardMaterial({ color: 0xff6b1a, roughness: 0.42 });
+  const bollardBandMat = new THREE.MeshStandardMaterial({ color: 0xfaf7f0, roughness: 0.35 });
+  const bollardBaseMat = new THREE.MeshStandardMaterial({ color: 0x202226, roughness: 0.78 });
+  const bollardBaseGeo = new THREE.BoxGeometry(0.68, 0.14, 0.68);
+  const bollardPostGeo = new THREE.CylinderGeometry(0.14, 0.24, 1.05, 10);
+  const bollardBandGeo = new THREE.CylinderGeometry(0.175, 0.205, 0.24, 10);
+  const apexBollards = computeGokartApexBollards();
+  for (const ab of apexBollards) {
+    const bGrp = new THREE.Group();
+    bGrp.position.set(ab.x, GOKART_TRACK_Y + 0.04, ab.z);
+    bGrp.rotation.y = ab.yaw;
+
+    const base = new THREE.Mesh(bollardBaseGeo, bollardBaseMat);
+    base.position.y = 0.07;
+    addInkEdges(base, 28);
+    const post = new THREE.Mesh(bollardPostGeo, bollardAccentMat);
+    post.position.y = 0.62;
+    post.castShadow = !isSoftwareGl;
+    addInkEdges(post, 28);
+    const band = new THREE.Mesh(bollardBandGeo, bollardBandMat);
+    band.position.y = 0.72;
+    bGrp.add(base, post, band);
+    group.add(bGrp);
+
+    const bb = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+    bb.addShape(new CANNON.Cylinder(0.28, 0.36, 1.15, 8));
+    bb.position.set(ab.x, GOKART_TRACK_Y + 0.58, ab.z);
+    rubberColliders.push(bb);
+  }
   void GOKART_ZONE_CENTER;
 
   // ============================================================================
   // 8c. COLOSSAL (+300%) 3D YELLOW "BLOCCO CREATIVO" MONOLITH + SEA FOAM + BEACH JUMP RAMP
   // ============================================================================
   const monolithFoam = buildBloccoCreativoMonolith(group, staticColliders, isSoftwareGl);
-  buildNorthBeachJumpRamp(group, staticColliders, isSoftwareGl);
+  const applyBeachRampTheme = buildNorthBeachJumpRamp(
+    group,
+    staticColliders,
+    isSoftwareGl,
+    maxAniso
+  );
 
   // ============================================================================
   // 8. 2 LOW-POLY TUSCAN FARMHOUSES / BARNS ("CASCINE")
   // ============================================================================
+  const farmhouseThemeCallbacks: ((isRiso: boolean) => void)[] = [];
   const farmhouses: [number, number, number][] = [
     [-94, 72, 0.4],
     [82, -82, -0.55],
@@ -1503,8 +1640,9 @@ export function buildLandmarksAndProps(
   for (const [fx, fz, rotY] of farmhouses) {
     const fy = groundHeightAt(fx, fz);
     const farm = buildTuscanFarmhouse(rotY, isSoftwareGl);
-    farm.position.set(fx, fy, fz);
-    group.add(farm);
+    farm.group.position.set(fx, fy, fz);
+    group.add(farm.group);
+    farmhouseThemeCallbacks.push(farm.applyTheme);
 
     const fBody = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
     fBody.addShape(new CANNON.Box(new CANNON.Vec3(5.3, 3.0, 4.2)));
@@ -1758,6 +1896,7 @@ export function buildLandmarksAndProps(
 
   const applyTheme = (theme: ThemeStyle) => {
     const isRiso = theme === 'riso';
+    currentThemeStyle = theme;
     risoExtrasGroup.visible = isRiso;
     rallyExtrasGroup.visible = !isRiso;
 
@@ -1767,11 +1906,62 @@ export function buildLandmarksAndProps(
     if (isRiso) {
       ferrisRimMat.color.setHex(RISO_HEX.pink);
       ferrisLegMat.color.setHex(RISO_HEX.ink);
-      plazaMat.color.setHex(RISO_HEX.sand);
+      plazaMat.color.setHex(RISO_HEX.paper);
     } else {
       ferrisRimMat.color.setHex(0xd99b38);
       ferrisLegMat.color.setHex(0x47494e);
       plazaMat.color.setHex(0xc9b489);
+    }
+
+    // Stunt ramps
+    for (const sr of stuntRampMats) {
+      sr.mat.color.setHex(isRiso ? sr.risoHex : sr.rallyHex);
+      sr.mat.roughness = isRiso ? 0.72 : 0.48;
+    }
+
+    // Giant football + pitch turf + goals + nets
+    giantBallMat.color.setHex(mapBallColorForTheme(currentBallRawHex, theme));
+    giantBallMat.roughness = isRiso ? 0.72 : 0.36;
+    giantBallMat.metalness = isRiso ? 0.02 : 0.06;
+    applyFootballPitchTheme(isRiso);
+
+    // Go-Kart gantry, lights, grandstands & tire barriers
+    gantrySteelMat.color.setHex(isRiso ? RISO_HEX.ink : 0x262932);
+    gantrySteelMat.roughness = isRiso ? 0.72 : 0.52;
+    gantrySteelMat.metalness = isRiso ? 0.05 : 0.3;
+    lightRedMat.color.setHex(isRiso ? RISO_HEX.pink : 0xff2b2b);
+    lightRedMat.emissive.setHex(isRiso ? RISO_HEX.pink : 0xff2b2b);
+    lightGreenMat.color.setHex(isRiso ? RISO_HEX.teal : 0x34d399);
+    lightGreenMat.emissive.setHex(isRiso ? RISO_HEX.teal : 0x34d399);
+
+    for (const st of standThemeRefs) {
+      st.frameMat.color.setHex(isRiso ? RISO_HEX.ink : 0x2e3440);
+      st.frameMat.roughness = isRiso ? 0.74 : 0.65;
+      st.canopyMat.color.setHex(isRiso ? RISO_HEX.paper : 0xf4efe3);
+      st.canopyMat.roughness = isRiso ? 0.78 : 0.65;
+      for (const sm of st.seatMats) {
+        sm.mat.color.setHex(isRiso ? sm.risoHex : sm.rallyHex);
+        sm.mat.roughness = isRiso ? 0.72 : 0.52;
+      }
+    }
+
+    tireMat.color.setHex(isRiso ? RISO_HEX.ink : 0x202226);
+    tireMat.roughness = isRiso ? 0.78 : 0.85;
+    tireRedMat.color.setHex(isRiso ? RISO_HEX.pink : 0xe1392d);
+    tireRedMat.roughness = isRiso ? 0.72 : 0.62;
+    tireWhiteMat.color.setHex(RISO_HEX.paper);
+    tireWhiteMat.roughness = isRiso ? 0.75 : 0.62;
+
+    bollardAccentMat.color.setHex(isRiso ? RISO_HEX.pink : 0xff6b1a);
+    bollardAccentMat.roughness = isRiso ? 0.68 : 0.42;
+    bollardBandMat.color.setHex(isRiso ? RISO_HEX.yellow : 0xfaf7f0);
+    bollardBaseMat.color.setHex(isRiso ? RISO_HEX.ink : 0x202226);
+
+    // Monolith sea foam, beach jump ramp & Tuscan farmhouses
+    monolithFoam.applyTheme(theme);
+    applyBeachRampTheme(theme);
+    for (const applyFarm of farmhouseThemeCallbacks) {
+      applyFarm(isRiso);
     }
 
     podMats.forEach((p) => {

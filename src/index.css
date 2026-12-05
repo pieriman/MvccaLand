@@ -56,6 +56,7 @@
     --riso-yellow: #FFB511;
     --riso-terracotta: #E85D4A;
     --riso-green: #4DB870;
+    --riso-teal: #2E8B78;
     --riso-sand: #EFE0BE;
     --riso-sea: #5BA7C7;
   }
@@ -80,28 +81,30 @@
     border-radius: 9999px !important;
   }
 
-  .riso-paper-grain {
-    background-color: rgba(244, 239, 227, 0.22);
-    background-image:
-      radial-gradient(rgba(24, 24, 24, 0.06) 0.75px, transparent 0.75px),
-      radial-gradient(rgba(255, 72, 176, 0.04) 0.65px, transparent 0.65px);
-    background-size: 9px 9px, 13px 13px;
-    background-position: 0 0, 4px 6px;
-  }
-
   html,
   body,
   #root {
     width: 100%;
     height: 100%;
+    height: 100dvh;
     margin: 0;
     padding: 0;
     overflow: hidden;
+    overscroll-behavior: none;
     font-family: 'PP Mori', 'Manrope', sans-serif;
     background-color: #FAF7F0;
     color: #181818;
     user-select: none;
     -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
   }
 
   html.dark body,

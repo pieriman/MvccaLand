@@ -16,7 +16,9 @@ import {
 } from '../types/config';
 import {
   BLOCCO_MONOLITH_POS,
+  GOKART_UNDERPASS,
   LUNA_PARK_POS,
+  NORTH_BEACH_RAMP,
   PARKING_POS,
   PIANO_ZONE_POS,
   RISO_ZONE_POS,
@@ -28,9 +30,12 @@ import {
   bridgeDeckInfoAt,
   getNearestSafeShore,
   getSurfaceType,
+  gokartUnderpassFloorY,
   groundHeightAt,
   isNearSchoolParking,
+  isPointInGokartUnderpass,
   isPointInTunnel,
+  isPointInUnderpassBoostZone,
   isPointInWater,
   isPointOnAnyRamp,
   islandCoastRadius,
@@ -39,11 +44,14 @@ import {
 } from './terrainMath';
 import {
   CAR_MAX_CRUISE_SPEED_MS,
+  UNDERPASS_BOOST_SPEED_MS,
   clampVerticalVelocitySpike,
   computeElectricDriveForce,
   computeWheelDownforce,
   nextStreetLampColor,
+  resolveVehicleMaxSpeedKmh,
 } from './vehiclePhysics';
+import { stepProgressiveSteering } from './controlCurves';
 import { RALLY_HEX, RISO_HEX, setInkEdgesVisible } from './materials';
 import { buildTerrainAndNature, TerrainBuildResult, TreeRig } from './terrainBuilder';
 import { buildSchoolComplex, SchoolBuildResult } from './schoolBuilder';
@@ -57,6 +65,7 @@ import { buildMvccaHelicopter, HelicopterRig } from './helicopterBuilder';
 import { audioSynth } from './audioSynth';
 import { ChiusiWeather, classifySeaState } from '../services/weatherService';
 import {
+  GOKART_TOTAL_SECTORS,
   GOKART_TRACK_Y,
   LapTrackerState,
   createLapTrackerState,
@@ -96,6 +105,8 @@ export interface EngineCallbacks {
     coinsAwarded: number,
     bestLapMs: number | null
   ) => void;
+  onGokartLapInvalid?: (missingSectors: number) => void;
+  onLimiterStateChange?: (limiterActive: boolean) => void;
   onFootballGoal?: (side: 'west' | 'east', nextColorHex: number, isRemote?: boolean) => void;
   onLocalHorn?: (x: number, y: number, z: number) => void;
 }
@@ -171,8 +182,12 @@ export class MvccaWorldEngine {
   private keys = new Set<string>();
   private joySteer = 0;
   private joyThrottle = 0;
+  private joyIsDigital = false;
+  private steerRamp = 0;
   private gyroSteer = 0;
   private gyroEnabled = false;
+  private lastLimiterActive = true;
+  private bogWobblePhase = 0;
 
   // Camera Orbit State (pointerId-isolated for multitouch + rotational inertia)
   private orbitYawOffset = 0;
@@ -1035,9 +1050,10 @@ export class MvccaWorldEngine {
     }
   }
 
-  public setJoypad(steer: number, throttle: number): void {
+  public setJoypad(steer: number, throttle: number, isDigital = false): void {
     this.joySteer = steer;
     this.joyThrottle = throttle;
+    this.joyIsDigital = isDigital;
   }
 
   public setGyroSteer(enabled: boolean, steer: number): void {
@@ -1076,9 +1092,10 @@ export class MvccaWorldEngine {
     this.school.applyTheme(theme);
     this.landmarks.applyTheme(theme);
     this.inflatables.applyTheme(theme);
+    this.wildlife.applyTheme(theme);
     this.helicopter.applyTheme(theme);
     this.rebuildVehicleVisual();
-    this.aiKartRigs.forEach((rig) => setInkEdgesVisible(rig.root, isRiso));
+    this.aiKartRigs.forEach((rig) => rig.applyTheme(theme));
     setInkEdgesVisible(this.scene, isRiso);
 
     for (const rp of this.landmarks.rallyPhysicsProps) {
@@ -1640,6 +1657,7 @@ export class MvccaWorldEngine {
     const dom = this.renderer.domElement;
     dom.style.touchAction = 'none';
     dom.addEventListener('pointerdown', this.onPointerDown);
+    dom.addEventListener('lostpointercapture', this.onPointerUp);
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
     window.addEventListener('pointercancel', this.onPointerUp);
@@ -1651,11 +1669,13 @@ export class MvccaWorldEngine {
     this.keys.add(k);
 
     if (k === 'r') {
-      // Right vehicle upright in place (preserve tunnel floor level when inside tunnel!)
+      // Right vehicle upright in place (preserve tunnel / underpass floor level when inside!)
       const p = this.chassisBody.position;
-      const resetY = isPointInTunnel(p.x, p.y, p.z)
-        ? TUNNEL_FLOOR_Y + 1.3
-        : groundHeightAt(p.x, p.z) + 1.5;
+      const resetY = isPointInGokartUnderpass(p.x, p.y, p.z)
+        ? gokartUnderpassFloorY(p.z) + 1.3
+        : isPointInTunnel(p.x, p.y, p.z)
+          ? TUNNEL_FLOOR_Y + 1.3
+          : groundHeightAt(p.x, p.z) + 1.5;
       this.chassisBody.position.set(p.x, resetY, p.z);
       this.visualChassisY = resetY;
       this.chassisBody.velocity.setZero();
@@ -1705,6 +1725,10 @@ export class MvccaWorldEngine {
 
   private onBlur = () => {
     this.keys.clear();
+    this.camPointerId = null;
+    this.isDraggingCam = false;
+    this.camVelYaw = 0;
+    this.camVelPitch = 0;
   };
 
   private onPointerDown = (e: PointerEvent) => {
@@ -1725,6 +1749,7 @@ export class MvccaWorldEngine {
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
+    if (Math.abs(dx) > 160 || Math.abs(dy) > 160) return;
     this.orbitIdleTimer = 0;
     if (this.ridingFerris) {
       const dyaw = -dx * 0.0068;
@@ -2098,6 +2123,8 @@ export class MvccaWorldEngine {
     if (lapStep.event) {
       if (lapStep.event.type === 'lap_started') {
         audioSynth.playLapChime(false);
+      } else if (lapStep.event.type === 'lap_invalid') {
+        this.callbacks.onGokartLapInvalid?.(lapStep.event.missingSectors ?? 1);
       } else if (
         lapStep.event.type === 'lap_complete' &&
         lapStep.event.lapMs !== undefined &&
@@ -2126,13 +2153,22 @@ export class MvccaWorldEngine {
     // 8. Audio & Throttled React HUD Snapshot (<= 10Hz)
     const speedKmh = Math.round(speedMs * 3.6);
     const inTunnel = isPointInTunnel(px, py, pz);
+    const inUnderpass = isPointInGokartUnderpass(px, py, pz);
+    const inBoostRunway = isPointInUnderpassBoostZone(px, py, pz);
+    const limiterNow = !this.lapTracker.inZone && !inUnderpass && !inBoostRunway;
+    if (this.mode === 'playing' && limiterNow !== this.lastLimiterActive) {
+      this.lastLimiterActive = limiterNow;
+      this.callbacks.onLimiterStateChange?.(limiterNow);
+    }
     const bridgeInfo = bridgeDeckInfoAt(px, pz);
-    const surf = inTunnel ? 'road' : bridgeInfo.onBridge ? 'road' : getSurfaceType(px, pz);
-    const onGround = inTunnel
-      ? py < TUNNEL_FLOOR_Y + 2.2
-      : bridgeInfo.onBridge
-        ? Math.abs(py - bridgeInfo.deckY) < 2.2
-        : Math.abs(py - tunnelFloorHeightAt(px, pz)) < 2.4 || py > SCHOOL_HEIGHT - 1.2;
+    const surf = inTunnel || inUnderpass ? 'road' : bridgeInfo.onBridge ? 'road' : getSurfaceType(px, pz);
+    const onGround = inUnderpass
+      ? Math.abs(py - gokartUnderpassFloorY(pz)) < 2.2
+      : inTunnel
+        ? py < TUNNEL_FLOOR_Y + 2.2
+        : bridgeInfo.onBridge
+          ? Math.abs(py - bridgeInfo.deckY) < 2.2
+          : Math.abs(py - tunnelFloorHeightAt(px, pz)) < 2.4 || py > SCHOOL_HEIGHT - 1.2;
     audioSynth.updateEngine(
       speedKmh,
       this.heliPhase !== 'idle',
@@ -2147,7 +2183,7 @@ export class MvccaWorldEngine {
       this.hudEmitAccum = 0;
       const euler = new THREE.Euler().setFromQuaternion(this.vehicleVisual.root.quaternion, 'YXZ');
       const nearStation = this.findNearbyStation();
-      const nearSign = !inTunnel
+      const nearSign = !inTunnel && !inUnderpass
         ? this.landmarks.signs.find((s) => Math.hypot(px - s.x, pz - s.z) < 7.5)
         : undefined;
       const nearCrystal = this.landmarks.crystals.find(
@@ -2167,6 +2203,8 @@ export class MvccaWorldEngine {
         }
       }
 
+      const sectorsVisitedCount = this.lapTracker.sectorsVisited.filter(Boolean).length;
+
       this.callbacks.onHudUpdate({
         speedKmh,
         playerX: px,
@@ -2178,8 +2216,10 @@ export class MvccaWorldEngine {
         nearbyGameId: nearStation ? nearStation.gameId : null,
         nearbySignText: nearSign ? nearSign.text : null,
         nearbyCrystalId: nearCrystal ? nearCrystal.id : null,
-        isInWater: !inTunnel && isPointInWater(px, pz, py),
+        isInWater: !inTunnel && !inUnderpass && isPointInWater(px, pz, py),
         inTunnel,
+        inUnderpass,
+        speedLimiterActive: limiterNow,
         helicopterActive: this.heliPhase === 'approach' || this.heliPhase === 'carry',
         turboActive: this.turboActiveTimer > 0,
         turboCooldown01: this.turboCooldownTimer > 0 ? Math.min(1, this.turboCooldownTimer / 4.2) : 0,
@@ -2190,6 +2230,8 @@ export class MvccaWorldEngine {
         gokartBestLapMs: this.lapTracker.bestLapMs,
         gokartLastLapMs: this.lapTracker.lastLapMs,
         gokartLapCount: this.lapTracker.lapCount,
+        gokartSectorsVisited: sectorsVisitedCount,
+        gokartTotalSectors: GOKART_TOTAL_SECTORS,
       });
     }
   }
@@ -2200,6 +2242,9 @@ export class MvccaWorldEngine {
     let steerInput = 0;
     let braking = this.ridingFerris;
 
+    let rawSteerInput = 0;
+    let usingAnalogSteer = false;
+
     if (canDrive) {
       const up = this.keys.has('w') || this.keys.has('arrowup');
       const down = this.keys.has('s') || this.keys.has('arrowdown');
@@ -2209,39 +2254,68 @@ export class MvccaWorldEngine {
 
       if (up) accelInput += 1;
       if (down) accelInput -= 1;
-      if (left) steerInput += 1;
-      if (right) steerInput -= 1;
+      if (left) rawSteerInput += 1;
+      if (right) rawSteerInput -= 1;
 
       if (Math.abs(this.joyThrottle) > 0.02) accelInput = this.joyThrottle;
-      if (Math.abs(this.joySteer) > 0.02) steerInput = -this.joySteer;
-      if (this.gyroEnabled && Math.abs(this.gyroSteer) > 0.02) steerInput = this.gyroSteer;
+      if (Math.abs(this.joySteer) > 0.02) {
+        rawSteerInput = -this.joySteer;
+        usingAnalogSteer = !this.joyIsDigital;
+      }
+      if (this.gyroEnabled && Math.abs(this.gyroSteer) > 0.02) {
+        rawSteerInput = this.gyroSteer;
+        usingAnalogSteer = true;
+      }
 
       braking = handbrake;
     }
 
-    // Responsive electric-vehicle throttle curve: instant low-end punch tapering smoothly toward ~130 km/h
+    // Smooth progressive steering for touch arrow buttons & keyboard (never snaps!), crisp for analog joypad/gyro
+    if (usingAnalogSteer) {
+      this.steerRamp = stepProgressiveSteering(this.steerRamp, rawSteerInput, dt, 14.0, 14.0);
+    } else {
+      this.steerRamp = stepProgressiveSteering(this.steerRamp, rawSteerInput, dt, 4.6, 8.4);
+    }
+    steerInput = this.steerRamp;
+
+    // Responsive electric-vehicle throttle curve
     const rampRate = accelInput === 0 ? 8.5 : 16.0;
     this.throttleRamp += (accelInput - this.throttleRamp) * Math.min(1, dt * rampRate);
     if (Math.abs(accelInput) < 0.02 && Math.abs(this.throttleRamp) < 0.02) {
       this.throttleRamp = 0;
     }
 
-    this.currentHasThrottle =
-      canDrive && (Math.abs(accelInput) > 0.03 || this.turboActiveTimer > 0);
-
-    // Progressive off-asphalt surface speed limits (~40% on Go-Kart sand traps, ~60% on grass/wheat)
+    // Smart speed limiter (75 km/h island, 130 km/h Go-Kart asphalt, 21-24 km/h Go-Kart off-track bogging, 168 km/h underpass boost!)
     const p = this.chassisBody.position;
     const inTun = isPointInTunnel(p.x, p.y, p.z);
+    const inUnderpass = isPointInGokartUnderpass(p.x, p.y, p.z);
+    const inBoostZone = isPointInUnderpassBoostZone(p.x, p.y, p.z);
+    const onNorthRamp =
+      Math.abs(p.x - NORTH_BEACH_RAMP.x) <= NORTH_BEACH_RAMP.width * 0.58 &&
+      p.z <= NORTH_BEACH_RAMP.zStart + 2 &&
+      p.z >= NORTH_BEACH_RAMP.zEnd - 3;
     const bridge = bridgeDeckInfoAt(p.x, p.z);
-    const surf = inTun ? 'road' : bridge.onBridge ? 'road' : getSurfaceType(p.x, p.z);
-    const surfaceMult = getSurfaceSpeedMultiplier(surf);
-    const maxCruiseSpeedMs = CAR_MAX_CRUISE_SPEED_MS * this.config.driveSpeed;
-    const turboMult = this.turboActiveTimer > 0 ? 1.25 : 1.0;
-    const surfaceSpeedCapMs = maxCruiseSpeedMs * turboMult * surfaceMult;
+    const surf = inTun || inUnderpass || onNorthRamp ? 'road' : bridge.onBridge ? 'road' : getSurfaceType(p.x, p.z);
+
+    this.currentHasThrottle =
+      canDrive && (Math.abs(accelInput) > 0.03 || this.turboActiveTimer > 0 || (inBoostZone && Math.hypot(this.chassisBody.velocity.x, this.chassisBody.velocity.z) > 8));
+
+    const speedCap = resolveVehicleMaxSpeedKmh({
+      inGokartZone: this.lapTracker.inZone,
+      inUnderpass,
+      onNorthBeachLaunch: onNorthRamp,
+      surface: surf,
+      driveSpeedScale: this.config.driveSpeed,
+      turboActive: this.turboActiveTimer > 0,
+    });
+    const effectiveMaxSpeedMs = speedCap.maxKmh / 3.6;
+    const turboMult = this.turboActiveTimer > 0 ? 1.18 : 1.0;
+
     const horizSpeed = Math.hypot(this.chassisBody.velocity.x, this.chassisBody.velocity.z);
-    if (!inTun && surfaceMult < 0.99 && horizSpeed > surfaceSpeedCapMs) {
-      const bleed = Math.exp(-dt * (surf === 'sand' ? 4.4 : 2.8));
-      const nextHoriz = surfaceSpeedCapMs + (horizSpeed - surfaceSpeedCapMs) * bleed;
+    if (horizSpeed > effectiveMaxSpeedMs) {
+      const bleedRate = speedCap.isBogged ? (surf === 'sand' ? 7.4 : 6.2) : speedCap.limiterActive ? 3.8 : 2.8;
+      const bleed = Math.exp(-dt * bleedRate);
+      const nextHoriz = effectiveMaxSpeedMs + (horizSpeed - effectiveMaxSpeedMs) * bleed;
       const ratio = nextHoriz / (horizSpeed || 1);
       this.chassisBody.velocity.x *= ratio;
       this.chassisBody.velocity.z *= ratio;
@@ -2258,23 +2332,53 @@ export class MvccaWorldEngine {
     const forwardSpeedMs =
       this.chassisBody.velocity.x * forwardDir.x + this.chassisBody.velocity.z * forwardDir.z;
 
+    // Subtle steering wobble when bogged down off-track on Go-Kart grass/sand (anti-cut tactile feel)
+    if (speedCap.isBogged && horizSpeed > 2.2) {
+      this.bogWobblePhase += dt * (surf === 'sand' ? 13.5 : 10.5);
+      const wobble = Math.sin(this.bogWobblePhase) * (surf === 'sand' ? 0.14 : 0.09);
+      steerInput = THREE.MathUtils.clamp(steerInput + wobble, -1, 1);
+    }
+
     const effectiveAccel =
       this.turboActiveTimer > 0 && Math.abs(this.throttleRamp) < 0.4 ? 1.0 : this.throttleRamp;
+
+    // Magnetic acceleration runway inside Go-Kart underground underpass heading North toward BLOCCO CREATIVO!
+    if (canDrive && inBoostZone && forwardDir.z < -0.25 && (effectiveAccel > 0.05 || forwardSpeedMs > 5.0)) {
+      const boostTarget = UNDERPASS_BOOST_SPEED_MS * Math.max(0.85, this.config.driveSpeed);
+      if (forwardSpeedMs < boostTarget) {
+        const gain = Math.min(boostTarget - forwardSpeedMs, dt * 28.0);
+        this.chassisBody.velocity.x += forwardDir.x * gain;
+        this.chassisBody.velocity.z += forwardDir.z * gain;
+      }
+      // Gentle magnetic center guidance toward x = 0 so launch aligns cleanly with NORTH_BEACH_RAMP
+      const centerErr = GOKART_UNDERPASS.x - p.x;
+      if (Math.abs(centerErr) > 0.35 && Math.abs(steerInput) < 0.25) {
+        this.chassisBody.velocity.x += THREE.MathUtils.clamp(centerErr * 1.4, -2.5, 2.5) * dt;
+      }
+    }
+
+    const maxCruiseForTorque = inBoostZone
+      ? Math.max(effectiveMaxSpeedMs, CAR_MAX_CRUISE_SPEED_MS * this.config.driveSpeed)
+      : effectiveMaxSpeedMs;
     const enginePush = computeElectricDriveForce({
       forwardSpeedMs,
-      maxSpeedMs: maxCruiseSpeedMs,
-      baseForce: 2350 * this.config.driveSpeed,
+      maxSpeedMs: maxCruiseForTorque,
+      baseForce: (speedCap.isBogged ? 1550 : inBoostZone ? 3100 : 2350) * this.config.driveSpeed,
       accelInput: effectiveAccel,
       turboMult,
-      surfaceMult,
+      surfaceMult: speedCap.isBogged ? 0.85 : 1.0,
     });
 
-    const inTrackCornerZone = this.lapTracker.inZone && surf === 'road';
-    const maxSteer = inTrackCornerZone ? 0.55 : 0.52;
+    const inTrackCornerZone = this.lapTracker.inZone && surf === 'road' && !inUnderpass;
+    const maxSteer = inTrackCornerZone ? 0.55 : inBoostZone ? 0.36 : 0.52;
     this.lastSteerInput = steerInput;
 
-    // Sharper Go-Kart track cornering balance: dynamic rear drift when pushing fast through hairpins
-    if (inTrackCornerZone && horizSpeed > 18 && !braking) {
+    // Cornering grip balance: loose slip when bogged off-track, rear drift in Go-Kart hairpins
+    if (speedCap.isBogged) {
+      for (let i = 0; i < 4; i++) {
+        this.vehicle.wheelInfos[i].frictionSlip = surf === 'sand' ? 1.32 : 1.48;
+      }
+    } else if (inTrackCornerZone && horizSpeed > 18 && !braking) {
       this.vehicle.wheelInfos[0].frictionSlip = 2.18;
       this.vehicle.wheelInfos[1].frictionSlip = 2.18;
       this.vehicle.wheelInfos[2].frictionSlip = 1.58;
@@ -2331,7 +2435,11 @@ export class MvccaWorldEngine {
     if (upVec.y < 0.35) {
       this.chassisBody.angularVelocity.scale(0.85, this.chassisBody.angularVelocity);
       const cp = this.chassisBody.position;
-      const floorH = isPointInTunnel(cp.x, cp.y, cp.z) ? TUNNEL_FLOOR_Y : roadSurfaceHeightAt(cp.x, cp.z);
+      const floorH = isPointInGokartUnderpass(cp.x, cp.y, cp.z)
+        ? gokartUnderpassFloorY(cp.z)
+        : isPointInTunnel(cp.x, cp.y, cp.z)
+          ? TUNNEL_FLOOR_Y
+          : roadSurfaceHeightAt(cp.x, cp.z);
       this.chassisBody.position.y = Math.max(cp.y, floorH + 1.2);
       const euler = new THREE.Euler().setFromQuaternion(this._q1, 'YXZ');
       this.chassisBody.quaternion.setFromEuler(0, euler.y, 0);
@@ -2340,6 +2448,14 @@ export class MvccaWorldEngine {
 
   private preventTerrainSink(): void {
     const p = this.chassisBody.position;
+    if (isPointInGokartUnderpass(p.x, p.y, p.z)) {
+      const minY = gokartUnderpassFloorY(p.z) + 0.56;
+      if (p.y < minY) {
+        this.chassisBody.position.y = minY;
+        if (this.chassisBody.velocity.y < 0) this.chassisBody.velocity.y = 0;
+      }
+      return;
+    }
     const inTun = isPointInTunnel(p.x, p.y, p.z);
     if (inTun) {
       const minY = TUNNEL_FLOOR_Y + 0.56;
@@ -2370,6 +2486,7 @@ export class MvccaWorldEngine {
   private checkWaterHazard(): void {
     if (this.waterCooldown > 0) return;
     const p = this.chassisBody.position;
+    if (isPointInGokartUnderpass(p.x, p.y, p.z)) return;
     const bridge = bridgeDeckInfoAt(p.x, p.z);
     if (
       !isPointInTunnel(p.x, p.y, p.z) &&
@@ -2543,21 +2660,27 @@ export class MvccaWorldEngine {
     const speed = this.chassisBody.velocity.length();
     const p = this.chassisBody.position;
     const inTun = isPointInTunnel(p.x, p.y, p.z);
-    const surf = inTun ? 'road' : getSurfaceType(p.x, p.z);
-    const refH = inTun ? TUNNEL_FLOOR_Y : roadSurfaceHeightAt(p.x, p.z);
+    const inUnderpass = isPointInGokartUnderpass(p.x, p.y, p.z);
+    const surf = inTun || inUnderpass ? 'road' : getSurfaceType(p.x, p.z);
+    const refH = inUnderpass
+      ? gokartUnderpassFloorY(p.z)
+      : inTun
+        ? TUNNEL_FLOOR_Y
+        : roadSurfaceHeightAt(p.x, p.z);
     const nearGround = p.y - refH < 1.7;
     const onSand = surf === 'sand';
-    const drifting = Math.abs(this.lastSteerInput) > 0.15 || speed > 8.0 || onSand;
+    const boggedOffTrack = this.lapTracker.inZone && !inUnderpass && (surf === 'sand' || surf === 'grass');
+    const drifting = Math.abs(this.lastSteerInput) > 0.15 || speed > 8.0 || onSand || boggedOffTrack;
 
     if (
-      (this.themeStyle === 'rally' || onSand) &&
+      (this.themeStyle === 'rally' || onSand || boggedOffTrack) &&
       this.heliPhase === 'idle' &&
       nearGround &&
-      speed > (onSand ? 2.4 : 4.2) &&
+      speed > (boggedOffTrack ? 1.8 : onSand ? 2.4 : 4.2) &&
       drifting &&
       this.dustCooldown <= 0
     ) {
-      this.dustCooldown = onSand ? 0.038 : 0.045;
+      this.dustCooldown = boggedOffTrack ? 0.032 : onSand ? 0.038 : 0.045;
       for (const rearIdx of [2, 3]) {
         const wt = this.vehicle.wheelInfos[rearIdx].worldTransform;
         this.spawnDustPuff(wt.position.x, wt.position.y - 0.25, wt.position.z);
@@ -3248,14 +3371,26 @@ export class MvccaWorldEngine {
     const euler = new THREE.Euler().setFromQuaternion(this.vehicleVisual.root.quaternion, 'YXZ');
     const camYaw = euler.y + this.orbitYawOffset;
     const inTun = isPointInTunnel(carPos.x, carPos.y, carPos.z);
-    const dist = inTun ? 6.2 : 10.5;
-    const height = inTun ? 1.95 : 4.2 + this.orbitPitch * 7.5;
+    const inUnderpass = isPointInGokartUnderpass(carPos.x, carPos.y, carPos.z);
+    const underBridgeCover =
+      inUnderpass &&
+      carPos.z <= GOKART_UNDERPASS.bridgeCoverZMax + 3.5 &&
+      carPos.z >= GOKART_UNDERPASS.bridgeCoverZMin - 3.5;
+
+    const dist = inTun || underBridgeCover ? 6.3 : inUnderpass ? 8.2 : 10.5;
+    const height = inTun || underBridgeCover ? 1.85 : inUnderpass ? 3.2 : 4.2 + this.orbitPitch * 7.5;
 
     const desiredX = carPos.x - Math.sin(camYaw) * dist;
     const desiredZ = carPos.z - Math.cos(camYaw) * dist;
     let desiredY: number;
     if (inTun) {
       desiredY = THREE.MathUtils.clamp(carPos.y + height, TUNNEL_FLOOR_Y + 1.4, TUNNEL_CEILING_Y - 1.2);
+    } else if (underBridgeCover) {
+      const uFloor = gokartUnderpassFloorY(carPos.z);
+      desiredY = THREE.MathUtils.clamp(carPos.y + height, uFloor + 1.3, GOKART_UNDERPASS.ceilingY - 0.85);
+    } else if (inUnderpass) {
+      const uFloor = gokartUnderpassFloorY(desiredZ);
+      desiredY = Math.max(carPos.y + height, uFloor + 1.8);
     } else {
       const groundUnderCam = groundHeightAt(desiredX, desiredZ);
       desiredY = Math.max(carPos.y + height, groundUnderCam + 2.0);
@@ -3264,9 +3399,13 @@ export class MvccaWorldEngine {
     const kPos = 1 - Math.exp(-9.0 * dt);
     this.currentCamPos.lerp(this._v2.set(desiredX, desiredY, desiredZ), kPos);
 
-    const lookAheadX = carPos.x + Math.sin(euler.y) * 3.5;
-    const lookAheadY = carPos.y + (inTun ? 1.15 : 1.5);
-    const lookAheadZ = carPos.z + Math.cos(euler.y) * 3.5;
+    // Smooth centered 360° orbit around car axis when user looks sideways/behind
+    const wrappedYaw = Math.abs(Math.atan2(Math.sin(this.orbitYawOffset), Math.cos(this.orbitYawOffset)));
+    const lookAheadBlend = Math.max(0, 1 - wrappedYaw / 0.85);
+    const lookAheadDist = (inTun || underBridgeCover ? 2.4 : 3.5) * lookAheadBlend;
+    const lookAheadX = carPos.x + Math.sin(euler.y) * lookAheadDist;
+    const lookAheadY = carPos.y + (inTun || underBridgeCover ? 1.1 : 1.5);
+    const lookAheadZ = carPos.z + Math.cos(euler.y) * lookAheadDist;
     const kLook = 1 - Math.exp(-10.0 * dt);
     this.currentCamLook.lerp(this._v2.set(lookAheadX, lookAheadY, lookAheadZ), kLook);
 
@@ -3286,6 +3425,7 @@ export class MvccaWorldEngine {
     window.removeEventListener('blur', this.onBlur);
     window.removeEventListener('resize', this.onResize);
     this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
+    this.renderer.domElement.removeEventListener('lostpointercapture', this.onPointerUp);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('pointercancel', this.onPointerUp);

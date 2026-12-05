@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { addInkEdges } from './materials';
+import { ThemeStyle } from '../types/config';
+import { RISO_HEX, addInkEdges } from './materials';
 import { AiKartSpec } from './gokartAi';
 
 export interface AiKartVisualRig {
@@ -8,6 +9,30 @@ export interface AiKartVisualRig {
   frontWheelLeftPivot: THREE.Group;
   frontWheelRightPivot: THREE.Group;
   wheelMeshes: THREE.Mesh[];
+  applyTheme: (theme: ThemeStyle) => void;
+}
+
+const RISO_KART_PALETTE: Readonly<
+  Record<string, { bodyHex: number; noseHex: number; helmetHex: number }>
+> = {
+  kart_red: { bodyHex: RISO_HEX.pink, noseHex: RISO_HEX.pink, helmetHex: RISO_HEX.paper },
+  kart_grey: { bodyHex: RISO_HEX.paper, noseHex: RISO_HEX.teal, helmetHex: RISO_HEX.ink },
+  kart_blue_yellow: { bodyHex: RISO_HEX.blue, noseHex: RISO_HEX.yellow, helmetHex: RISO_HEX.yellow },
+  kart_orange: { bodyHex: RISO_HEX.yellow, noseHex: RISO_HEX.teal, helmetHex: RISO_HEX.blue },
+};
+
+export function getAiKartRisoColors(spec: AiKartSpec): {
+  bodyHex: number;
+  noseHex: number;
+  helmetHex: number;
+} {
+  return (
+    RISO_KART_PALETTE[spec.id] ?? {
+      bodyHex: RISO_HEX.pink,
+      noseHex: RISO_HEX.yellow,
+      helmetHex: RISO_HEX.paper,
+    }
+  );
 }
 
 export function buildAiKartVisual(spec: AiKartSpec, isSoftwareGl: boolean): AiKartVisualRig {
@@ -86,14 +111,17 @@ export function buildAiKartVisual(spec: AiKartSpec, isSoftwareGl: boolean): AiKa
 
   const spoilerPostL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.34, 0.12), chassisMat);
   spoilerPostL.position.set(-0.36, 0.56, -0.96);
-  const spoilerPostR = spoilerPostL.clone();
-  spoilerPostR.position.x = 0.36;
+  addInkEdges(spoilerPostL);
+  const spoilerPostR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.34, 0.12), chassisMat);
+  spoilerPostR.position.set(0.36, 0.56, -0.96);
+  addInkEdges(spoilerPostR);
   root.add(spoilerPostL, spoilerPostR);
 
   // Racing seat & driver (torso + steering wheel + helmet + visor)
   const seatBack = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.44, 0.12), chassisMat);
   seatBack.position.set(0, 0.48, -0.34);
   seatBack.rotation.x = -0.22;
+  addInkEdges(seatBack);
   root.add(seatBack);
 
   const torso = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.44, 0.28), bodyMat);
@@ -105,6 +133,7 @@ export function buildAiKartVisual(spec: AiKartSpec, isSoftwareGl: boolean): AiKa
   const steeringWheel = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.026, 6, 12), chassisMat);
   steeringWheel.position.set(0, 0.62, 0.32);
   steeringWheel.rotation.x = -0.38;
+  addInkEdges(steeringWheel, 28);
   root.add(steeringWheel);
 
   const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 10), helmetMat);
@@ -114,6 +143,7 @@ export function buildAiKartVisual(spec: AiKartSpec, isSoftwareGl: boolean): AiKa
 
   const visor = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.1, 0.14), visorMat);
   visor.position.set(0, 0.93, 0.08);
+  addInkEdges(visor);
   root.add(visor);
 
   // 4 Wide Slick Go-Kart Tires (Front steerable pivots + Rear fixed)
@@ -152,11 +182,37 @@ export function buildAiKartVisual(spec: AiKartSpec, isSoftwareGl: boolean): AiKa
 
   root.scale.setScalar(1.78);
 
+  const risoPalette = getAiKartRisoColors(spec);
+  const applyTheme = (theme: ThemeStyle) => {
+    const isRiso = theme === 'riso';
+    bodyMat.color.setHex(isRiso ? risoPalette.bodyHex : spec.bodyHex);
+    bodyMat.roughness = isRiso ? 0.72 : 0.36;
+    bodyMat.metalness = isRiso ? 0.04 : 0.14;
+
+    noseMat.color.setHex(isRiso ? risoPalette.noseHex : spec.noseHex);
+    noseMat.roughness = isRiso ? 0.7 : 0.32;
+    noseMat.metalness = isRiso ? 0.04 : 0.12;
+
+    helmetMat.color.setHex(isRiso ? risoPalette.helmetHex : spec.helmetHex);
+    helmetMat.roughness = isRiso ? 0.68 : 0.25;
+    helmetMat.metalness = isRiso ? 0.04 : 0.18;
+
+    chassisMat.color.setHex(isRiso ? RISO_HEX.ink : 0x20232a);
+    chassisMat.roughness = isRiso ? 0.76 : 0.55;
+    chassisMat.metalness = isRiso ? 0.04 : 0.35;
+
+    tireMat.color.setHex(isRiso ? RISO_HEX.ink : 0x18191c);
+    visorMat.color.setHex(isRiso ? RISO_HEX.ink : 0x111622);
+    visorMat.roughness = isRiso ? 0.38 : 0.12;
+    visorMat.metalness = isRiso ? 0.15 : 0.65;
+  };
+
   return {
     spec,
     root,
     frontWheelLeftPivot,
     frontWheelRightPivot,
     wheelMeshes,
+    applyTheme,
   };
 }

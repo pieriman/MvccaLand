@@ -42,6 +42,19 @@ import {
   groundHeightAt,
   isPointInWater,
 } from './terrainMath';
+import {
+  MUSEUM_DEFAULT_PITCH,
+  MUSEUM_DRAG_PITCH_SENS,
+  MUSEUM_DRAG_YAW_SENS,
+  MUSEUM_INERTIA_DAMP,
+  MUSEUM_INERTIA_GAIN,
+  MUSEUM_JOYPAD_TURN_SPEED,
+  MUSEUM_PITCH_LIMIT,
+  MUSEUM_WALK_SPEED_JOYPAD,
+  MUSEUM_WALK_SPEED_KEYBOARD,
+  computeMuseumRoomLayout,
+  wrapAngleRad,
+} from './museumLayout';
 
 interface FramedArtworkEntry {
   artwork: MuseumArtwork;
@@ -286,6 +299,13 @@ export class MuseumInteriorEngine {
   private keys = new Set<string>();
   private joySteer = 0;
   private joyThrottle = 0;
+  private smoothJoySteer = 0;
+  private smoothJoyThrottle = 0;
+  private gyroLookEnabled = false;
+  private gyroTargetYaw = 0;
+  private gyroTargetPitch = 0;
+  private gyroSmoothYaw = 0;
+  private gyroSmoothPitch = 0;
   private pointerDown = false;
   private camPointerId: number | null = null;
   private camVelYaw = 0;
@@ -680,7 +700,6 @@ export class MuseumInteriorEngine {
     categories.forEach((cat, cIdx) => {
       const roomMaxZ = atriumMinZ - cIdx * roomDepth;
       const roomMinZ = roomMaxZ - roomDepth;
-      const roomCenterZ = (roomMaxZ + roomMinZ) / 2;
 
       const catArtworks = exhibition.artworks.filter(
         (a) =>
@@ -702,77 +721,73 @@ export class MuseumInteriorEngine {
         yaw: 0,
       });
 
-      // Slot positions inside this dedicated room (PlaneGeometry faces local +Z):
-      // 1-2: Entry South wall inner faces (z = roomMaxZ - 0.24, interior is -Z -> rotY: PI)
-      // 3-4: Exit North wall inner faces (z = roomMinZ + 0.24, interior is +Z -> rotY: 0)
-      interface MountSlot {
-        x: number;
-        z: number;
-        rotY: number;
-        normal: THREE.Vector3;
-      }
-      const slots: MountSlot[] = [
-        { x: -5.2, z: roomMaxZ - 0.24, rotY: Math.PI, normal: new THREE.Vector3(0, 0, -1) },
-        { x: 5.2, z: roomMaxZ - 0.24, rotY: Math.PI, normal: new THREE.Vector3(0, 0, -1) },
-      ];
+      const isLastRoom = cIdx === roomCount - 1;
+      const roomLayout = computeMuseumRoomLayout({
+        roomMaxZ,
+        roomMinZ,
+        artworkCount: catArtworks.length,
+        isLastRoom,
+      });
 
-      if (cIdx < roomCount - 1) {
-        slots.push(
-          { x: -5.2, z: roomMinZ + 0.24, rotY: 0, normal: new THREE.Vector3(0, 0, 1) },
-          { x: 5.2, z: roomMinZ + 0.24, rotY: 0, normal: new THREE.Vector3(0, 0, 1) }
+      // Sleek freestanding white showcase panels in the final panoramic overlook room
+      // (keeping wide central vista corridor open while hanging artworks straight ahead!)
+      for (const panel of roomLayout.frontPanels) {
+        const pMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(panel.width, panel.height, panel.depth),
+          wallMat
         );
+        pMesh.position.set(panel.x, panel.height / 2, panel.z);
+        pMesh.castShadow = !this.isSoftwareGl;
+        pMesh.receiveShadow = !this.isSoftwareGl;
+        this.scene.add(pMesh);
+
+        const cap = new THREE.Mesh(
+          new THREE.BoxGeometry(panel.width + 0.06, 0.07, panel.depth + 0.06),
+          wallTopCapMat
+        );
+        cap.position.set(panel.x, panel.height + 0.035, panel.z);
+        this.scene.add(cap);
+
+        this.colliders.push({
+          minX: panel.x - panel.width / 2 - 0.35,
+          maxX: panel.x + panel.width / 2 + 0.35,
+          minZ: panel.z - panel.depth / 2 - 0.45,
+          maxZ: panel.z + panel.depth / 2 + 0.45,
+        });
       }
 
-      if (catArtworks.length > slots.length) {
-        // Add sleek freestanding white gallery baffles at x = -4.2 and x = +4.2
-        const neededOnBaffles = catArtworks.length - slots.length;
-        const perSide = Math.max(2, Math.ceil(neededOnBaffles / 4));
-        const baffleD = Math.min(8.8, Math.max(4.6, perSide * 2.6));
-        const baffleThick = 0.34;
-        const baffleH = 3.35;
+      // Optional freestanding interior gallery baffles (only created when > front + back slots)
+      for (const baffle of roomLayout.baffles) {
+        const bMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(baffle.width, baffle.height, baffle.depth),
+          wallMat
+        );
+        bMesh.position.set(baffle.x, baffle.height / 2, baffle.z);
+        bMesh.castShadow = !this.isSoftwareGl;
+        bMesh.receiveShadow = !this.isSoftwareGl;
+        this.scene.add(bMesh);
 
-        for (const bx of [-4.25, 4.25]) {
-          const bMesh = new THREE.Mesh(new THREE.BoxGeometry(baffleThick, baffleH, baffleD), wallMat);
-          bMesh.position.set(bx, baffleH / 2, roomCenterZ);
-          bMesh.castShadow = !this.isSoftwareGl;
-          bMesh.receiveShadow = !this.isSoftwareGl;
-          this.scene.add(bMesh);
+        const cap = new THREE.Mesh(
+          new THREE.BoxGeometry(baffle.width + 0.06, 0.07, baffle.depth + 0.06),
+          wallTopCapMat
+        );
+        cap.position.set(baffle.x, baffle.height + 0.035, baffle.z);
+        this.scene.add(cap);
 
-          const cap = new THREE.Mesh(
-            new THREE.BoxGeometry(baffleThick + 0.06, 0.07, baffleD + 0.06),
-            wallTopCapMat
-          );
-          cap.position.set(bx, baffleH + 0.035, roomCenterZ);
-          this.scene.add(cap);
-
-          this.colliders.push({
-            minX: bx - baffleThick / 2 - 0.5,
-            maxX: bx + baffleThick / 2 + 0.5,
-            minZ: roomCenterZ - baffleD / 2 - 0.5,
-            maxZ: roomCenterZ + baffleD / 2 + 0.5,
-          });
-
-          for (let s = 0; s < perSide; s++) {
-            const az = roomCenterZ + (s - (perSide - 1) / 2) * (baffleD / perSide);
-            slots.push({
-              x: bx + (bx < 0 ? baffleThick / 2 + 0.04 : -(baffleThick / 2 + 0.04)),
-              z: az,
-              rotY: bx < 0 ? Math.PI / 2 : -Math.PI / 2,
-              normal: new THREE.Vector3(bx < 0 ? 1 : -1, 0, 0),
-            });
-            slots.push({
-              x: bx + (bx < 0 ? -(baffleThick / 2 + 0.04) : baffleThick / 2 + 0.04),
-              z: az,
-              rotY: bx < 0 ? -Math.PI / 2 : Math.PI / 2,
-              normal: new THREE.Vector3(bx < 0 ? -1 : 1, 0, 0),
-            });
-          }
-        }
+        this.colliders.push({
+          minX: baffle.x - baffle.width / 2 - 0.5,
+          maxX: baffle.x + baffle.width / 2 + 0.5,
+          minZ: baffle.z - baffle.depth / 2 - 0.5,
+          maxZ: baffle.z + baffle.depth / 2 + 0.5,
+        });
       }
 
+      const slots = roomLayout.slots;
       catArtworks.forEach((art, idx) => {
+        if (slots.length === 0) return;
         const slot = slots[idx % slots.length];
-        // Slight height/X offset only if ever exceeding slots (rare > 20 works per category)
+        const normal = new THREE.Vector3(slot.normalX, 0, slot.normalZ);
+        // Slight height tier only if ever exceeding all walls + baffles (> 20 works per category)
         const extraTier = Math.floor(idx / slots.length);
         const ay = 1.78 + extraTier * 1.65;
         this.mountArtworkFrame(
@@ -781,14 +796,14 @@ export class MuseumInteriorEngine {
           ay,
           slot.z,
           slot.rotY,
-          slot.normal,
+          normal,
           frameBorderMat,
           matBoardMat
         );
         artworkTargets.push({
-          x: THREE.MathUtils.clamp(slot.x + slot.normal.x * 1.85, -7.1, 7.1),
-          z: slot.z + slot.normal.z * 1.85,
-          lookYaw: Math.atan2(-slot.normal.x, -slot.normal.z),
+          x: THREE.MathUtils.clamp(slot.x + normal.x * 1.85, -7.1, 7.1),
+          z: slot.z + normal.z * 1.85,
+          lookYaw: Math.atan2(-normal.x, -normal.z),
           roomIdx: cIdx + 1,
           isArtwork: true,
         });
@@ -1177,7 +1192,13 @@ export class MuseumInteriorEngine {
     if (!anchor) return;
     this.pos.set(anchor.x, 1.72, anchor.z);
     this.yaw = anchor.yaw;
-    this.pitch = 0;
+    this.pitch = MUSEUM_DEFAULT_PITCH;
+    this.camVelYaw = 0;
+    this.camVelPitch = 0;
+    this.gyroTargetYaw = 0;
+    this.gyroTargetPitch = 0;
+    this.gyroSmoothYaw = 0;
+    this.gyroSmoothPitch = 0;
     this.syncCamera();
     const near = this.findNearestArtwork();
     this.lastNearId = near ? near.id : null;
@@ -1192,6 +1213,39 @@ export class MuseumInteriorEngine {
   public setJoypad(steer: number, throttle: number): void {
     this.joySteer = steer;
     this.joyThrottle = throttle;
+  }
+
+  /**
+   * Feeds relative calibrated smartphone gyroscope head-look offsets (radians)
+   * which layer smoothly and additively on top of manual touch/mouse drag.
+   */
+  public setGyroLook(enabled: boolean, yawOffsetRad: number, pitchOffsetRad: number): void {
+    this.gyroLookEnabled = enabled;
+    if (!enabled) {
+      this.gyroTargetYaw = 0;
+      this.gyroTargetPitch = 0;
+      return;
+    }
+    this.gyroTargetYaw = Number.isFinite(yawOffsetRad) ? wrapAngleRad(yawOffsetRad) : 0;
+    this.gyroTargetPitch = Number.isFinite(pitchOffsetRad)
+      ? THREE.MathUtils.clamp(pitchOffsetRad, -MUSEUM_PITCH_LIMIT, MUSEUM_PITCH_LIMIT)
+      : 0;
+  }
+
+  /**
+   * Immediately levels and centers the visitor's gaze straight ahead along the gallery axis
+   * (used by the `⌖ Raddrizza` button and keyboard `R`).
+   */
+  public resetLook(): void {
+    this.yaw = 0;
+    this.pitch = MUSEUM_DEFAULT_PITCH;
+    this.camVelYaw = 0;
+    this.camVelPitch = 0;
+    this.gyroTargetYaw = 0;
+    this.gyroTargetPitch = 0;
+    this.gyroSmoothYaw = 0;
+    this.gyroSmoothPitch = 0;
+    this.syncCamera();
   }
 
   public applyWeather(weather: ChiusiWeather | null): void {
@@ -1272,6 +1326,7 @@ export class MuseumInteriorEngine {
     const dom = this.renderer.domElement;
     dom.style.touchAction = 'none';
     dom.addEventListener('pointerdown', this.onPointerDown);
+    dom.addEventListener('lostpointercapture', this.onPointerUp);
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
     window.addEventListener('pointercancel', this.onPointerUp);
@@ -1281,6 +1336,10 @@ export class MuseumInteriorEngine {
     if (this.modalOpen || this.elevatorActive) return;
     const k = e.key.toLowerCase();
     this.keys.add(k);
+    if (k === 'r') {
+      this.resetLook();
+      return;
+    }
     if (k === 'e') {
       if (this.nearElevator) {
         this.triggerElevatorExit();
@@ -1297,6 +1356,10 @@ export class MuseumInteriorEngine {
 
   private onBlur = () => {
     this.keys.clear();
+    this.camPointerId = null;
+    this.pointerDown = false;
+    this.camVelYaw = 0;
+    this.camVelPitch = 0;
   };
 
   private onPointerDown = (e: PointerEvent) => {
@@ -1316,15 +1379,16 @@ export class MuseumInteriorEngine {
     if (!this.pointerDown || this.modalOpen || e.pointerId !== this.camPointerId) return;
     const dx = e.clientX - this.lastPointerX;
     const dy = e.clientY - this.lastPointerY;
-    this.pointerTravel += Math.hypot(dx, dy);
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
-    const dyaw = -dx * 0.0068;
-    const dpitch = -dy * 0.0052;
+    if (Math.abs(dx) > 160 || Math.abs(dy) > 160) return;
+    this.pointerTravel += Math.hypot(dx, dy);
+    const dyaw = -dx * MUSEUM_DRAG_YAW_SENS;
+    const dpitch = -dy * MUSEUM_DRAG_PITCH_SENS;
     this.yaw += dyaw;
-    this.pitch = THREE.MathUtils.clamp(this.pitch + dpitch, -0.68, 0.68);
-    this.camVelYaw = dyaw * 20;
-    this.camVelPitch = dpitch * 20;
+    this.pitch = THREE.MathUtils.clamp(this.pitch + dpitch, -MUSEUM_PITCH_LIMIT, MUSEUM_PITCH_LIMIT);
+    this.camVelYaw = dyaw * MUSEUM_INERTIA_GAIN;
+    this.camVelPitch = dpitch * MUSEUM_INERTIA_GAIN;
   };
 
   private onPointerUp = (e: PointerEvent) => {
@@ -1472,21 +1536,51 @@ export class MuseumInteriorEngine {
 
     if (!this.pointerDown && (Math.abs(this.camVelYaw) > 0.0005 || Math.abs(this.camVelPitch) > 0.0005)) {
       this.yaw += this.camVelYaw * dt;
-      this.pitch = THREE.MathUtils.clamp(this.pitch + this.camVelPitch * dt, -0.68, 0.68);
-      const damp = Math.exp(-8.5 * dt);
+      this.pitch = THREE.MathUtils.clamp(
+        this.pitch + this.camVelPitch * dt,
+        -MUSEUM_PITCH_LIMIT,
+        MUSEUM_PITCH_LIMIT
+      );
+      const damp = Math.exp(-MUSEUM_INERTIA_DAMP * dt);
       this.camVelYaw *= damp;
       this.camVelPitch *= damp;
     }
 
-    if (Math.abs(this.joyThrottle) > 0.08) fwd = this.joyThrottle;
-    if (Math.abs(this.joySteer) > 0.08) {
-      this.yaw -= this.joySteer * 1.9 * dt;
+    // Smooth low-pass filter on gyroscope head-look offset (no hand micro-jitter)
+    const gyroLerp = Math.min(1, dt * (this.gyroLookEnabled ? 9.5 : 8.0));
+    const gyroYawDiff = wrapAngleRad(this.gyroTargetYaw - this.gyroSmoothYaw);
+    this.gyroSmoothYaw = wrapAngleRad(this.gyroSmoothYaw + gyroYawDiff * gyroLerp);
+    this.gyroSmoothPitch += (this.gyroTargetPitch - this.gyroSmoothPitch) * gyroLerp;
+
+    // Gentle inertial glide on joypad for a soft, contemplative museum stroll
+    const joyLerp = Math.min(1, dt * 7.5);
+    this.smoothJoyThrottle += (this.joyThrottle - this.smoothJoyThrottle) * joyLerp;
+    this.smoothJoySteer += (this.joySteer - this.smoothJoySteer) * joyLerp;
+    if (Math.abs(this.joyThrottle) < 0.01 && Math.abs(this.smoothJoyThrottle) < 0.01) {
+      this.smoothJoyThrottle = 0;
+    }
+    if (Math.abs(this.joySteer) < 0.01 && Math.abs(this.smoothJoySteer) < 0.01) {
+      this.smoothJoySteer = 0;
     }
 
+    let usingJoypadWalk = false;
+    if (fwd === 0 && Math.abs(this.smoothJoyThrottle) > 0.03) {
+      fwd = this.smoothJoyThrottle;
+      usingJoypadWalk = true;
+    }
+    if (Math.abs(this.smoothJoySteer) > 0.03) {
+      this.yaw -= this.smoothJoySteer * MUSEUM_JOYPAD_TURN_SPEED * dt;
+    }
+
+    const effectiveYaw = this.yaw + this.gyroSmoothYaw;
+
     if (fwd !== 0 || strafe !== 0) {
-      const speed = 5.6 * dt;
-      const sinY = Math.sin(this.yaw);
-      const cosY = Math.cos(this.yaw);
+      const baseSpeed = usingJoypadWalk ? MUSEUM_WALK_SPEED_JOYPAD : MUSEUM_WALK_SPEED_KEYBOARD;
+      const moveLen = Math.hypot(fwd, strafe);
+      const normFactor = moveLen > 1 ? 1 / moveLen : 1;
+      const speed = baseSpeed * normFactor * dt;
+      const sinY = Math.sin(effectiveYaw);
+      const cosY = Math.cos(effectiveYaw);
       const moveX = (-sinY * fwd + cosY * strafe) * speed;
       const moveZ = (-cosY * fwd - sinY * strafe) * speed;
 
@@ -1544,7 +1638,13 @@ export class MuseumInteriorEngine {
 
   private syncCamera(): void {
     this.camera.position.copy(this.pos);
-    this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+    const effectiveYaw = this.yaw + this.gyroSmoothYaw;
+    const effectivePitch = THREE.MathUtils.clamp(
+      this.pitch + this.gyroSmoothPitch,
+      -MUSEUM_PITCH_LIMIT,
+      MUSEUM_PITCH_LIMIT
+    );
+    this.camera.rotation.set(effectivePitch, effectiveYaw, 0, 'YXZ');
   }
 
   private renderFrame(): void {
@@ -1749,6 +1849,7 @@ export class MuseumInteriorEngine {
     window.removeEventListener('blur', this.onBlur);
     window.removeEventListener('resize', this.onResize);
     this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
+    this.renderer.domElement.removeEventListener('lostpointercapture', this.onPointerUp);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('pointercancel', this.onPointerUp);

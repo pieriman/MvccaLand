@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ThemeStyle } from '../types/config';
 import { POND_CENTER, POND_WATER_LEVEL, SCHOOL_HEIGHT, SCHOOL_POS, groundHeightAt } from './terrainMath';
 import { RISO_HEX, addInkEdges } from './materials';
 
@@ -48,6 +49,7 @@ interface PaperBird {
 export interface WildlifeSystem {
   group: THREE.Group;
   update: (dt: number, elapsed: number) => void;
+  applyTheme: (theme: ThemeStyle) => void;
   getCowPositions: () => { x: number; z: number }[];
   getDuckPositions: () => { x: number; z: number }[];
   bumpCow: (
@@ -138,9 +140,12 @@ export function buildWildlifeSystem(): WildlifeSystem {
     p.visible = true;
   };
 
+  const duckHeadMats: THREE.MeshStandardMaterial[] = [];
+
   // 2. 4 Ducks swimming forward along fluid random wandering paths in the East Pond
   for (let i = 0; i < 4; i++) {
-    const duck = buildPaperDuck();
+    const { group: duck, headMat } = buildPaperDuck();
+    duckHeadMats.push(headMat);
     const angle = (i / 4) * Math.PI * 2 + 0.3;
     const radius = 4.5 + i * 2.1;
     const startX = POND_CENTER.x + Math.cos(angle) * radius;
@@ -164,11 +169,16 @@ export function buildWildlifeSystem(): WildlifeSystem {
   }
 
   // 2b. East Pond Easter Eggs: Shark Fin (visible 30% of cycle) & Loch Ness Monster (visible 5% of cycle)
-  const sharkFin = buildPondSharkFin();
+  const { group: sharkFin, finMat: sharkFinMat } = buildPondSharkFin();
   sharkFin.position.set(POND_CENTER.x + 8, POND_WATER_LEVEL - 1.6, POND_CENTER.z);
   group.add(sharkFin);
 
-  const nessie = buildLochNessMonster();
+  const {
+    group: nessie,
+    skinMat: nessieSkinMat,
+    bellyMat: nessieBellyMat,
+    hornMat: nessieHornMat,
+  } = buildLochNessMonster();
   nessie.position.set(POND_CENTER.x - 5, POND_WATER_LEVEL - 2.6, POND_CENTER.z - 4);
   group.add(nessie);
 
@@ -374,9 +384,28 @@ export function buildWildlifeSystem(): WildlifeSystem {
     return { dodged: true, droppedPoop };
   };
 
+  const applyTheme = (theme: ThemeStyle) => {
+    const isRiso = theme === 'riso';
+    sharkFinMat.color.setHex(isRiso ? RISO_HEX.ink : 0x3b4859);
+    sharkFinMat.roughness = isRiso ? 0.72 : 0.42;
+
+    nessieSkinMat.color.setHex(isRiso ? RISO_HEX.teal : 0x2b8a6e);
+    nessieSkinMat.roughness = isRiso ? 0.72 : 0.52;
+    nessieBellyMat.color.setHex(isRiso ? RISO_HEX.paper : 0xa7f3d0);
+    nessieBellyMat.roughness = isRiso ? 0.75 : 0.62;
+    nessieHornMat.color.setHex(isRiso ? RISO_HEX.yellow : 0xfaf7f0);
+    nessieHornMat.roughness = isRiso ? 0.68 : 0.45;
+
+    for (const mat of duckHeadMats) {
+      mat.color.setHex(isRiso ? RISO_HEX.teal : RISO_HEX.green);
+      mat.roughness = isRiso ? 0.72 : 0.65;
+    }
+  };
+
   return {
     group,
     update,
+    applyTheme,
     getCowPositions: () => cows.map((c) => ({ x: c.worldX, z: c.worldZ })),
     getDuckPositions: () => ducks.map((d) => ({ x: d.x, z: d.z })),
     bumpCow,
@@ -487,7 +516,7 @@ function buildChianinaWithClownHat(idx: number): THREE.Group {
   return g;
 }
 
-function buildPaperDuck(): THREE.Group {
+function buildPaperDuck(): { group: THREE.Group; headMat: THREE.MeshStandardMaterial } {
   const g = new THREE.Group();
   const body = new THREE.Mesh(
     new THREE.BoxGeometry(0.55, 0.35, 0.78),
@@ -497,9 +526,10 @@ function buildPaperDuck(): THREE.Group {
   addInkEdges(body);
   g.add(body);
 
+  const headMat = new THREE.MeshStandardMaterial({ color: RISO_HEX.green, roughness: 0.65 });
   const head = new THREE.Mesh(
     new THREE.BoxGeometry(0.32, 0.34, 0.32),
-    new THREE.MeshStandardMaterial({ color: RISO_HEX.green, roughness: 0.65 })
+    headMat
   );
   head.position.set(0, 0.42, 0.32);
   addInkEdges(head);
@@ -513,7 +543,7 @@ function buildPaperDuck(): THREE.Group {
   addInkEdges(beak);
   g.add(beak);
 
-  return g;
+  return { group: g, headMat };
 }
 
 function buildPaperBird(idx: number): {
@@ -551,7 +581,7 @@ function buildPaperBird(idx: number): {
   return { birdGroup, leftWing, rightWing };
 }
 
-function buildPondSharkFin(): THREE.Group {
+function buildPondSharkFin(): { group: THREE.Group; finMat: THREE.MeshStandardMaterial } {
   const g = new THREE.Group();
   const finMat = new THREE.MeshStandardMaterial({ color: 0x3b4859, roughness: 0.42 });
   const shape = new THREE.Shape();
@@ -568,10 +598,15 @@ function buildPondSharkFin(): THREE.Group {
   fin.position.y = 0.52;
   addInkEdges(fin, 26);
   g.add(fin);
-  return g;
+  return { group: g, finMat };
 }
 
-function buildLochNessMonster(): THREE.Group {
+function buildLochNessMonster(): {
+  group: THREE.Group;
+  skinMat: THREE.MeshStandardMaterial;
+  bellyMat: THREE.MeshStandardMaterial;
+  hornMat: THREE.MeshStandardMaterial;
+} {
   const g = new THREE.Group();
   const skinMat = new THREE.MeshStandardMaterial({ color: 0x2b8a6e, roughness: 0.52 });
   const bellyMat = new THREE.MeshStandardMaterial({ color: 0xa7f3d0, roughness: 0.62 });
@@ -595,11 +630,13 @@ function buildLochNessMonster(): THREE.Group {
 
   const snout = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.16, 0.35), bellyMat);
   snout.position.set(0, 2.25, 0.66);
+  addInkEdges(snout);
   g.add(snout);
 
   for (const sx of [-0.14, 0.14]) {
     const horn = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.26, 6), hornMat);
     horn.position.set(sx, 2.62, 0.18);
+    addInkEdges(horn, 26);
     g.add(horn);
     const eye = new THREE.Mesh(
       new THREE.SphereGeometry(0.055, 6, 6),
@@ -616,5 +653,5 @@ function buildLochNessMonster(): THREE.Group {
   addInkEdges(hump, 28);
   g.add(hump);
 
-  return g;
+  return { group: g, skinMat, bellyMat, hornMat };
 }

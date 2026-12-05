@@ -9,6 +9,8 @@ interface MultiplayerChatBoxProps {
   messages: MultiplayerChatMessage[];
   chatMuted: boolean;
   isOffline: boolean;
+  compact?: boolean;
+  railMode?: boolean;
   onToggleMute: () => void;
   onSendMessage: (
     rawText: string,
@@ -21,6 +23,8 @@ export const MultiplayerChatBox: React.FC<MultiplayerChatBoxProps> = ({
   messages,
   chatMuted,
   isOffline,
+  compact = false,
+  railMode = false,
   onToggleMute,
   onSendMessage,
 }) => {
@@ -47,10 +51,56 @@ export const MultiplayerChatBox: React.FC<MultiplayerChatBoxProps> = ({
   };
 
   if (!open) {
+    if (railMode) {
+      return (
+        <button
+          type="button"
+          data-testid="btn-open-chat"
+          onClick={() => setOpen(true)}
+          aria-label="Apri Chat Online"
+          title="Apri Chat Online"
+          className={`riso-btn pointer-events-auto relative w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[9px] font-extrabold leading-none ${
+            chatMuted ? 'opacity-65' : ''
+          }`}
+        >
+          <span className="text-xs" aria-hidden="true">{chatMuted ? '🔇' : '💬'}</span>
+          <span>Chat</span>
+          {messages.length > 0 && !chatMuted && (
+            <span className="absolute -top-1 -right-1 px-1 min-w-[14px] h-[14px] flex items-center justify-center bg-[#FF48B0] text-white text-[8px] font-black rounded-full">
+              {messages.length > 9 ? '9+' : messages.length}
+            </span>
+          )}
+        </button>
+      );
+    }
+
+    if (compact) {
+      return (
+        <button
+          type="button"
+          data-testid="btn-open-chat"
+          onClick={() => setOpen(true)}
+          aria-label="Apri Chat Online"
+          title="Apri Chat Online"
+          className={`riso-btn pointer-events-auto relative px-1.5 py-1 text-[10px] font-extrabold flex items-center gap-0.5 whitespace-nowrap shrink-0 ${
+            chatMuted ? 'opacity-65' : ''
+          }`}
+        >
+          <span aria-hidden="true">{chatMuted ? '🔇' : '💬'}</span>
+          {messages.length > 0 && !chatMuted && (
+            <span className="tabular-nums text-[9px] font-black text-[#FF48B0]">
+              {messages.length}
+            </span>
+          )}
+        </button>
+      );
+    }
+
     return (
       <div className="pointer-events-auto flex items-center gap-1.5">
         <button
           type="button"
+          data-testid="btn-open-chat"
           onClick={() => setOpen(true)}
           className={`cursor-pointer border-[2.5px] border-[#181818] bg-[#FAF7F0] px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-extrabold uppercase tracking-wide text-[#181818] shadow-[3px_3px_0px_#181818] hover:bg-[#FFB511] whitespace-nowrap ${
             isRiso ? '' : 'rounded-lg'
@@ -75,7 +125,11 @@ export const MultiplayerChatBox: React.FC<MultiplayerChatBoxProps> = ({
 
   return (
     <div
-      className={`pointer-events-auto fixed bottom-32 left-3 right-3 sm:static sm:w-80 z-30 flex flex-col border-[3px] border-[#181818] bg-[#FAF7F0] text-[#181818] shadow-[5px_5px_0px_#181818] ${
+      className={`pointer-events-auto ${
+        compact || railMode
+          ? 'fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[min(320px,calc(100vw-7.5rem))] max-h-[78dvh]'
+          : 'fixed bottom-32 left-3 right-3 sm:static sm:w-80'
+      } z-40 flex flex-col border-[3px] border-[#181818] bg-[#FAF7F0] text-[#181818] shadow-[5px_5px_0px_#181818] ${
         isRiso ? '' : 'rounded-xl'
       }`}
     >

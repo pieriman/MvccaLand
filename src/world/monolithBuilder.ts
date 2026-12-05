@@ -1,10 +1,18 @@
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
+import { ThemeStyle } from '../types/config';
+import {
+  RISO_HEX,
+  addInkEdges,
+  createRisoHalftoneRunoffTexture,
+  createRisoStippleTexture,
+} from './materials';
 import { BLOCCO_MONOLITH_POS, NORTH_BEACH_RAMP, WATER_LEVEL, groundHeightAt } from './terrainMath';
 import { classifySeaState } from '../services/weatherService';
 
 export interface MonolithWaveFoamRig {
   update: (elapsed: number, windSpeedKmh: number) => void;
+  applyTheme: (theme: ThemeStyle) => void;
 }
 
 interface GlyphSpec {
@@ -278,7 +286,7 @@ export function buildBloccoCreativoMonolith(
   monolith.position.set(BLOCCO_MONOLITH_POS.x, WATER_LEVEL, BLOCCO_MONOLITH_POS.z);
 
   const yellowBlockMat = new THREE.MeshStandardMaterial({
-    color: 0xffb511,
+    color: RISO_HEX.yellow,
     roughness: 0.44,
     metalness: 0.04,
   });
@@ -289,6 +297,7 @@ export function buildBloccoCreativoMonolith(
   coreMesh.position.set(0, (monAboveH - monBelowH) * 0.5, -nicheDepth * 0.5);
   coreMesh.castShadow = enableShadows;
   coreMesh.receiveShadow = enableShadows;
+  addInkEdges(coreMesh, 26);
   monolith.add(coreMesh);
 
   // Architectural front niche framing pillars, lintel, and waterline base sill extending to z = +15.0
@@ -302,6 +311,7 @@ export function buildBloccoCreativoMonolith(
     pillar.position.set(sx * (monW * 0.5 - sideW * 0.5), blockMidY, frontBezelZ);
     pillar.castShadow = enableShadows;
     pillar.receiveShadow = enableShadows;
+    addInkEdges(pillar, 26);
     monolith.add(pillar);
   }
 
@@ -310,6 +320,7 @@ export function buildBloccoCreativoMonolith(
   lintel.position.set(0, monAboveH - lintelH * 0.5, frontBezelZ);
   lintel.castShadow = enableShadows;
   lintel.receiveShadow = enableShadows;
+  addInkEdges(lintel, 26);
   monolith.add(lintel);
 
   const sillTopY = 4.6; // Sits 4.6m above WATER_LEVEL so waves break cleanly below lettering
@@ -318,9 +329,11 @@ export function buildBloccoCreativoMonolith(
   sill.position.set(0, sillTopY - sillH * 0.5, frontBezelZ);
   sill.castShadow = enableShadows;
   sill.receiveShadow = enableShadows;
+  addInkEdges(sill, 26);
   monolith.add(sill);
 
   // Recessed pure-yellow 3D extruded lettering inside the niche (z = +12.2 back wall, depth ~2.0m)
+  // STRICTLY ZERO addInkEdges / black outlines on "BLOCCO CREATIVO" 3D letters!
   const recessWallZ = monD * 0.5 - nicheDepth;
   const rowBlocco = createExtrudedWordLine('BLOCCO', 1.15, 1.15, 2.0, yellowBlockMat, enableShadows);
   rowBlocco.position.set(0, 13.0, recessWallZ);
@@ -330,7 +343,8 @@ export function buildBloccoCreativoMonolith(
 
   // Animated White Breaking Waves & Sea Foam Collar around the monolith waterline (y ~ WATER_LEVEL)
   const foamGroup = new THREE.Group();
-  const foamMat = new THREE.MeshStandardMaterial({
+  const risoFoamTex = createRisoStippleTexture('#FAF7F0', 'rgba(0, 120, 191, 0.34)', 'rgba(46, 139, 120, 0.25)', 2, 6, 2);
+  const foamInnerMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     emissive: 0xdff5ff,
     emissiveIntensity: 0.18,
@@ -338,24 +352,42 @@ export function buildBloccoCreativoMonolith(
     transparent: true,
     opacity: 0.88,
   });
+  const foamOuterMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    emissive: 0xdff5ff,
+    emissiveIntensity: 0.14,
+    roughness: 0.75,
+    transparent: true,
+    opacity: 0.82,
+  });
 
-  const buildFoamCollar = (w: number, d: number, thickness: number, height: number): THREE.Group => {
+  const buildFoamCollar = (
+    w: number,
+    d: number,
+    thickness: number,
+    height: number,
+    mat: THREE.Material
+  ): THREE.Group => {
     const collar = new THREE.Group();
-    const front = new THREE.Mesh(new THREE.BoxGeometry(w, height, thickness), foamMat);
+    const front = new THREE.Mesh(new THREE.BoxGeometry(w, height, thickness), mat);
     front.position.set(0, 0, d * 0.5 + thickness * 0.45);
-    const back = new THREE.Mesh(new THREE.BoxGeometry(w, height, thickness), foamMat);
+    addInkEdges(front, 28);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(w, height, thickness), mat);
     back.position.set(0, 0, -(d * 0.5 + thickness * 0.45));
-    const left = new THREE.Mesh(new THREE.BoxGeometry(thickness, height, d + thickness * 1.9), foamMat);
+    addInkEdges(back, 28);
+    const left = new THREE.Mesh(new THREE.BoxGeometry(thickness, height, d + thickness * 1.9), mat);
     left.position.set(-(w * 0.5 + thickness * 0.45), 0, 0);
-    const right = new THREE.Mesh(new THREE.BoxGeometry(thickness, height, d + thickness * 1.9), foamMat);
+    addInkEdges(left, 28);
+    const right = new THREE.Mesh(new THREE.BoxGeometry(thickness, height, d + thickness * 1.9), mat);
     right.position.set(w * 0.5 + thickness * 0.45, 0, 0);
+    addInkEdges(right, 28);
     collar.add(front, back, left, right);
     return collar;
   };
 
-  const innerFoam = buildFoamCollar(monW + 0.6, monD + 0.6, 2.6, 0.75);
+  const innerFoam = buildFoamCollar(monW + 0.6, monD + 0.6, 2.6, 0.75, foamInnerMat);
   innerFoam.position.y = 0.25;
-  const outerFoam = buildFoamCollar(monW + 5.8, monD + 5.8, 2.2, 0.36);
+  const outerFoam = buildFoamCollar(monW + 5.8, monD + 5.8, 2.2, 0.36, foamOuterMat);
   outerFoam.position.y = 0.08;
   foamGroup.add(innerFoam, outerFoam);
 
@@ -365,9 +397,10 @@ export function buildBloccoCreativoMonolith(
   crestGeoZ.rotateZ(Math.PI / 2);
   for (let i = 0; i < 8; i++) {
     const xPos = -33 + i * 9.4;
-    const m = new THREE.Mesh(crestGeoZ, foamMat);
+    const m = new THREE.Mesh(crestGeoZ, foamInnerMat);
     const baseZ = monD * 0.5 + 1.5;
     m.position.set(xPos, 0.28, baseZ);
+    addInkEdges(m, 34);
     foamGroup.add(m);
     waveCrests.push({ mesh: m, baseX: xPos, baseZ, phase: i * 0.82, axis: 'z' });
   }
@@ -376,9 +409,10 @@ export function buildBloccoCreativoMonolith(
   for (const sx of [-1, 1] as const) {
     for (let j = 0; j < 3; j++) {
       const zPos = -10 + j * 10;
-      const m = new THREE.Mesh(crestGeoX, foamMat);
+      const m = new THREE.Mesh(crestGeoX, foamInnerMat);
       const baseX = sx * (monW * 0.5 + 1.4);
       m.position.set(baseX, 0.26, zPos);
+      addInkEdges(m, 34);
       foamGroup.add(m);
       waveCrests.push({ mesh: m, baseX, baseZ: zPos, phase: j * 1.1 + (sx > 0 ? 1.5 : 0), axis: 'x' });
     }
@@ -393,7 +427,41 @@ export function buildBloccoCreativoMonolith(
   monoBody.position.set(BLOCCO_MONOLITH_POS.x, blockMidY, BLOCCO_MONOLITH_POS.z);
   staticColliders.push(monoBody);
 
+  const applyTheme = (theme: ThemeStyle) => {
+    const isRiso = theme === 'riso';
+    yellowBlockMat.color.setHex(RISO_HEX.yellow);
+    yellowBlockMat.roughness = isRiso ? 0.68 : 0.44;
+    yellowBlockMat.metalness = isRiso ? 0.02 : 0.04;
+
+    if (isRiso) {
+      foamInnerMat.color.setHex(RISO_HEX.paper);
+      foamInnerMat.emissiveIntensity = 0.0;
+      foamInnerMat.roughness = 0.88;
+      foamInnerMat.opacity = 0.96;
+
+      foamOuterMat.color.setHex(0xffffff);
+      foamOuterMat.map = risoFoamTex;
+      foamOuterMat.emissiveIntensity = 0.0;
+      foamOuterMat.roughness = 0.9;
+      foamOuterMat.opacity = 0.95;
+      foamOuterMat.needsUpdate = true;
+    } else {
+      foamInnerMat.color.setHex(0xffffff);
+      foamInnerMat.emissiveIntensity = 0.18;
+      foamInnerMat.roughness = 0.72;
+      foamInnerMat.opacity = 0.88;
+
+      foamOuterMat.color.setHex(0xffffff);
+      foamOuterMat.map = null;
+      foamOuterMat.emissiveIntensity = 0.14;
+      foamOuterMat.roughness = 0.75;
+      foamOuterMat.opacity = 0.82;
+      foamOuterMat.needsUpdate = true;
+    }
+  };
+
   return {
+    applyTheme,
     update: (elapsed: number, windSpeedKmh: number) => {
       const sea = classifySeaState(windSpeedKmh);
       const ampScale = 0.65 + sea.waveAmp * 2.1; // Scales cleanly with Chiusi calm..storm sea state
@@ -428,8 +496,9 @@ export function buildBloccoCreativoMonolith(
 export function buildNorthBeachJumpRamp(
   group: THREE.Group,
   staticColliders: CANNON.Body[],
-  isSoftwareGl: boolean
-): void {
+  isSoftwareGl: boolean,
+  maxAnisotropy = 4
+): (theme: ThemeStyle) => void {
   const rx = NORTH_BEACH_RAMP.x;
   const rz = NORTH_BEACH_RAMP.centerZ;
   const w = NORTH_BEACH_RAMP.width;
@@ -442,10 +511,11 @@ export function buildNorthBeachJumpRamp(
   // Position sloped deck so its South bottom face meets entryY flush (-0.08m into sand) and rises to +height at North lip
   const deckCenterY = entryY + height * 0.5 - 0.16;
 
+  const risoDeckTex = createRisoHalftoneRunoffTexture(maxAnisotropy);
   const rampGrp = new THREE.Group();
-  const deckMat = new THREE.MeshStandardMaterial({ color: 0xffb511, roughness: 0.48 });
-  const sideMat = new THREE.MeshStandardMaterial({ color: 0xff48b0, roughness: 0.52 });
-  const curbMat = new THREE.MeshStandardMaterial({ color: 0xfaf7f0, roughness: 0.45 });
+  const deckMat = new THREE.MeshStandardMaterial({ color: 0xe6a13c, roughness: 0.48 });
+  const sideMat = new THREE.MeshStandardMaterial({ color: 0xd94e3b, roughness: 0.52 });
+  const curbMat = new THREE.MeshStandardMaterial({ color: 0xf3e9d4, roughness: 0.45 });
 
   // Note: rotation.x = +rampAngle lifts the -Z North end upward (+y = -localZ * sin(+angle))
   const deck = new THREE.Mesh(new THREE.BoxGeometry(w, 0.44, rampHyp), deckMat);
@@ -453,6 +523,7 @@ export function buildNorthBeachJumpRamp(
   deck.rotation.x = rampAngle;
   deck.castShadow = !isSoftwareGl;
   deck.receiveShadow = !isSoftwareGl;
+  addInkEdges(deck, 24);
   rampGrp.add(deck);
 
   // Side curb rails along ramp edges
@@ -460,6 +531,7 @@ export function buildNorthBeachJumpRamp(
     const rail = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.72, rampHyp), sideMat);
     rail.position.set(rx + sx * (w * 0.5 + 0.22), deckCenterY + 0.22, rz);
     rail.rotation.x = rampAngle;
+    addInkEdges(rail, 24);
     rampGrp.add(rail);
   }
 
@@ -467,11 +539,13 @@ export function buildNorthBeachJumpRamp(
   const pillarBlock = new THREE.Mesh(new THREE.BoxGeometry(w + 0.6, height * 0.82, 4.5), curbMat);
   pillarBlock.position.set(rx, entryY + height * 0.34, NORTH_BEACH_RAMP.zEnd + 2.3);
   pillarBlock.castShadow = !isSoftwareGl;
+  addInkEdges(pillarBlock, 24);
   rampGrp.add(pillarBlock);
 
-  // Approach chevron sign arrow painted flush at entry apron
+  // Approach apron flush at entry
   const apron = new THREE.Mesh(new THREE.BoxGeometry(w, 0.18, 4.2), curbMat);
   apron.position.set(rx, entryY + 0.02, NORTH_BEACH_RAMP.zStart + 1.6);
+  addInkEdges(apron, 24);
   rampGrp.add(apron);
 
   group.add(rampGrp);
@@ -491,4 +565,27 @@ export function buildNorthBeachJumpRamp(
     railBody.quaternion.setFromEuler(rampAngle, 0, 0, 'YXZ');
     staticColliders.push(railBody);
   }
+
+  return (theme: ThemeStyle) => {
+    const isRiso = theme === 'riso';
+    if (isRiso) {
+      deckMat.color.setHex(0xffffff);
+      deckMat.map = risoDeckTex;
+      deckMat.roughness = 0.78;
+      deckMat.needsUpdate = true;
+      sideMat.color.setHex(RISO_HEX.pink);
+      sideMat.roughness = 0.72;
+      curbMat.color.setHex(RISO_HEX.paper);
+      curbMat.roughness = 0.75;
+    } else {
+      deckMat.color.setHex(0xe6a13c);
+      deckMat.map = null;
+      deckMat.roughness = 0.48;
+      deckMat.needsUpdate = true;
+      sideMat.color.setHex(0xd94e3b);
+      sideMat.roughness = 0.52;
+      curbMat.color.setHex(0xf3e9d4);
+      curbMat.roughness = 0.45;
+    }
+  };
 }

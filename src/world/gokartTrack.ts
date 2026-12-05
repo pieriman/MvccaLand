@@ -283,6 +283,80 @@ export function isInGokartZone(x: number, z: number, y = GOKART_TRACK_Y): boolea
   return z >= -372;
 }
 
+export interface ApexBollardPlacement {
+  x: number;
+  z: number;
+  yaw: number;
+  s: number;
+}
+
+/**
+ * Computes physical anti-cut inner apex bollard/cone positions ("paletti/birilli fisici")
+ * hugging the inside curb of the main Go-Kart corners, strictly outside the asphalt racing line
+ * and safely clear of the central underground acceleration underpass entrance (x near 0).
+ */
+export function computeGokartApexBollards(): ApexBollardPlacement[] {
+  const samples = GOKART_TRACK_SAMPLES;
+  const bollards: ApexBollardPlacement[] = [];
+  const innerOffset = GOKART_TRACK_WIDTH * 0.5 + 1.38;
+  const minCornerSpacingM = 28;
+
+  // Locate local curvature peaks corresponding to primary corners & hairpins
+  const peakIndices: number[] = [];
+  for (let i = 0; i < samples.length; i++) {
+    const prev = samples[(i - 1 + samples.length) % samples.length];
+    const curr = samples[i];
+    const next = samples[(i + 1) % samples.length];
+    const absC = Math.abs(curr.curvature);
+    if (absC < 0.0165) continue;
+    if (absC >= Math.abs(prev.curvature) && absC >= Math.abs(next.curvature)) {
+      const tooClose = peakIndices.some((pi) => {
+        const dRaw = Math.abs(samples[pi].s - curr.s);
+        const dWrap = Math.min(dRaw, GOKART_TRACK_LENGTH_M - dRaw);
+        return dWrap < minCornerSpacingM;
+      });
+      if (!tooClose) peakIndices.push(i);
+    }
+  }
+
+  // Place a tight cluster of 3 bollards around each major corner apex (-5m, 0m, +5m)
+  for (const pi of peakIndices) {
+    const peak = samples[pi];
+    const inSign = peak.curvature > 0 ? 1 : -1;
+    for (const ds of [-5.2, 0, 5.2]) {
+      const sp = sampleGokartPointAtS(peak.s + ds);
+      const bx = sp.x + sp.nx * inSign * innerOffset;
+      const bz = sp.z + sp.nz * inSign * innerOffset;
+      // Keep well clear of central North underpass mouth/ramp corridor (|x| < 11, z in [-375..-256])
+      if (Math.abs(bx) < 11.5 && bz <= -256 && bz >= -375) continue;
+      // Keep clear of paddock connector junction at (0, -182)
+      if (Math.abs(bx) < 10 && Math.abs(bz + 182) < 10) continue;
+      // Confirm bollard does not encroach on any adjacent loop segment asphalt
+      const check = distanceToGokartTrack(bx, bz);
+      if (check.dist < 0.85) continue;
+      bollards.push({
+        x: bx,
+        z: bz,
+        yaw: Math.atan2(sp.tx, sp.tz),
+        s: sp.s,
+      });
+    }
+  }
+
+  return bollards;
+}
+
+export const GOKART_SECTOR_WINDOWS: readonly { id: number; minSNorm: number; maxSNorm: number; centerSNorm: number }[] = [
+  { id: 1, minSNorm: 0.10, maxSNorm: 0.21, centerSNorm: 0.15 },
+  { id: 2, minSNorm: 0.23, maxSNorm: 0.34, centerSNorm: 0.28 },
+  { id: 3, minSNorm: 0.36, maxSNorm: 0.47, centerSNorm: 0.41 },
+  { id: 4, minSNorm: 0.49, maxSNorm: 0.61, centerSNorm: 0.55 },
+  { id: 5, minSNorm: 0.64, maxSNorm: 0.75, centerSNorm: 0.69 },
+  { id: 6, minSNorm: 0.77, maxSNorm: 0.89, centerSNorm: 0.83 },
+];
+
+export const GOKART_TOTAL_SECTORS = GOKART_SECTOR_WINDOWS.length;
+
 export interface LapTrackerState {
   inZone: boolean;
   lapRunning: boolean;
@@ -293,13 +367,19 @@ export interface LapTrackerState {
   checkpoint1Visited: boolean;
   checkpoint2Visited: boolean;
   checkpoint3Visited: boolean;
+  sectorsVisited: boolean[];
 }
 
 export interface LapEvent {
-  type: 'lap_started' | 'lap_complete';
+  type: 'lap_started' | 'lap_complete' | 'lap_invalid';
   lapMs?: number;
   isNewBest?: boolean;
   coinsAwarded?: number;
+  missingSectors?: number;
+}
+
+function emptySectors(): boolean[] {
+  return GOKART_SECTOR_WINDOWS.map(() => false);
 }
 
 export function createLapTrackerState(bestLapMs: number | null = null): LapTrackerState {
@@ -313,6 +393,7 @@ export function createLapTrackerState(bestLapMs: number | null = null): LapTrack
     checkpoint1Visited: false,
     checkpoint2Visited: false,
     checkpoint3Visited: false,
+    sectorsVisited: emptySectors(),
   };
 }
 
@@ -356,36 +437,47 @@ export function stepLapTracker(
         checkpoint1Visited: false,
         checkpoint2Visited: false,
         checkpoint3Visited: false,
+        sectorsVisited: emptySectors(),
       },
       event: null,
     };
   }
 
+  const prevSectors =
+    state.sectorsVisited && state.sectorsVisited.length === GOKART_TOTAL_SECTORS
+      ? state.sectorsVisited.slice()
+      : emptySectors();
+
   let next: LapTrackerState = {
     ...state,
     inZone: true,
     currentLapMs: state.lapRunning ? state.currentLapMs + dt * 1000 : 0,
+    sectorsVisited: prevSectors,
   };
   let event: LapEvent | null = null;
 
-  // Validate 3 invisible intermediate track checkpoints so laps cannot be shortcutted
-  if (next.lapRunning) {
+  // Validate all 6 mandatory corner sectors tightly along the asphalt/curbs (<= 7.2m from asphalt edge)
+  // so cutting any corner or hairpin invalidates the lap!
+  if (next.lapRunning && y >= GOKART_TRACK_Y - 1.2) {
     const { sNorm, dist } = distanceToGokartTrack(currX, currZ);
-    if (dist <= 9.5) {
+    if (dist <= 7.2) {
+      for (let i = 0; i < GOKART_SECTOR_WINDOWS.length; i++) {
+        const win = GOKART_SECTOR_WINDOWS[i];
+        if (sNorm >= win.minSNorm && sNorm <= win.maxSNorm) {
+          next.sectorsVisited[i] = true;
+        }
+      }
       if (sNorm >= 0.20 && sNorm <= 0.34) next.checkpoint1Visited = true;
-      if (sNorm >= 0.45 && sNorm <= 0.60) next.checkpoint2Visited = true;
-      if (sNorm >= 0.72 && sNorm <= 0.86) next.checkpoint3Visited = true;
+      if (sNorm >= 0.45 && sNorm <= 0.61) next.checkpoint2Visited = true;
+      if (sNorm >= 0.72 && sNorm <= 0.89) next.checkpoint3Visited = true;
     }
   }
 
-  if (crossedStartFinishGate(prevX, prevZ, currX, currZ)) {
-    if (
-      next.lapRunning &&
-      next.checkpoint1Visited &&
-      next.checkpoint2Visited &&
-      next.checkpoint3Visited &&
-      next.currentLapMs >= 10_000
-    ) {
+  if (y >= GOKART_TRACK_Y - 1.2 && crossedStartFinishGate(prevX, prevZ, currX, currZ)) {
+    const allSectorsVisited = next.sectorsVisited.every(Boolean);
+    const missingCount = next.sectorsVisited.filter((v) => !v).length;
+
+    if (next.lapRunning && allSectorsVisited && next.currentLapMs >= 10_000) {
       const completedMs = Math.round(next.currentLapMs);
       const isNewBest = next.bestLapMs === null || completedMs < next.bestLapMs;
       const coinsAwarded = isNewBest ? 25 : 10;
@@ -399,12 +491,28 @@ export function stepLapTracker(
         checkpoint1Visited: false,
         checkpoint2Visited: false,
         checkpoint3Visited: false,
+        sectorsVisited: emptySectors(),
       };
       event = {
         type: 'lap_complete',
         lapMs: completedMs,
         isNewBest,
         coinsAwarded,
+      };
+    } else if (next.lapRunning && next.currentLapMs >= 4_500 && missingCount > 0) {
+      // Crossed finish after cutting corner(s): flag invalid lap & restart timer cleanly
+      next = {
+        ...next,
+        lapRunning: true,
+        currentLapMs: 0,
+        checkpoint1Visited: false,
+        checkpoint2Visited: false,
+        checkpoint3Visited: false,
+        sectorsVisited: emptySectors(),
+      };
+      event = {
+        type: 'lap_invalid',
+        missingSectors: missingCount,
       };
     } else if (!next.lapRunning) {
       next = {
@@ -414,6 +522,7 @@ export function stepLapTracker(
         checkpoint1Visited: false,
         checkpoint2Visited: false,
         checkpoint3Visited: false,
+        sectorsVisited: emptySectors(),
       };
       event = { type: 'lap_started' };
     }

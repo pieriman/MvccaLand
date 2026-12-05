@@ -134,18 +134,18 @@ export function createAiKartsState(): AiKartState[] {
 
 export function computeAiTargetSpeedMs(kart: AiKartState, elapsed: number): number {
   const ptNow = sampleGokartPointAtS(kart.s);
-  const ptAhead1 = sampleGokartPointAtS(kart.s + 11);
-  const ptAhead2 = sampleGokartPointAtS(kart.s + 22);
+  const ptAhead1 = sampleGokartPointAtS(kart.s + 10);
+  const ptAhead2 = sampleGokartPointAtS(kart.s + 19);
   const maxCurv = Math.max(
     Math.abs(ptNow.curvature),
     Math.abs(ptAhead1.curvature),
     Math.abs(ptAhead2.curvature)
   );
-  // Curvature factor: 0 on fast straight, 1 on tight hairpins
-  const cornerBrake01 = Math.min(1, Math.max(0, (maxCurv - 0.004) / 0.036));
-  const straightPush01 = 1 - cornerBrake01;
-  const rhythm01 = 0.5 + 0.5 * Math.sin(elapsed * 0.42 + kart.phase);
-  const speed01 = Math.max(0, Math.min(1, straightPush01 * 0.86 + rhythm01 * 0.14));
+  // Curvature factor: push near maxSpeedPct on straights/sweepers, brake toward minSpeedPct on tight hairpins
+  const cornerBrake01 = Math.min(1, Math.max(0, (maxCurv - 0.011) / 0.034));
+  const straightPush01 = 1 - Math.pow(cornerBrake01, 1.15);
+  const rhythm01 = 0.5 + 0.5 * Math.sin(elapsed * 0.48 + kart.phase);
+  const speed01 = Math.max(0, Math.min(1, straightPush01 * 0.88 + rhythm01 * 0.12));
   const pct = kart.minSpeedPct + (kart.maxSpeedPct - kart.minSpeedPct) * speed01;
   return GOKART_BASE_PACE_MS * pct;
 }

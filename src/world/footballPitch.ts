@@ -1,3 +1,6 @@
+import { ThemeStyle } from '../types/config';
+import { RISO_HEX } from './materials';
+
 export const FOOTBALL_PITCH = {
   centerX: -105,
   centerZ: -14,
@@ -32,6 +35,22 @@ export const FOOTBALL_BALL_COLOR_NAMES: Readonly<Record<number, string>> = {
   0xff7a1a: 'Arancione',
   0x8b5cf6: 'Viola',
 };
+
+export const RISO_BALL_COLOR_MAP: Readonly<Record<number, number>> = {
+  0xe1392d: RISO_HEX.pink,
+  0x0078bf: RISO_HEX.blue,
+  0xffb511: RISO_HEX.yellow,
+  0x4db870: RISO_HEX.teal,
+  0xff7a1a: RISO_HEX.pink,
+  0x8b5cf6: RISO_HEX.blue,
+};
+
+export function mapBallColorForTheme(rallyHex: number, theme: ThemeStyle): number {
+  if (theme === 'riso') {
+    return RISO_BALL_COLOR_MAP[rallyHex] ?? RISO_HEX.pink;
+  }
+  return rallyHex;
+}
 
 export function pickNextBallColor(prevHex: number, rng: () => number = Math.random): number {
   const candidates = FOOTBALL_BALL_COLORS.filter((c) => c !== prevHex);

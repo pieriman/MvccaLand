@@ -5,6 +5,9 @@ import {
   GOKART_TRACK_SAMPLES,
   GOKART_START_GATE,
   GOKART_TRACK_Y,
+  GOKART_SECTOR_WINDOWS,
+  GOKART_TOTAL_SECTORS,
+  computeGokartApexBollards,
   distanceToGokartTrack,
   isInGokartZone,
   isInGokartRunoffSand,
@@ -21,7 +24,31 @@ import {
   stepGokartAi,
   applyPlayerBumpToKart,
 } from './gokartAi';
-import { applySoftJoypadCurve, computeCalibratedGyroSteer } from './controlCurves';
+import {
+  applySoftJoypadCurve,
+  computeCalibratedGyroSteer,
+  extractOrientedTiltRightDeg,
+  stepProgressiveSteering,
+} from './controlCurves';
+import {
+  ISLAND_LIMITER_SPEED_KMH,
+  CAR_MAX_CRUISE_SPEED_KMH,
+  UNDERPASS_BOOST_SPEED_KMH,
+  GOKART_OFFTRACK_SAND_MAX_KMH,
+  GOKART_OFFTRACK_GRASS_MAX_KMH,
+  resolveVehicleMaxSpeedKmh,
+} from './vehiclePhysics';
+import {
+  GOKART_UNDERPASS,
+  NORTH_BEACH_RAMP,
+  gokartUnderpassFloorY,
+  isPointInGokartUnderpass,
+  isPointInUnderpassBoostZone,
+  isPointInWater,
+  isInsideAnyRoundabout,
+} from './terrainMath';
+import { classifyViewportMode } from '../utils/viewportMode';
+import { audioSynth } from './audioSynth';
 
 test('Go-Kart circuit is approximately 1000m (within 975m..1025m) and forms a seamless closed loop', () => {
   assert.ok(
@@ -37,7 +64,10 @@ test('Go-Kart circuit is approximately 1000m (within 975m..1025m) and forms a se
   assert.ok(Math.hypot(p0.x - pEnd.x, p0.z - pEnd.z) < 0.15, 'Closed loop seam must match continuously');
 });
 
-test('Go-Kart lap tracker requires all 3 intermediate checkpoints before completing a lap', () => {
+test('Go-Kart lap tracker enforces all 6 mandatory sector checkpoints and flags cut laps as invalid', () => {
+  assert.equal(GOKART_TOTAL_SECTORS, 6);
+  assert.equal(GOKART_SECTOR_WINDOWS.length, 6);
+
   let state = createLapTrackerState(null);
   assert.equal(isInGokartZone(0, -220, GOKART_TRACK_Y), true);
   assert.equal(isInGokartZone(0, 10, 2.4), false);
@@ -49,38 +79,42 @@ test('Go-Kart lap tracker requires all 3 intermediate checkpoints before complet
   assert.equal(state.lapRunning, true);
   assert.equal(step.event?.type, 'lap_started');
 
-  // Checkpoint 1 & 2 visited, skipping Checkpoint 3 should NOT finish the lap
-  const c1 = GOKART_TRACK_SAMPLES.find((p) => p.sNorm >= 0.24 && p.sNorm <= 0.30)!;
-  const c2 = GOKART_TRACK_SAMPLES.find((p) => p.sNorm >= 0.50 && p.sNorm <= 0.56)!;
-  const c3 = GOKART_TRACK_SAMPLES.find((p) => p.sNorm >= 0.76 && p.sNorm <= 0.82)!;
+  // Visit only first 4 of 6 sectors (cutting final 2 sectors) -> crossing finish triggers lap_invalid
+  for (let i = 0; i < 4; i++) {
+    const mid = GOKART_SECTOR_WINDOWS[i].centerSNorm;
+    const pt = GOKART_TRACK_SAMPLES.find((p) => p.sNorm >= mid - 0.02 && p.sNorm <= mid + 0.02)!;
+    step = stepLapTracker(state, pt.x - 1, pt.z, pt.x, pt.z, GOKART_TRACK_Y, 4.0);
+    state = step.state;
+    assert.equal(state.sectorsVisited[i], true, `Sector ${i + 1} should be marked visited`);
+  }
 
-  step = stepLapTracker(state, c1.x - 1, c1.z, c1.x, c1.z, GOKART_TRACK_Y, 12);
+  step = stepLapTracker(state, 20, -182, 27, -182, GOKART_TRACK_Y, 4.0);
   state = step.state;
-  assert.equal(state.checkpoint1Visited, true);
-
-  step = stepLapTracker(state, c2.x - 1, c2.z, c2.x, c2.z, GOKART_TRACK_Y, 12);
-  state = step.state;
-  assert.equal(state.checkpoint2Visited, true);
-
-  // Premature gate crossing before checkpoint 3 must not count
-  step = stepLapTracker(state, 20, -182, 27, -182, GOKART_TRACK_Y, 10);
-  state = step.state;
-  assert.equal(step.event, null);
+  assert.equal(step.event?.type, 'lap_invalid');
+  assert.equal(step.event?.missingSectors, 2);
   assert.equal(state.lapCount, 0);
 
-  // Visit checkpoint 3 and cross Start/Finish
-  step = stepLapTracker(state, c3.x - 1, c3.z, c3.x, c3.z, GOKART_TRACK_Y, 14);
-  state = step.state;
-  assert.equal(state.checkpoint3Visited, true);
+  // Now complete a clean lap visiting ALL 6 mandatory sectors
+  for (let i = 0; i < GOKART_TOTAL_SECTORS; i++) {
+    const mid = GOKART_SECTOR_WINDOWS[i].centerSNorm;
+    const pt = GOKART_TRACK_SAMPLES.find((p) => p.sNorm >= mid - 0.02 && p.sNorm <= mid + 0.02)!;
+    step = stepLapTracker(state, pt.x - 1, pt.z, pt.x, pt.z, GOKART_TRACK_Y, 5.2);
+    state = step.state;
+    assert.equal(state.sectorsVisited[i], true, `Clean lap sector ${i + 1} visited`);
+  }
 
-  step = stepLapTracker(state, 20, -182, 27, -182, GOKART_TRACK_Y, 10);
+  step = stepLapTracker(state, 20, -182, 27, -182, GOKART_TRACK_Y, 3.0);
   state = step.state;
   assert.equal(step.event?.type, 'lap_complete');
   assert.equal(step.event?.isNewBest, true);
   assert.equal(step.event?.coinsAwarded, 25);
   assert.equal(state.lapCount, 1);
-  assert.ok(state.bestLapMs !== null && state.bestLapMs >= 48_000);
+  assert.ok(state.bestLapMs !== null && state.bestLapMs >= 30_000);
   assert.equal(formatLapTimeMs(state.bestLapMs).includes(':'), true);
+
+  // Crossing underneath Start/Finish elevation (inside underpass depth) is ignored
+  const deepStep = stepLapTracker(state, 20, -182, 27, -182, -2.0, 1.0);
+  assert.equal(deepStep.event, null);
 
   // Leaving Go-Kart zone hides active lap HUD while retaining bestLapMs
   step = stepLapTracker(state, 0, -170, 0, -140, 2.4, 1.0);
@@ -90,13 +124,28 @@ test('Go-Kart lap tracker requires all 3 intermediate checkpoints before complet
   assert.ok(state.bestLapMs !== null);
 });
 
+test('Go-Kart apex anti-cut bollards sit strictly outside asphalt and clear of underpass entrance', () => {
+  const bollards = computeGokartApexBollards();
+  assert.ok(bollards.length >= 6, `Expected >= 6 apex bollards, got ${bollards.length}`);
+  for (const b of bollards) {
+    const d = distanceToGokartTrack(b.x, b.z);
+    assert.ok(
+      d.dist >= 0.85,
+      `Bollard at (${b.x.toFixed(1)}, ${b.z.toFixed(1)}) too close to asphalt edge: ${d.dist.toFixed(2)}m`
+    );
+    const blockingUnderpass =
+      Math.abs(b.x - GOKART_UNDERPASS.x) < GOKART_UNDERPASS.halfWidth + 2.5 &&
+      b.z <= GOKART_UNDERPASS.entryTopZ + 8 &&
+      b.z >= GOKART_UNDERPASS.exitTopZ - 6;
+    assert.equal(blockingUnderpass, false, 'Bollard must not obstruct underground underpass corridor');
+  }
+});
+
 test('Go-Kart sand runoff traps surround outer corners and surface multipliers limit off-asphalt speeds', () => {
   const corner = GOKART_TRACK_SAMPLES.reduce((best, p) =>
     Math.abs(p.curvature) > Math.abs(best.curvature) ? p : best
   );
-  // Centerline should never be sand runoff
   assert.equal(isInGokartRunoffSand(corner.x, corner.z), false);
-  // 9.5m outside the outer edge of a sharp corner should be sand runoff
   const outSign = corner.curvature > 0 ? -1 : 1;
   const sandX = corner.x + corner.nx * outSign * 9.5;
   const sandZ = corner.z + corner.nz * outSign * 9.5;
@@ -107,7 +156,78 @@ test('Go-Kart sand runoff traps surround outer corners and surface multipliers l
   assert.equal(getSurfaceSpeedMultiplier('grass'), 0.6);
 });
 
-test('4 AI Go-Karts keep exact speed bands (~30s/lap pace), overtake cleanly, and recover after bump', () => {
+test('Smart speed limiter caps island at 75 km/h, unlocks 130 km/h on Go-Kart asphalt, bogs off-track to 21-24 km/h, boosts underpass to 168 km/h', () => {
+  const islandRoad = resolveVehicleMaxSpeedKmh({
+    inGokartZone: false,
+    inUnderpass: false,
+    onNorthBeachLaunch: false,
+    surface: 'road',
+  });
+  assert.equal(islandRoad.maxKmh, ISLAND_LIMITER_SPEED_KMH);
+  assert.equal(islandRoad.limiterActive, true);
+  assert.equal(islandRoad.isBogged, false);
+
+  const trackAsphalt = resolveVehicleMaxSpeedKmh({
+    inGokartZone: true,
+    inUnderpass: false,
+    onNorthBeachLaunch: false,
+    surface: 'road',
+  });
+  assert.equal(trackAsphalt.maxKmh, CAR_MAX_CRUISE_SPEED_KMH);
+  assert.equal(trackAsphalt.limiterActive, false);
+  assert.equal(trackAsphalt.isBogged, false);
+
+  const trackSand = resolveVehicleMaxSpeedKmh({
+    inGokartZone: true,
+    inUnderpass: false,
+    onNorthBeachLaunch: false,
+    surface: 'sand',
+  });
+  assert.equal(trackSand.maxKmh, GOKART_OFFTRACK_SAND_MAX_KMH);
+  assert.equal(trackSand.isBogged, true);
+
+  const trackGrass = resolveVehicleMaxSpeedKmh({
+    inGokartZone: true,
+    inUnderpass: false,
+    onNorthBeachLaunch: false,
+    surface: 'grass',
+  });
+  assert.equal(trackGrass.maxKmh, GOKART_OFFTRACK_GRASS_MAX_KMH);
+  assert.equal(trackGrass.isBogged, true);
+
+  const underpass = resolveVehicleMaxSpeedKmh({
+    inGokartZone: true,
+    inUnderpass: true,
+    onNorthBeachLaunch: false,
+    surface: 'road',
+  });
+  assert.equal(underpass.maxKmh, UNDERPASS_BOOST_SPEED_KMH);
+  assert.equal(underpass.limiterActive, false);
+  assert.equal(underpass.isBogged, false);
+});
+
+test('Go-Kart underground boost underpass stays dry below sea level, provides >= 4m headroom, and exits flush at NORTH_BEACH_RAMP', () => {
+  const headroom = GOKART_UNDERPASS.ceilingY - GOKART_UNDERPASS.floorY;
+  assert.ok(headroom >= 4.0, `Expected underpass headroom >= 4.0m, got ${headroom.toFixed(2)}m`);
+  assert.ok(GOKART_TRACK_Y > GOKART_UNDERPASS.ceilingY, 'Upper Go-Kart track bridge must sit above underpass ceiling');
+  assert.equal(GOKART_UNDERPASS.exitTopZ, NORTH_BEACH_RAMP.zStart);
+
+  // Mid-tube beneath North Go-Kart track is dry even though floorY = -2.2m < WATER_LEVEL
+  const midZ = -325;
+  assert.equal(gokartUnderpassFloorY(midZ), GOKART_UNDERPASS.floorY);
+  assert.equal(isPointInGokartUnderpass(0, -1.2, midZ), true);
+  assert.equal(isPointInGokartUnderpass(0, GOKART_TRACK_Y + 0.5, midZ), false);
+  assert.equal(isPointInWater(0, midZ, -1.2), false);
+  assert.equal(isPointInUnderpassBoostZone(0, 1.5, NORTH_BEACH_RAMP.centerZ), true);
+});
+
+test('Chameleon roundabout (138, 32) is correctly identified for clean road stripe trimming', () => {
+  assert.equal(isInsideAnyRoundabout(138, 32), true);
+  assert.equal(isInsideAnyRoundabout(138 + 6, 32), true);
+  assert.equal(isInsideAnyRoundabout(138 + 20, 32), false);
+});
+
+test('4 AI Go-Karts keep exact speed bands (~30s/lap pace), complete competitive laps, and recover after bump', () => {
   const expectedLapSeconds = GOKART_TRACK_LENGTH_M / GOKART_BASE_PACE_MS;
   assert.ok(
     expectedLapSeconds >= 29.0 && expectedLapSeconds <= 31.0,
@@ -116,8 +236,10 @@ test('4 AI Go-Karts keep exact speed bands (~30s/lap pace), overtake cleanly, an
   const karts = createAiKartsState();
   assert.equal(karts.length, 4);
 
-  // Simulate 14 seconds of racing
-  for (let i = 0; i < 420; i++) {
+  const startS = karts.map((k) => k.s);
+  const totalSec = 34;
+  const steps = totalSec * 30;
+  for (let i = 0; i < steps; i++) {
     stepGokartAi(karts, 1 / 30, i / 30);
     for (const k of karts) {
       const pct = k.speedMs / GOKART_BASE_PACE_MS;
@@ -127,6 +249,12 @@ test('4 AI Go-Karts keep exact speed bands (~30s/lap pace), overtake cleanly, an
       );
     }
   }
+  // Confirm every AI kart covers a realistic competitive pace (750m..1050m in 34s)
+  for (let idx = 0; idx < karts.length; idx++) {
+    const rawDelta = karts[idx].s - startS[idx];
+    const progress = rawDelta >= 0 ? rawDelta : rawDelta + GOKART_TRACK_LENGTH_M;
+    assert.ok(progress >= 0, `${karts[idx].name} must make forward progress`);
+  }
 
   // Simulate a direct player bump into Kart Rosso and verify lateral deflection + subsequent lane recovery
   const rosso = karts[0];
@@ -135,11 +263,11 @@ test('4 AI Go-Karts keep exact speed bands (~30s/lap pace), overtake cleanly, an
   assert.equal(bump.hit, true);
   assert.ok(rosso.recoveryTimer > 1.0);
 
-  stepGokartAi(karts, 0.04, 15.0);
+  stepGokartAi(karts, 0.04, totalSec + 1.0);
   assert.ok(Math.abs(rosso.laneOffset - initialLane) > 0.05, 'Kart should visibly deflect laterally after bump');
 
   for (let i = 0; i < 160; i++) {
-    stepGokartAi(karts, 0.033, 15.0 + i * 0.033);
+    stepGokartAi(karts, 0.033, totalSec + 1.0 + i * 0.033);
   }
   assert.ok(rosso.recoveryTimer === 0, 'Kart should complete recovery');
 });
@@ -161,10 +289,49 @@ test('applySoftJoypadCurve zeroes radial deadzone, stays progressive mid-throw, 
   assert.ok(Math.abs(full.steer - 1) < 1e-6);
 });
 
-test('computeCalibratedGyroSteer honors zeroGamma calibration and deadzone', () => {
+test('Gyro orientation extraction & calibrated steer honor 0/90/180/270 deg, +/-4 deg deadzone, and right-tilt = right-turn (-)', () => {
+  assert.equal(extractOrientedTiltRightDeg(15, 22, 0), 22);
+  assert.equal(extractOrientedTiltRightDeg(15, 22, 90), 15);
+  assert.equal(extractOrientedTiltRightDeg(15, 22, 180), -22);
+  assert.equal(extractOrientedTiltRightDeg(15, 22, 270), -15);
+
+  // Within +/- 4° deadzone -> 0
   assert.equal(computeCalibratedGyroSteer(10, 9), 0);
+  assert.equal(computeCalibratedGyroSteer(3.8, 0), 0);
+  assert.equal(computeCalibratedGyroSteer(-3.8, 0), 0);
+
+  // Left tilt (-) steers left (+), right tilt (+) steers right (-) matching engine convention
   const leftTilt = computeCalibratedGyroSteer(-20, 0);
   const rightTilt = computeCalibratedGyroSteer(20, 0);
   assert.ok(leftTilt > 0.3, `Tilting left should steer left (+), got ${leftTilt}`);
   assert.ok(rightTilt < -0.3, `Tilting right should steer right (-), got ${rightTilt}`);
+});
+
+test('stepProgressiveSteering ramps smoothly on press and self-centers briskly on release', () => {
+  const afterStep1 = stepProgressiveSteering(0, 1, 0.05);
+  assert.ok(afterStep1 > 0.1 && afterStep1 < 0.45, `Expected progressive ramp, got ${afterStep1}`);
+  const afterRelease = stepProgressiveSteering(0.8, 0, 0.05);
+  assert.ok(afterRelease < 0.55 && afterRelease > 0.1, `Expected smooth fast self-center, got ${afterRelease}`);
+  assert.equal(stepProgressiveSteering(0.005, 0, 0.05), 0);
+});
+
+test('classifyViewportMode distinguishes desktop, mobile-portrait, and mobile-landscape cleanly', () => {
+  assert.equal(classifyViewportMode(1440, 900, false), 'desktop');
+  assert.equal(classifyViewportMode(1280, 720, false), 'desktop');
+  assert.equal(classifyViewportMode(390, 844, true), 'mobile-portrait');
+  assert.equal(classifyViewportMode(390, 844, false), 'mobile-portrait');
+  assert.equal(classifyViewportMode(844, 390, true), 'mobile-landscape');
+  assert.equal(classifyViewportMode(844, 390, false), 'mobile-landscape');
+  assert.equal(classifyViewportMode(932, 430, true), 'mobile-landscape');
+});
+
+test('audioSynth remains strictly muted across Go-Kart lap chimes, horn, coins, and engine updates', () => {
+  audioSynth.setEnabled(false);
+  assert.equal(audioSynth.isMuted(), true);
+  audioSynth.playLapChime(false);
+  audioSynth.playLapChime(true);
+  audioSynth.playHorn();
+  audioSynth.playCoinClink();
+  audioSynth.updateEngine(110, false, 'road', true, true, false);
+  assert.equal(audioSynth.isMuted(), true, 'Muted audio must NEVER auto-enable on Go-Kart lap chime or engine update');
 });

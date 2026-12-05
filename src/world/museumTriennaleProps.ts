@@ -297,7 +297,7 @@ interface VisitorStyle {
   pantsHex: number;
   hairHex: number;
   dress?: boolean;
-  glasses?: 'dark' | 'round' | 'frames' | 'brown_rect' | 'gray_round';
+  glasses?: 'dark' | 'round' | 'frames' | 'brown_rect' | 'gray_round' | 'brown_round';
   hat?: 'rasta' | 'flowers';
   mustache?: boolean;
   guitar?: boolean;
@@ -590,26 +590,46 @@ function createVisitorMesh(spec: VisitorStyle): {
       head.add(puff);
     }
   } else if (kind === 'man_beard_glasses') {
-    // Dark brown curly hair on top/back + trimmed beard leaving eyes/glasses crisp
-    const puffOffsets: [number, number, number, number][] = [
-      [0, 0.145, -0.02, 0.095],
-      [-0.085, 0.125, -0.02, 0.078],
-      [0.085, 0.125, -0.02, 0.078],
-      [-0.125, 0.05, -0.04, 0.068],
-      [0.125, 0.05, -0.04, 0.068],
-      [0, 0.04, -0.125, 0.098],
+    // Standard visitor hair silhouette + subtle curls only on top of head + light brown stubble ("solo accennata")
+    const hairCrown = new THREE.Mesh(
+      new THREE.SphereGeometry(0.162, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.4),
+      hairMat
+    );
+    hairCrown.position.set(0, 0.036, -0.015);
+    hairCrown.rotation.x = -0.22;
+    head.add(hairCrown);
+
+    const hairBack = new THREE.Mesh(
+      new THREE.SphereGeometry(0.163, 14, 10, Math.PI * 0.92, Math.PI * 1.16, Math.PI * 0.25, Math.PI * 0.62),
+      hairMat
+    );
+    hairBack.position.set(0, 0.01, -0.01);
+    head.add(hairBack);
+
+    const topCurlOffsets: [number, number, number, number][] = [
+      [0, 0.178, 0.018, 0.044],
+      [-0.052, 0.172, 0.022, 0.04],
+      [0.052, 0.172, 0.022, 0.04],
+      [-0.034, 0.182, -0.026, 0.042],
+      [0.034, 0.182, -0.026, 0.042],
+      [0, 0.172, -0.056, 0.04],
     ];
-    for (const [cx, cy, cz, cr] of puffOffsets) {
-      const curl = new THREE.Mesh(new THREE.SphereGeometry(cr, 10, 8), hairMat);
+    for (const [cx, cy, cz, cr] of topCurlOffsets) {
+      const curl = new THREE.Mesh(new THREE.SphereGeometry(cr, 8, 8), hairMat);
       curl.position.set(cx, cy, cz);
       head.add(curl);
     }
-    const beard = new THREE.Mesh(
-      new THREE.SphereGeometry(0.142, 14, 10, Math.PI * 0.08, Math.PI * 0.84, Math.PI * 0.56, Math.PI * 0.42),
-      hairMat
+
+    const stubbleMat = new THREE.MeshStandardMaterial({
+      color: 0xa97e5d,
+      roughness: 0.88,
+    });
+    const stubble = new THREE.Mesh(
+      new THREE.SphereGeometry(0.1565, 14, 10, Math.PI * 0.25, Math.PI * 0.5, Math.PI * 0.67, Math.PI * 0.24),
+      stubbleMat
     );
-    beard.position.set(0, -0.015, 0.02);
-    head.add(beard);
+    stubble.position.set(0, -0.002, 0.0025);
+    head.add(stubble);
   } else if (kind === 'woman_sad_emoji') {
     // Long straight dark orange hair crown + rear sheet + behind-ear framing strands (eyes completely visible!)
     const crown = new THREE.Mesh(
@@ -692,7 +712,7 @@ function createVisitorMesh(spec: VisitorStyle): {
         ? 0x111111
         : spec.glasses === 'round'
           ? 0xc8a44d
-          : spec.glasses === 'brown_rect'
+          : spec.glasses === 'brown_rect' || spec.glasses === 'brown_round'
             ? 0x3b2618
             : spec.glasses === 'gray_round'
               ? 0x7a808a
@@ -718,14 +738,18 @@ function createVisitorMesh(spec: VisitorStyle): {
         const lens = new THREE.Mesh(
           spec.glasses === 'dark'
             ? new THREE.BoxGeometry(0.075, 0.048, 0.02)
-            : new THREE.TorusGeometry(0.036, 0.008, 6, 12),
+            : new THREE.TorusGeometry(0.036, 0.008, 6, 14),
           gMat
         );
         lens.position.set(gx, 0.02, 0.15);
         head.add(lens);
       }
     }
-    if (spec.glasses === 'brown_rect' || spec.glasses === 'gray_round') {
+    if (
+      spec.glasses === 'brown_rect' ||
+      spec.glasses === 'gray_round' ||
+      spec.glasses === 'brown_round'
+    ) {
       const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.009, 0.012), gMat);
       bridge.position.set(0, 0.026, 0.152);
       head.add(bridge);
@@ -999,7 +1023,7 @@ export function buildTwentiethCenturyVisitors(
         outfitHex: 0x7ec6ed,
         pantsHex: 0x274d82,
         hairHex: 0x3e2723,
-        glasses: 'brown_rect',
+        glasses: 'brown_round',
         characterKind: 'man_beard_glasses',
       },
       x: -0.65,

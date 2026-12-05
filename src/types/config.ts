@@ -98,4 +98,8 @@ export interface WorldHudSnapshot {
   gokartBestLapMs: number | null;
   gokartLastLapMs: number | null;
   gokartLapCount: number;
+  inUnderpass?: boolean;
+  speedLimiterActive?: boolean;
+  gokartSectorsVisited?: number;
+  gokartTotalSectors?: number;
 }

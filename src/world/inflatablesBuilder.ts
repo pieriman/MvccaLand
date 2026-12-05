@@ -21,24 +21,50 @@ interface AnimatedInflatable {
   parts: THREE.Object3D[];
 }
 
-function makeVinylMat(colorHex: number, emissiveHex = 0x000000, emissiveIntensity = 0): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({
-    color: colorHex,
+interface ThemedVinylEntry {
+  mat: THREE.MeshStandardMaterial;
+  risoHex: number;
+  rallyHex: number;
+  risoEmissiveIntensity?: number;
+  rallyEmissiveIntensity?: number;
+}
+
+function makeThemedVinylMat(
+  registry: ThemedVinylEntry[],
+  risoHex: number,
+  rallyHex: number,
+  emissiveHex = 0x000000,
+  rallyEmissiveIntensity = 0,
+  risoEmissiveIntensity = 0
+): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    color: rallyHex,
     emissive: emissiveHex,
-    emissiveIntensity,
+    emissiveIntensity: rallyEmissiveIntensity,
     roughness: 0.28,
     metalness: 0.05,
   });
+  registry.push({
+    mat,
+    risoHex,
+    rallyHex,
+    risoEmissiveIntensity,
+    rallyEmissiveIntensity,
+  });
+  return mat;
 }
 
-function buildCowClown(isSoftwareGl: boolean): { swayPivot: THREE.Group; parts: THREE.Object3D[] } {
+function buildCowClown(
+  isSoftwareGl: boolean,
+  registry: ThemedVinylEntry[]
+): { swayPivot: THREE.Group; parts: THREE.Object3D[] } {
   const swayPivot = new THREE.Group();
-  const whiteMat = makeVinylMat(0xfaf7f0);
-  const spotMat = makeVinylMat(0x23252c);
-  const pinkMat = makeVinylMat(RISO_HEX.pink);
-  const yellowMat = makeVinylMat(RISO_HEX.yellow);
-  const blueMat = makeVinylMat(RISO_HEX.blue);
-  const redMat = makeVinylMat(0xe1392d, 0xe1392d, 0.14);
+  const whiteMat = makeThemedVinylMat(registry, RISO_HEX.paper, 0xfaf7f0);
+  const spotMat = makeThemedVinylMat(registry, RISO_HEX.ink, 0x23252c);
+  const pinkMat = makeThemedVinylMat(registry, RISO_HEX.pink, RISO_HEX.pink);
+  const yellowMat = makeThemedVinylMat(registry, RISO_HEX.yellow, RISO_HEX.yellow);
+  const blueMat = makeThemedVinylMat(registry, RISO_HEX.blue, RISO_HEX.blue);
+  const redMat = makeThemedVinylMat(registry, RISO_HEX.pink, 0xe1392d, 0xe1392d, 0.14, 0.0);
 
   // Chubby cow torso
   const body = new THREE.Mesh(new THREE.CapsuleGeometry(1.15, 1.5, 8, 16), whiteMat);
@@ -88,7 +114,7 @@ function buildCowClown(isSoftwareGl: boolean): { swayPivot: THREE.Group; parts: 
   addInkEdges(snout, 28);
   headPivot.add(snout);
 
-  // Big bright red clown nose!
+  // Big bright clown nose!
   const clownNose = new THREE.Mesh(new THREE.SphereGeometry(0.34, 12, 12), redMat);
   clownNose.position.set(1.22, -0.1, 0);
   addInkEdges(clownNose, 32);
@@ -101,10 +127,11 @@ function buildCowClown(isSoftwareGl: boolean): { swayPivot: THREE.Group; parts: 
     headPivot.add(eye);
   }
 
-  // Ruffled rainbow collar
+  // Ruffled collar
   const collar = new THREE.Mesh(new THREE.TorusGeometry(0.78, 0.2, 8, 18), yellowMat);
   collar.rotation.y = Math.PI / 2;
   collar.position.set(-0.3, -0.45, 0);
+  addInkEdges(collar, 32);
   headPivot.add(collar);
 
   // Tall polka-dot Clown Cone Hat + giant yellow pom-pom
@@ -117,6 +144,7 @@ function buildCowClown(isSoftwareGl: boolean): { swayPivot: THREE.Group; parts: 
   const hatBrim = new THREE.Mesh(new THREE.TorusGeometry(0.68, 0.16, 8, 18), pinkMat);
   hatBrim.rotation.x = Math.PI / 2;
   hatBrim.position.set(-0.08, 0.72, 0);
+  addInkEdges(hatBrim, 32);
   headPivot.add(hatBrim);
 
   const pom = new THREE.Mesh(new THREE.SphereGeometry(0.3, 12, 12), yellowMat);
@@ -128,9 +156,11 @@ function buildCowClown(isSoftwareGl: boolean): { swayPivot: THREE.Group; parts: 
   const earL = new THREE.Mesh(new THREE.CapsuleGeometry(0.18, 0.45, 6, 8), pinkMat);
   earL.position.set(-0.05, 0.3, 0.92);
   earL.rotation.x = 0.85;
-  const earR = earL.clone();
-  earR.position.z = -0.92;
+  addInkEdges(earL, 32);
+  const earR = new THREE.Mesh(new THREE.CapsuleGeometry(0.18, 0.45, 6, 8), pinkMat);
+  earR.position.set(-0.05, 0.3, -0.92);
   earR.rotation.x = -0.85;
+  addInkEdges(earR, 32);
   headPivot.add(earL, earR);
 
   swayPivot.add(headPivot);
@@ -138,13 +168,16 @@ function buildCowClown(isSoftwareGl: boolean): { swayPivot: THREE.Group; parts: 
   return { swayPivot, parts: [headPivot, earL, earR] };
 }
 
-function buildTubeMan(isSoftwareGl: boolean): { swayPivot: THREE.Group; parts: THREE.Object3D[] } {
+function buildTubeMan(
+  isSoftwareGl: boolean,
+  registry: ThemedVinylEntry[]
+): { swayPivot: THREE.Group; parts: THREE.Object3D[] } {
   const swayPivot = new THREE.Group();
-  const pinkMat = makeVinylMat(RISO_HEX.pink, RISO_HEX.pink, 0.08);
-  const yellowMat = makeVinylMat(RISO_HEX.yellow);
-  const blueMat = makeVinylMat(RISO_HEX.blue);
-  const whiteMat = makeVinylMat(0xfaf7f0);
-  const redMat = makeVinylMat(0xe1392d);
+  const pinkMat = makeThemedVinylMat(registry, RISO_HEX.pink, RISO_HEX.pink, RISO_HEX.pink, 0.08, 0.0);
+  const yellowMat = makeThemedVinylMat(registry, RISO_HEX.yellow, RISO_HEX.yellow);
+  const blueMat = makeThemedVinylMat(registry, RISO_HEX.blue, RISO_HEX.blue);
+  const whiteMat = makeThemedVinylMat(registry, RISO_HEX.paper, 0xfaf7f0);
+  const redMat = makeThemedVinylMat(registry, RISO_HEX.pink, 0xe1392d);
 
   // Blower cylinder base
   const blower = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.05, 0.7, 16), blueMat);
@@ -207,11 +240,13 @@ function buildTubeMan(isSoftwareGl: boolean): { swayPivot: THREE.Group; parts: T
 
   const nose = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 10), redMat);
   nose.position.set(0, 0.58, 0.76);
+  addInkEdges(nose, 32);
   headGrp.add(nose);
 
   for (const sx of [-0.58, 0.58]) {
     const tuft = new THREE.Mesh(new THREE.SphereGeometry(0.32, 10, 10), redMat);
     tuft.position.set(sx, 0.85, 0);
+    addInkEdges(tuft, 32);
     headGrp.add(tuft);
   }
   const hatCone = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.95, 12), pinkMat);
@@ -224,13 +259,16 @@ function buildTubeMan(isSoftwareGl: boolean): { swayPivot: THREE.Group; parts: T
   return { swayPivot, parts: [seg1, seg2, seg3, armL, armR, headGrp] };
 }
 
-function buildGiantChameleon(isSoftwareGl: boolean): { swayPivot: THREE.Group; parts: THREE.Object3D[] } {
+function buildGiantChameleon(
+  isSoftwareGl: boolean,
+  registry: ThemedVinylEntry[]
+): { swayPivot: THREE.Group; parts: THREE.Object3D[] } {
   const swayPivot = new THREE.Group();
-  const limeMat = makeVinylMat(0x4db870);
-  const tealMat = makeVinylMat(0x0096a8);
-  const yellowMat = makeVinylMat(RISO_HEX.yellow);
-  const eyeWhiteMat = makeVinylMat(0xfaf7f0);
-  const pupilMat = makeVinylMat(0x181818);
+  const limeMat = makeThemedVinylMat(registry, RISO_HEX.teal, 0x4db870);
+  const tealMat = makeThemedVinylMat(registry, RISO_HEX.blue, 0x0096a8);
+  const yellowMat = makeThemedVinylMat(registry, RISO_HEX.yellow, RISO_HEX.yellow);
+  const eyeWhiteMat = makeThemedVinylMat(registry, RISO_HEX.paper, 0xfaf7f0);
+  const pupilMat = makeThemedVinylMat(registry, RISO_HEX.ink, 0x181818);
 
   // Arched body
   const torso = new THREE.Mesh(new THREE.SphereGeometry(1.55, 16, 14), limeMat);
@@ -290,6 +328,7 @@ function buildGiantChameleon(isSoftwareGl: boolean): { swayPivot: THREE.Group; p
   const spiralInner = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.22, 10, 18, Math.PI * 1.65), yellowMat);
   spiralInner.position.set(-0.78, 0.55, 0);
   spiralInner.rotation.z = 1.1;
+  addInkEdges(spiralInner, 32);
   tailPivot.add(spiralOuter, spiralInner);
   swayPivot.add(tailPivot);
 
@@ -310,10 +349,13 @@ function buildGiantChameleon(isSoftwareGl: boolean): { swayPivot: THREE.Group; p
   return { swayPivot, parts: [eyeL, eyeR, tailPivot] };
 }
 
-function buildUpsideDownEiffel(isSoftwareGl: boolean): { swayPivot: THREE.Group; parts: THREE.Object3D[] } {
+function buildUpsideDownEiffel(
+  isSoftwareGl: boolean,
+  registry: ThemedVinylEntry[]
+): { swayPivot: THREE.Group; parts: THREE.Object3D[] } {
   const swayPivot = new THREE.Group();
-  const brassMat = makeVinylMat(0xd99b38);
-  const pinkMat = makeVinylMat(RISO_HEX.pink);
+  const brassMat = makeThemedVinylMat(registry, RISO_HEX.yellow, 0xd99b38);
+  const pinkMat = makeThemedVinylMat(registry, RISO_HEX.pink, RISO_HEX.pink);
 
   // Cushion ring where inverted spire plants into roundabout island
   const cushion = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.35, 0.55, 18), pinkMat);
@@ -369,11 +411,14 @@ function buildUpsideDownEiffel(isSoftwareGl: boolean): { swayPivot: THREE.Group;
   return { swayPivot, parts: [] };
 }
 
-function buildLibertyTilted(isSoftwareGl: boolean): { swayPivot: THREE.Group; parts: THREE.Object3D[] } {
+function buildLibertyTilted(
+  isSoftwareGl: boolean,
+  registry: ThemedVinylEntry[]
+): { swayPivot: THREE.Group; parts: THREE.Object3D[] } {
   const swayPivot = new THREE.Group();
-  const patinaMat = makeVinylMat(0x58b89a);
-  const sandMat = makeVinylMat(0xe2c994);
-  const goldMat = makeVinylMat(0xffb511, 0xffb511, 0.55);
+  const patinaMat = makeThemedVinylMat(registry, RISO_HEX.teal, 0x58b89a);
+  const sandMat = makeThemedVinylMat(registry, RISO_HEX.paper, 0xe2c994);
+  const goldMat = makeThemedVinylMat(registry, RISO_HEX.yellow, 0xffb511, 0xffb511, 0.55, 0.0);
 
   // Sandy beach mound at base ("Planet of the Apes" coastline finale!)
   const sandMound = new THREE.Mesh(new THREE.CylinderGeometry(1.85, 2.45, 0.72, 16), sandMat);
@@ -402,6 +447,7 @@ function buildLibertyTilted(isSoftwareGl: boolean): { swayPivot: THREE.Group; pa
   const crownBand = new THREE.Mesh(new THREE.TorusGeometry(0.68, 0.11, 8, 16), patinaMat);
   crownBand.rotation.x = Math.PI / 2;
   crownBand.position.set(0, 4.68, 0);
+  addInkEdges(crownBand, 32);
   statueTilt.add(crownBand);
 
   for (let i = 0; i < 7; i++) {
@@ -432,6 +478,7 @@ function buildLibertyTilted(isSoftwareGl: boolean): { swayPivot: THREE.Group; pa
 
   const torchCup = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.16, 0.42, 10), goldMat);
   torchCup.position.set(0.5, 2.05, 0);
+  addInkEdges(torchCup, 28);
   const flame = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.75, 10), goldMat);
   flame.position.set(0.5, 2.52, 0);
   addInkEdges(flame, 28);
@@ -470,6 +517,7 @@ export function buildRoundaboutInflatables(isSoftwareGl: boolean): InflatablesBu
   ];
 
   const animated: AnimatedInflatable[] = [];
+  const themedMaterials: ThemedVinylEntry[] = [];
 
   placements.forEach((pl, idx) => {
     const rb = ROUNDABOUTS.find((r) => Math.hypot(r.x - pl.x, r.z - pl.z) < 2.0);
@@ -484,19 +532,19 @@ export function buildRoundaboutInflatables(isSoftwareGl: boolean): InflatablesBu
     let built: { swayPivot: THREE.Group; parts: THREE.Object3D[] };
     switch (pl.kind) {
       case 'cow_clown':
-        built = buildCowClown(isSoftwareGl);
+        built = buildCowClown(isSoftwareGl, themedMaterials);
         break;
       case 'tube_man':
-        built = buildTubeMan(isSoftwareGl);
+        built = buildTubeMan(isSoftwareGl, themedMaterials);
         break;
       case 'chameleon':
-        built = buildGiantChameleon(isSoftwareGl);
+        built = buildGiantChameleon(isSoftwareGl, themedMaterials);
         break;
       case 'eiffel_upside_down':
-        built = buildUpsideDownEiffel(isSoftwareGl);
+        built = buildUpsideDownEiffel(isSoftwareGl, themedMaterials);
         break;
       case 'liberty_tilted':
-        built = buildLibertyTilted(isSoftwareGl);
+        built = buildLibertyTilted(isSoftwareGl, themedMaterials);
         break;
     }
 
@@ -598,6 +646,14 @@ export function buildRoundaboutInflatables(isSoftwareGl: boolean): InflatablesBu
 
   const applyTheme = (theme: ThemeStyle) => {
     const isRiso = theme === 'riso';
+    for (const entry of themedMaterials) {
+      entry.mat.color.setHex(isRiso ? entry.risoHex : entry.rallyHex);
+      entry.mat.roughness = isRiso ? 0.72 : 0.28;
+      entry.mat.metalness = isRiso ? 0.02 : 0.05;
+      entry.mat.emissiveIntensity = isRiso
+        ? (entry.risoEmissiveIntensity ?? 0)
+        : (entry.rallyEmissiveIntensity ?? 0);
+    }
     setInkEdgesVisible(group, isRiso);
   };
 

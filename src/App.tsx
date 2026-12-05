@@ -29,6 +29,8 @@ import {
   Megaphone,
   EyeOff,
   Users,
+  RotateCw,
+  X,
 } from 'lucide-react';
 import {
   ChiusiWeather,
@@ -64,7 +66,15 @@ import { MvccaWorldEngine, PARKING_POS } from './world/MvccaWorldEngine';
 import { MuseumInteriorEngine } from './world/MuseumInteriorEngine';
 import { GAMES_REGISTRY, getGameDisplayTitle } from './games/registry';
 import { audioSynth } from './world/audioSynth';
-import { computeCalibratedGyroSteer } from './world/controlCurves';
+import {
+  computeCalibratedGyroSteer,
+  extractOrientedTiltRightDeg,
+} from './world/controlCurves';
+import {
+  HeadAnglesRad,
+  computeMuseumGyroHeadDelta,
+  extractMuseumGyroHeadAngles,
+} from './world/museumLayout';
 import { formatLapTimeMs } from './world/gokartTrack';
 import { FOOTBALL_BALL_COLOR_NAMES, FOOTBALL_PITCH } from './world/footballPitch';
 import { MvccaMultiplayerClient } from './services/multiplayerService';
@@ -75,6 +85,12 @@ import {
 } from './types/multiplayer';
 import { generateFallbackNickname, validateNickname } from './utils/profanityFilter';
 import { normalizeShirtColor, pickRandomShirtColor } from './utils/shirtPalette';
+import {
+  ViewportLayoutMode,
+  classifyViewportMode,
+  detectTouchDevice,
+  readScreenOrientationAngle,
+} from './utils/viewportMode';
 import { Joypad } from './components/Joypad';
 import { Minimap } from './components/Minimap';
 import { GarageModal } from './components/GarageModal';
@@ -270,12 +286,33 @@ export default function App() {
     resolveSeasonalLightingFromDate(new Date())
   );
 
+  const [layoutMode, setLayoutMode] = useState<ViewportLayoutMode>(() =>
+    typeof window !== 'undefined'
+      ? classifyViewportMode(window.innerWidth, window.innerHeight, detectTouchDevice())
+      : 'desktop'
+  );
+  const isMobileLayout = layoutMode !== 'desktop';
+  const isTouchCapable =
+    isMobileLayout || (typeof window !== 'undefined' && detectTouchDevice());
+
   const [audioOn, setAudioOn] = useState(false);
   const [driveMode, setDriveMode] = useState<DriveControlMode>(() => loadDriveMode());
   const touchButtonsRef = useRef({ left: false, right: false, gas: false, brake: false });
-  const lastGyroGammaRef = useRef(0);
-  const gyroZeroGammaRef = useRef<number | null>(null);
+  const lastGyroTiltRef = useRef(0);
+  const gyroZeroTiltRef = useRef<number | null>(null);
+  const [museumGyroOn, setMuseumGyroOn] = useState<boolean>(
+    () => typeof window !== 'undefined' && (detectTouchDevice() || window.innerWidth < 900)
+  );
+  const museumGyroBaseRef = useRef<HeadAnglesRad | null>(null);
+  const museumGyroLastRef = useRef<HeadAnglesRad | null>(null);
+  const [showMuseumTip, setShowMuseumTip] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showPortraitTip, setShowPortraitTip] = useState(false);
+  const portraitTipShownRef = useRef(false);
+  const [orientToast, setOrientToast] = useState<string | null>(null);
+  const [limiterToast, setLimiterToast] = useState<string | null>(null);
+  const limiterToastTimerRef = useRef<number | null>(null);
+  const lapToastTimerRef = useRef<number | null>(null);
 
   const [activeModal, setActiveModal] = useState<
     | null
@@ -325,6 +362,10 @@ export default function App() {
     gokartBestLapMs: null,
     gokartLastLapMs: null,
     gokartLapCount: 0,
+    inUnderpass: false,
+    speedLimiterActive: true,
+    gokartSectorsVisited: 0,
+    gokartTotalSectors: 6,
   });
 
   const [crystalToast, setCrystalToast] = useState<string | null>(null);
@@ -617,7 +658,8 @@ export default function App() {
         ? `🏆 NUOVO RECORD GO-KART! ${timeStr} · +${coinsAwarded} 🪙`
         : `🏎️ Giro completato in ${timeStr} · +${coinsAwarded} 🪙`
     );
-    window.setTimeout(() => setLapToast(null), 4200);
+    if (lapToastTimerRef.current) window.clearTimeout(lapToastTimerRef.current);
+    lapToastTimerRef.current = window.setTimeout(() => setLapToast(null), 4200);
     if (bestLapMs !== null) {
       mpClientRef.current?.broadcastLapBest(nickname, bestLapMs);
       mpClientRef.current?.updatePresence({
@@ -627,6 +669,22 @@ export default function App() {
         shirtColor,
         bestLapMs,
       });
+    }
+  };
+
+  const handleGokartLapInvalidRef = useRef<(missingSectors: number) => void>(() => {});
+  handleGokartLapInvalidRef.current = () => {
+    setLapToast('⚠️ Giro non valido — curva tagliata!');
+    if (lapToastTimerRef.current) window.clearTimeout(lapToastTimerRef.current);
+    lapToastTimerRef.current = window.setTimeout(() => setLapToast(null), 3800);
+  };
+
+  const handleLimiterChangeRef = useRef<(limiterActive: boolean) => void>(() => {});
+  handleLimiterChangeRef.current = (limiterActive) => {
+    if (!limiterActive) {
+      setLimiterToast('🏁 LIMITATORE DISATTIVATO — MASSIMA POTENZA!');
+      if (limiterToastTimerRef.current) window.clearTimeout(limiterToastTimerRef.current);
+      limiterToastTimerRef.current = window.setTimeout(() => setLimiterToast(null), 3400);
     }
   };
 
@@ -673,6 +731,8 @@ export default function App() {
         onCollectCrystal: (cid) => handleCollectCrystalRef.current(cid),
         onGokartLapComplete: (lapMs, isNewBest, coinsAwarded, bestLapMs) =>
           handleGokartLapCompleteRef.current(lapMs, isNewBest, coinsAwarded, bestLapMs),
+        onGokartLapInvalid: (missing) => handleGokartLapInvalidRef.current(missing),
+        onLimiterStateChange: (active) => handleLimiterChangeRef.current(active),
         onFootballGoal: (side, nextColorHex, isRemote) =>
           handleFootballGoalRef.current(side, nextColorHex, isRemote),
         onLocalHorn: (x, y, z) => handleLocalHornRef.current(x, y, z),
@@ -861,50 +921,194 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [started, configReady, handleStart]);
 
-  // Calibrated Gyroscope orientation listener (active in pedals_gyro mode)
+  // Keep adaptive viewport layout mode synced on resize & orientation changes
   useEffect(() => {
-    if (driveMode !== 'pedals_gyro' || viewMode !== 'island') {
+    const syncLayout = () => {
+      setLayoutMode(
+        classifyViewportMode(window.innerWidth, window.innerHeight, detectTouchDevice())
+      );
+    };
+    syncLayout();
+    window.addEventListener('resize', syncLayout);
+    window.addEventListener('orientationchange', syncLayout);
+    return () => {
+      window.removeEventListener('resize', syncLayout);
+      window.removeEventListener('orientationchange', syncLayout);
+    };
+  }, []);
+
+  // Keep fullscreen state synced with browser fullscreen events
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
+  }, []);
+
+  // Keep global audio mute strictly authoritative at all times
+  useEffect(() => {
+    audioSynth.setEnabled(audioOn);
+  }, [audioOn]);
+
+  // 5-second auto-hiding dismissible tip banner on Mobile Portrait when entering road
+  useEffect(() => {
+    if (!started || viewMode !== 'island') return;
+    if (layoutMode === 'mobile-portrait' && !portraitTipShownRef.current) {
+      portraitTipShownRef.current = true;
+      setShowPortraitTip(true);
+      const id = window.setTimeout(() => setShowPortraitTip(false), 5000);
+      return () => window.clearTimeout(id);
+    }
+    if (layoutMode !== 'mobile-portrait') {
+      setShowPortraitTip(false);
+    }
+  }, [started, viewMode, layoutMode]);
+
+  // 6-second auto-hiding tap-to-close guide tip when entering the Rally Museum on mobile/touch
+  useEffect(() => {
+    if (!started || viewMode !== 'museum') {
+      setShowMuseumTip(false);
+      return;
+    }
+    if (isMobileLayout || isTouchCapable) {
+      setShowMuseumTip(true);
+      const id = window.setTimeout(() => setShowMuseumTip(false), 6000);
+      return () => window.clearTimeout(id);
+    }
+    setShowMuseumTip(false);
+  }, [started, viewMode, isMobileLayout, isTouchCapable]);
+
+  // Keep museum gyro automatically enabled when resizing into smartphone layout
+  useEffect(() => {
+    if (isMobileLayout) {
+      setMuseumGyroOn(true);
+    }
+  }, [isMobileLayout]);
+
+  // Additive orientation-aware Gyroscope head-look inside the Rally Museum
+  useEffect(() => {
+    if (viewMode !== 'museum' || !museumGyroOn) {
+      museumEngineRef.current?.setGyroLook(false, 0, 0);
+      return;
+    }
+    museumGyroBaseRef.current = null;
+    const onOrientation = (e: DeviceOrientationEvent) => {
+      const angle = readScreenOrientationAngle();
+      const head = extractMuseumGyroHeadAngles(e.alpha, e.beta, e.gamma, angle);
+      if (!head) return;
+      museumGyroLastRef.current = head;
+      if (museumGyroBaseRef.current === null) {
+        museumGyroBaseRef.current = head;
+      }
+      const delta = computeMuseumGyroHeadDelta(head, museumGyroBaseRef.current);
+      museumEngineRef.current?.setGyroLook(true, delta.yaw, delta.pitch);
+    };
+    const onScreenRotate = () => {
+      museumGyroBaseRef.current = null;
+      museumEngineRef.current?.setGyroLook(true, 0, 0);
+    };
+    window.addEventListener('deviceorientation', onOrientation);
+    window.addEventListener('orientationchange', onScreenRotate);
+    return () => {
+      window.removeEventListener('deviceorientation', onOrientation);
+      window.removeEventListener('orientationchange', onScreenRotate);
+      museumEngineRef.current?.setGyroLook(false, 0, 0);
+    };
+  }, [viewMode, museumGyroOn, museumData]);
+
+  const handleToggleMuseumGyro = useCallback(
+    async (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.currentTarget.blur();
+      if (museumGyroOn) {
+        setMuseumGyroOn(false);
+        museumEngineRef.current?.setGyroLook(false, 0, 0);
+        return;
+      }
+      if (typeof DeviceOrientationEvent !== 'undefined') {
+        const devEvent = DeviceOrientationEvent as unknown as {
+          requestPermission?: () => Promise<'granted' | 'denied' | 'prompt' | 'default'>;
+        };
+        if (typeof devEvent?.requestPermission === 'function') {
+          try {
+            const perm = await devEvent.requestPermission();
+            if (perm === 'denied') return;
+          } catch {
+            // Allow graceful activation when requestPermission throws on non-iOS browsers
+          }
+        }
+      }
+      museumGyroBaseRef.current = museumGyroLastRef.current;
+      setMuseumGyroOn(true);
+    },
+    [museumGyroOn]
+  );
+
+  const handleResetMuseumLook = useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.currentTarget.blur();
+      museumGyroBaseRef.current = museumGyroLastRef.current;
+      museumEngineRef.current?.resetLook();
+    },
+    []
+  );
+
+  // On smartphone, never use the circular analog joypad for driving the car (default: Frecce + Pedali)
+  const activeIslandDriveMode: DriveControlMode =
+    isMobileLayout && driveMode === 'joypad' ? 'pedals_arrows' : driveMode;
+
+  // Orientation-aware calibrated Gyroscope listener (active in pedals_gyro mode)
+  useEffect(() => {
+    if (activeIslandDriveMode !== 'pedals_gyro' || viewMode !== 'island') {
       engineRef.current?.setGyroSteer(false, 0);
       return;
     }
-    gyroZeroGammaRef.current = null;
+    gyroZeroTiltRef.current = null;
     const onOrientation = (e: DeviceOrientationEvent) => {
-      const gamma = e.gamma ?? 0;
-      lastGyroGammaRef.current = gamma;
-      if (gyroZeroGammaRef.current === null) {
-        gyroZeroGammaRef.current = gamma;
+      const angle = readScreenOrientationAngle();
+      const tiltRight = extractOrientedTiltRightDeg(e.beta, e.gamma, angle);
+      lastGyroTiltRef.current = tiltRight;
+      if (gyroZeroTiltRef.current === null) {
+        gyroZeroTiltRef.current = tiltRight;
       }
-      const steer = computeCalibratedGyroSteer(gamma, gyroZeroGammaRef.current);
+      const steer = computeCalibratedGyroSteer(tiltRight, gyroZeroTiltRef.current, 30, 4.0);
       engineRef.current?.setGyroSteer(true, steer);
     };
+    const onScreenRotate = () => {
+      gyroZeroTiltRef.current = null;
+      engineRef.current?.setGyroSteer(true, 0);
+    };
     window.addEventListener('deviceorientation', onOrientation);
-    return () => window.removeEventListener('deviceorientation', onOrientation);
-  }, [driveMode, viewMode]);
+    window.addEventListener('orientationchange', onScreenRotate);
+    return () => {
+      window.removeEventListener('deviceorientation', onOrientation);
+      window.removeEventListener('orientationchange', onScreenRotate);
+    };
+  }, [activeIslandDriveMode, viewMode]);
 
   const syncTouchButtonsToEngine = useCallback(() => {
     const b = touchButtonsRef.current;
     const steer = (b.right ? 1 : 0) - (b.left ? 1 : 0);
     const throttle = (b.gas ? 1 : 0) - (b.brake ? 1 : 0);
-    engineRef.current?.setJoypad(steer, throttle);
+    // Mark digital touch arrows so engine applies smooth progressive steering + natural self-centering
+    engineRef.current?.setJoypad(steer, throttle, true);
   }, []);
 
   const handleChangeDriveMode = useCallback(async (next: DriveControlMode) => {
     if (next === 'pedals_gyro' && typeof DeviceOrientationEvent !== 'undefined') {
       const devEvent = DeviceOrientationEvent as unknown as {
-        requestPermission?: () => Promise<'granted' | 'denied'>;
+        requestPermission?: () => Promise<'granted' | 'denied' | 'prompt' | 'default'>;
       };
       if (typeof devEvent?.requestPermission === 'function') {
         try {
           const perm = await devEvent.requestPermission();
-          if (perm !== 'granted') return;
+          if (perm === 'denied') return;
         } catch {
-          return;
+          // On browsers that throw outside HTTPS/iOS gesture, allow UI switch without hard-blocking
         }
       }
     }
     touchButtonsRef.current = { left: false, right: false, gas: false, brake: false };
-    engineRef.current?.setJoypad(0, 0);
-    gyroZeroGammaRef.current = null;
+    engineRef.current?.setJoypad(0, 0, false);
+    gyroZeroTiltRef.current = null;
     setDriveMode(next);
     try {
       localStorage.setItem(DRIVE_MODE_STORAGE_KEY, next);
@@ -915,7 +1119,7 @@ export default function App() {
 
   const handleRecenterGyro = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
     e.currentTarget.blur();
-    gyroZeroGammaRef.current = lastGyroGammaRef.current;
+    gyroZeroTiltRef.current = lastGyroTiltRef.current;
     engineRef.current?.setGyroSteer(true, 0);
   }, []);
 
@@ -973,6 +1177,13 @@ export default function App() {
     setTimeSetting(next);
   };
 
+  const handleCycleTimeSetting = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.currentTarget.blur();
+    const order: TimeSetting[] = ['live', 'day', 'night'];
+    const idx = order.indexOf(timeSetting);
+    setTimeSetting(order[(idx + 1) % order.length]);
+  };
+
   const toggleAudio = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.currentTarget.blur();
     const next = audioSynth.toggle();
@@ -981,6 +1192,12 @@ export default function App() {
 
   const cycleDriveMode = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.currentTarget.blur();
+    if (isMobileLayout) {
+      const next: DriveControlMode =
+        activeIslandDriveMode === 'pedals_arrows' ? 'pedals_gyro' : 'pedals_arrows';
+      await handleChangeDriveMode(next);
+      return;
+    }
     const order: DriveControlMode[] = ['joypad', 'pedals_arrows', 'pedals_gyro'];
     const idx = order.indexOf(driveMode);
     const next = order[(idx + 1) % order.length];
@@ -994,6 +1211,45 @@ export default function App() {
     } else {
       document.exitFullscreen?.().then(() => setIsFullscreen(false)).catch(() => {});
     }
+  };
+
+  const handleToggleOrientLandscape = async (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.currentTarget.blur();
+    const orientApi = window.screen?.orientation as
+      | (ScreenOrientation & { lock?: (mode: string) => Promise<void>; unlock?: () => void })
+      | undefined;
+
+    if (document.fullscreenElement && layoutMode === 'mobile-landscape') {
+      try {
+        orientApi?.unlock?.();
+      } catch {
+        // ignore
+      }
+      try {
+        await document.exitFullscreen?.();
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen?.();
+      }
+    } catch {
+      // iOS Safari may decline fullscreen silently
+    }
+    try {
+      if (typeof orientApi?.lock === 'function') {
+        await orientApi.lock('landscape');
+        return;
+      }
+    } catch {
+      // Graceful fallback on iOS Safari / desktop browsers without orientation.lock
+    }
+    setOrientToast('🔄 Ruota fisicamente il telefono in orizzontale per la vista panoramica');
+    window.setTimeout(() => setOrientToast(null), 2600);
   };
 
   const handleUnlockSecret = () => {
@@ -1021,8 +1277,24 @@ export default function App() {
           ? 'Tramonto'
           : 'Notte';
 
+  const handleSendChat = useCallback(
+    (rawText: string, isEmote?: boolean) => {
+      const client = mpClientRef.current;
+      if (!client) return { ok: false as const, message: 'Chat non inizializzata.' };
+      const res = client.sendChat(rawText, nickname, isEmote, shirtColor);
+      if (res.ok) {
+        setChatMessages((prev) => [...prev.slice(-79), res.msg]);
+      }
+      return res;
+    },
+    [nickname, shirtColor]
+  );
+
   return (
-    <div className="relative w-full h-full overflow-hidden">
+    <div
+      data-layout-mode={layoutMode}
+      className="relative w-full h-[100dvh] overflow-hidden select-none"
+    >
       {/* Island 3D WebGL Canvas */}
       <div
         ref={canvasMountRef}
@@ -1095,14 +1367,6 @@ export default function App() {
             </div>
           )}
         </>
-      )}
-
-      {/* Subtle Warm Risograph Paper Grain Overlay (RISO Mode only) */}
-      {isRiso && viewMode === 'island' && timeMode !== 'night' && (
-        <div
-          aria-hidden="true"
-          className="riso-paper-grain fixed inset-0 z-10 pointer-events-none"
-        />
       )}
 
       {/* WebGL Engine Fallback Notice if browser blocks WebGL */}
@@ -1250,277 +1514,1760 @@ export default function App() {
                 ← Torna al Sito
               </a>
               <span className="text-[11px] font-bold opacity-70">
-                WASD / Joypad · E Interagisci · R Raddrizza
+                {isTouchCapable
+                  ? 'Trascina visuale · Frecce / Giroscopio · Tocca per interagire'
+                  : 'WASD / Joypad · E Interagisci · R Raddrizza'}
               </span>
             </div>
           </div>
         </div>
       )}
 
-      {/* ACTIVE GAMEPLAY & MUSEUM HUD */}
+      {/* ACTIVE GAMEPLAY & MUSEUM HUD (Adaptive: Desktop / Mobile Portrait / Mobile Landscape — ZERO Hamburger Menu) */}
       {started && (
-        <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-3 sm:p-4">
-          {/* TOP BAR */}
-          <div className="flex flex-wrap items-start justify-between gap-1.5 sm:gap-2">
-            {/* Top-Left MVCCA Navigation */}
-            <nav
-              aria-label="Navigazione MVCCA"
-              className="flex flex-wrap items-center gap-1.5 sm:gap-2 pointer-events-auto"
-            >
-              <a
-                href="https://mvcca.altervista.org/"
-                target="_top"
-                className="riso-btn px-2 sm:px-3 py-1 sm:py-1.5 text-[11px] sm:text-xs font-extrabold whitespace-nowrap shrink-0"
-              >
-                ← <span className="hidden sm:inline">Torna al </span>Sito
-              </a>
-
-              <button
-                type="button"
-                data-testid="btn-return-road"
-                onClick={handleReturnToRoad}
-                className="riso-btn-pink px-2 sm:px-3 py-1 sm:py-1.5 text-[11px] sm:text-xs font-extrabold whitespace-nowrap shrink-0"
-              >
-                🚜 <span className="hidden sm:inline">Scendi in </span><span className="capitalize sm:normal-case">strada</span>
-              </button>
-
-              {viewMode === 'island' && (
-                <button
-                  type="button"
-                  data-testid="btn-top-floor"
-                  onClick={handleEnterTopFloor}
-                  className={`px-2 sm:px-3 py-1 sm:py-1.5 text-[11px] sm:text-xs font-extrabold whitespace-nowrap shrink-0 transition-transform cursor-pointer ${
-                    hud.nearSchoolParking
-                      ? isRiso
-                        ? 'bg-[#FFB511] text-[#181818] border-2 border-[#181818] shadow-[4px_4px_0_#FF48B0] -translate-y-0.5'
-                        : 'bg-[#FFB511] text-[#1E242E] rounded-xl shadow-lg -translate-y-0.5'
-                      : 'riso-btn'
-                  }`}
+        <>
+          {/* ==================== DESKTOP HUD (>= 900px non-touch) ==================== */}
+          {layoutMode === 'desktop' && (
+            <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-4">
+              {/* TOP BAR (all controls clearly visible, zero menu grouping) */}
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                {/* Top-Left MVCCA Navigation */}
+                <nav
+                  aria-label="Navigazione MVCCA"
+                  className="flex flex-wrap items-center gap-2 pointer-events-auto"
                 >
-                  🎨 <span className="sm:hidden">Museo</span><span className="hidden sm:inline">Sali all’ultimo piano</span>
-                </button>
-              )}
+                  <a
+                    href="https://mvcca.altervista.org/"
+                    target="_top"
+                    className="riso-btn px-3 py-1.5 text-xs font-extrabold whitespace-nowrap shrink-0"
+                  >
+                    ← Torna al Sito
+                  </a>
 
-              {/* Segmented Style Switch: RISO | RALLY */}
-              <div
-                role="group"
-                aria-label="Cambia stile grafico RISO o RALLY"
-                data-testid="theme-switch-hud"
-                className={`flex items-center p-0.5 shrink-0 ${
-                  isRiso
-                    ? 'border-2 border-[#181818] bg-[#FAF7F0] text-[#181818] shadow-[3px_3px_0_#181818] dark:border-[#FAF7F0] dark:bg-[#1A1D2B] dark:text-[#FAF7F0] dark:shadow-[3px_3px_0_#0078BF]'
-                    : 'rounded-xl bg-[#FBF8F1]/95 border border-[#1E242E]/15 text-[#1E242E] shadow-sm dark:bg-[#1A1D2B]/95 dark:border-white/20 dark:text-[#FAF7F0]'
-                }`}
-              >
-                <span className="text-[10px] font-extrabold uppercase px-1.5 sm:px-2 opacity-80">
-                  <span className="sm:hidden">Stile:</span>
-                  <span className="hidden sm:inline">Cambia stile:</span>
-                </span>
-                <button
-                  type="button"
-                  data-testid="theme-btn-hud-riso"
-                  onClick={(e) => selectThemeStyle('riso', e)}
-                  className={`px-2 sm:px-2.5 py-0.5 sm:py-1 text-[11px] sm:text-xs font-extrabold cursor-pointer transition-colors ${
-                    isRiso
-                      ? 'bg-[#FF48B0] text-[#FAF7F0]'
-                      : 'text-[#1E242E]/85 dark:text-[#FAF7F0]/85 hover:text-[#1E242E] dark:hover:text-white rounded-lg'
-                  }`}
-                >
-                  RISO
-                </button>
-                <button
-                  type="button"
-                  data-testid="theme-btn-hud-rally"
-                  onClick={(e) => selectThemeStyle('rally', e)}
-                  className={`px-2 sm:px-2.5 py-0.5 sm:py-1 text-[11px] sm:text-xs font-extrabold cursor-pointer transition-colors ${
-                    !isRiso
-                      ? 'bg-[#E85D4A] text-white rounded-lg shadow-sm'
-                      : 'text-[#181818]/85 dark:text-[#FAF7F0]/85 hover:text-[#181818] dark:hover:text-white'
-                  }`}
-                >
-                  RALLY
-                </button>
+                  <button
+                    type="button"
+                    data-testid="btn-return-road"
+                    onClick={handleReturnToRoad}
+                    className="riso-btn-pink px-3 py-1.5 text-xs font-extrabold whitespace-nowrap shrink-0"
+                  >
+                    🚜 Scendi in strada
+                  </button>
+
+                  {viewMode === 'island' && (
+                    <button
+                      type="button"
+                      data-testid="btn-top-floor"
+                      onClick={handleEnterTopFloor}
+                      className={`px-3 py-1.5 text-xs font-extrabold whitespace-nowrap shrink-0 transition-transform cursor-pointer ${
+                        hud.nearSchoolParking
+                          ? isRiso
+                            ? 'bg-[#FFB511] text-[#181818] border-2 border-[#181818] shadow-[4px_4px_0_#FF48B0] -translate-y-0.5'
+                            : 'bg-[#FFB511] text-[#1E242E] rounded-xl shadow-lg -translate-y-0.5'
+                          : 'riso-btn'
+                      }`}
+                    >
+                      🎨 Sali all’ultimo piano
+                    </button>
+                  )}
+
+                  {/* Segmented Style Switch: RISO | RALLY */}
+                  <div
+                    role="group"
+                    aria-label="Cambia stile grafico RISO o RALLY"
+                    data-testid="theme-switch-hud"
+                    className={`flex items-center p-0.5 shrink-0 ${
+                      isRiso
+                        ? 'border-2 border-[#181818] bg-[#FAF7F0] text-[#181818] shadow-[3px_3px_0_#181818] dark:border-[#FAF7F0] dark:bg-[#1A1D2B] dark:text-[#FAF7F0] dark:shadow-[3px_3px_0_#0078BF]'
+                        : 'rounded-xl bg-[#FBF8F1]/95 border border-[#1E242E]/15 text-[#1E242E] shadow-sm dark:bg-[#1A1D2B]/95 dark:border-white/20 dark:text-[#FAF7F0]'
+                    }`}
+                  >
+                    <span className="text-[10px] font-extrabold uppercase px-2 opacity-80">
+                      Cambia stile:
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="theme-btn-hud-riso"
+                      onClick={(e) => selectThemeStyle('riso', e)}
+                      className={`px-2.5 py-1 text-xs font-extrabold cursor-pointer transition-colors ${
+                        isRiso
+                          ? 'bg-[#FF48B0] text-[#FAF7F0]'
+                          : 'text-[#1E242E]/85 dark:text-[#FAF7F0]/85 hover:text-[#1E242E] dark:hover:text-white rounded-lg'
+                      }`}
+                    >
+                      RISO
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="theme-btn-hud-rally"
+                      onClick={(e) => selectThemeStyle('rally', e)}
+                      className={`px-2.5 py-1 text-xs font-extrabold cursor-pointer transition-colors ${
+                        !isRiso
+                          ? 'bg-[#E85D4A] text-white rounded-lg shadow-sm'
+                          : 'text-[#181818]/85 dark:text-[#FAF7F0]/85 hover:text-[#181818] dark:hover:text-white'
+                      }`}
+                    >
+                      RALLY
+                    </button>
+                  </div>
+                </nav>
+
+                {/* Top-Right Utility Controls */}
+                <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto">
+                  <div
+                    data-testid="mp-status-badge"
+                    className="riso-box px-2.5 py-1.5 text-[11px] font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    {mpStatus === 'online' ? (
+                      <>
+                        <span aria-hidden="true">🟢</span>
+                        <span className="tabular-nums">{mpOnlineCount} Online</span>
+                      </>
+                    ) : mpStatus === 'connecting' ? (
+                      <>
+                        <Users className="h-3.5 w-3.5 text-[#FFB511]" />
+                        <span>Connessione...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Users className="h-3.5 w-3.5 opacity-60" />
+                        <span>Modalità Offline</span>
+                      </>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="btn-edit-nickname"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      setShowNicknameModal(true);
+                    }}
+                    title="Cambia il tuo Nickname"
+                    className="riso-btn px-2.5 py-1.5 text-[11px] font-extrabold whitespace-nowrap shrink-0 flex items-center gap-1.5"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="inline-block w-2.5 h-2.5 border border-[#181818] shrink-0"
+                      style={{ backgroundColor: shirtColor }}
+                    />
+                    <span>@{nickname}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="btn-toggle-remote-players"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      setShowRemotePlayers((v) => !v);
+                    }}
+                    title={showRemotePlayers ? 'Nascondi altri giocatori' : 'Mostra altri giocatori'}
+                    aria-label={showRemotePlayers ? 'Nascondi altri giocatori' : 'Mostra altri giocatori'}
+                    className={`riso-btn px-2 py-1.5 text-[11px] font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                      !showRemotePlayers ? 'opacity-65' : ''
+                    }`}
+                  >
+                    {showRemotePlayers ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                    <span>Altri</span>
+                  </button>
+
+                  <div
+                    data-testid="coins-badge"
+                    title="Portafoglio Monete MVCCA"
+                    className={`px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums ${
+                      isRiso
+                        ? 'border-2 border-[#181818] bg-[#FFB511] text-[#181818] shadow-[3px_3px_0_#181818]'
+                        : 'rounded-xl bg-[#FFB511] text-[#1E242E] shadow-sm'
+                    }`}
+                  >
+                    <Coins className="h-3.5 w-3.5" />
+                    <span>{coins} Monete</span>
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="btn-open-rewards"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      setActiveModal('rewards');
+                    }}
+                    aria-label="Apri Negozio Premi"
+                    className="riso-btn px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0"
+                  >
+                    <Trophy className="h-3.5 w-3.5 text-[#FF48B0]" />
+                    <span>Premi</span>
+                  </button>
+
+                  {weather && seaState && (
+                    <div
+                      data-testid="weather-badge"
+                      title={`Meteo reale Chiusi: ${weather.label} · Vento ${weather.windSpeedKmh} km/h · ${seaState.label}`}
+                      className="riso-box px-2.5 py-1.5 text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0"
+                    >
+                      {renderWeatherIcon(weather.condition)}
+                      <span className="tabular-nums">Chiusi {Math.round(weather.temperatureC)}°C</span>
+                      <span className="opacity-45">·</span>
+                      <Wind className="h-3 w-3 opacity-70" />
+                      <span className="tabular-nums">{weather.windSpeedKmh} km/h</span>
+                      <span className="opacity-45 hidden lg:inline">·</span>
+                      <span className="hidden lg:inline">{seaState.label}</span>
+                    </div>
+                  )}
+
+                  {/* 3-Option Time Selector: Live | Giorno | Notte */}
+                  <div
+                    role="group"
+                    aria-label="Modalità orario e luce"
+                    data-testid="time-selector"
+                    className={`flex items-center p-0.5 shrink-0 ${
+                      isRiso
+                        ? 'border-2 border-[#181818] bg-[#FAF7F0] text-[#181818] shadow-[3px_3px_0_#181818] dark:border-[#FAF7F0] dark:bg-[#1A1D2B] dark:text-[#FAF7F0] dark:shadow-[3px_3px_0_#0078BF]'
+                        : 'rounded-xl bg-[#FBF8F1]/95 border border-[#1E242E]/15 text-[#1E242E] shadow-sm dark:bg-[#1A1D2B]/95 dark:border-white/20 dark:text-[#FAF7F0]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      data-testid="time-btn-live"
+                      onClick={(e) => handleSelectTimeSetting('live', e)}
+                      title={`Orario reale stagionale Chiusi (${livePhaseLabel})`}
+                      aria-label="Orario Live"
+                      className={`px-2 py-1 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition-colors ${
+                        timeSetting === 'live'
+                          ? isRiso
+                            ? 'bg-[#0078BF] text-[#FAF7F0]'
+                            : 'bg-[#2C6B9E] text-white rounded-lg'
+                          : isRiso
+                            ? 'text-[#181818]/80 dark:text-[#FAF7F0]/85 hover:text-[#181818] dark:hover:text-white'
+                            : 'text-[#1E242E]/80 dark:text-[#FAF7F0]/85 hover:text-[#1E242E] dark:hover:text-white rounded-lg'
+                      }`}
+                    >
+                      <Clock className="h-3 w-3" />
+                      <span>Live</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="time-btn-day"
+                      onClick={(e) => handleSelectTimeSetting('day', e)}
+                      aria-label="Modalità Giorno"
+                      className={`px-2 py-1 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition-colors ${
+                        timeSetting === 'day'
+                          ? isRiso
+                            ? 'bg-[#FFB511] text-[#181818]'
+                            : 'bg-[#FFB511] text-[#1E242E] rounded-lg'
+                          : isRiso
+                            ? 'text-[#181818]/80 dark:text-[#FAF7F0]/85 hover:text-[#181818] dark:hover:text-white'
+                            : 'text-[#1E242E]/80 dark:text-[#FAF7F0]/85 hover:text-[#1E242E] dark:hover:text-white rounded-lg'
+                      }`}
+                    >
+                      <Sun className="h-3 w-3" />
+                      <span>Giorno</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="time-btn-night"
+                      onClick={(e) => handleSelectTimeSetting('night', e)}
+                      aria-label="Modalità Notte"
+                      className={`px-2 py-1 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition-colors ${
+                        timeSetting === 'night'
+                          ? isRiso
+                            ? 'bg-[#181818] text-[#FAF7F0] dark:bg-[#FF48B0] dark:text-[#FAF7F0]'
+                            : 'bg-[#1E242E] text-white dark:bg-[#E85D4A] rounded-lg'
+                          : isRiso
+                            ? 'text-[#181818]/80 dark:text-[#FAF7F0]/85 hover:text-[#181818] dark:hover:text-white'
+                            : 'text-[#1E242E]/80 dark:text-[#FAF7F0]/85 hover:text-[#1E242E] dark:hover:text-white rounded-lg'
+                      }`}
+                    >
+                      <Moon className="h-3 w-3" />
+                      <span>Notte</span>
+                    </button>
+                  </div>
+
+                  {viewMode === 'island' && (
+                    <>
+                      <button
+                        type="button"
+                        data-testid="btn-open-garage"
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          setActiveModal('garage');
+                        }}
+                        aria-label="Apri Garage"
+                        className="riso-btn px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0"
+                      >
+                        <Car
+                          className={`h-3.5 w-3.5 ${isRiso ? 'text-[#FF48B0]' : 'text-[#E85D4A]'}`}
+                        />
+                        <span>Garage</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="btn-open-map"
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          setActiveModal('map');
+                        }}
+                        aria-label="Apri Mappa ed Elicottero"
+                        className="riso-btn px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0"
+                      >
+                        <MapIcon className="h-3.5 w-3.5 text-[#0078BF]" />
+                        <span>Mappa</span>
+                      </button>
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    data-testid="btn-toggle-audio"
+                    onClick={toggleAudio}
+                    aria-label={audioOn ? 'Disattiva Audio' : 'Attiva Audio'}
+                    className={`riso-btn px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                      audioOn ? '!bg-[#4DB870] !text-[#181818]' : ''
+                    }`}
+                  >
+                    {audioOn ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                    <span>Audio</span>
+                  </button>
+
+                  {viewMode === 'island' && (
+                    <button
+                      type="button"
+                      data-testid="btn-cycle-drive-mode"
+                      onClick={cycleDriveMode}
+                      title="Cambia controlli touch: Joypad Morbido / Frecce + Pedali / Giroscopio + 2 Pedali"
+                      aria-label="Cambia controlli guida touch"
+                      className={`riso-btn px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                        driveMode !== 'joypad' ? '!bg-[#FFB511] !text-[#181818]' : ''
+                      }`}
+                    >
+                      {driveMode === 'pedals_gyro' ? (
+                        <Compass className="h-3.5 w-3.5" />
+                      ) : (
+                        <Gamepad2 className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {driveMode === 'joypad'
+                          ? 'Joypad'
+                          : driveMode === 'pedals_arrows'
+                            ? 'Frecce + Pedali'
+                            : 'Giro + Pedali'}
+                      </span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    data-testid="btn-fullscreen"
+                    onClick={toggleFullscreen}
+                    aria-label="Schermo intero"
+                    className="riso-btn px-2.5 py-1.5 text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0"
+                  >
+                    {isFullscreen ? <Minimize className="h-3.5 w-3.5" /> : <Maximize className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
               </div>
-            </nav>
 
-            {/* Top-Right Utility Controls */}
-            <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 pointer-events-auto">
-              {/* Online Multiplayer Presence Counter + Editable Nickname + Show/Hide Toggle */}
-              <div
-                data-testid="mp-status-badge"
-                className="riso-box px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              >
-                {mpStatus === 'online' ? (
-                  <>
-                    <span aria-hidden="true">🟢</span>
-                    <span className="tabular-nums">{mpOnlineCount} Online</span>
-                  </>
-                ) : mpStatus === 'connecting' ? (
-                  <>
-                    <Users className="h-3.5 w-3.5 text-[#FFB511]" />
-                    <span>Connessione...</span>
-                  </>
-                ) : (
-                  <>
-                    <Users className="h-3.5 w-3.5 opacity-60" />
-                    <span>Modalità Offline</span>
-                  </>
-                )}
-              </div>
-
-              <button
-                type="button"
-                data-testid="btn-edit-nickname"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  setShowNicknameModal(true);
-                }}
-                title="Cambia il tuo Nickname"
-                className="riso-btn px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] font-extrabold whitespace-nowrap shrink-0 flex items-center gap-1.5"
-              >
-                <span
-                  aria-hidden="true"
-                  className="inline-block w-2.5 h-2.5 border border-[#181818] shrink-0"
-                  style={{ backgroundColor: shirtColor }}
-                />
-                <span>@{nickname}</span>
-              </button>
-
-              <button
-                type="button"
-                data-testid="btn-toggle-remote-players"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  setShowRemotePlayers((v) => !v);
-                }}
-                title={showRemotePlayers ? 'Nascondi altri giocatori' : 'Mostra altri giocatori'}
-                aria-label={showRemotePlayers ? 'Nascondi altri giocatori' : 'Mostra altri giocatori'}
-                className={`riso-btn px-2 py-1 sm:py-1.5 text-[11px] font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0 ${
-                  !showRemotePlayers ? 'opacity-65' : ''
-                }`}
-              >
-                {showRemotePlayers ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                <span className="hidden md:inline">Altri</span>
-              </button>
-
-              {/* Persistent Coin Wallet + Rewards Shop */}
-              <div
-                data-testid="coins-badge"
-                title="Portafoglio Monete MVCCA"
-                className={`px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums ${
-                  isRiso
-                    ? 'border-2 border-[#181818] bg-[#FFB511] text-[#181818] shadow-[3px_3px_0_#181818]'
-                    : 'rounded-xl bg-[#FFB511] text-[#1E242E] shadow-sm'
-                }`}
-              >
-                <Coins className="h-3.5 w-3.5" />
-                <span>{coins}</span>
-                <span className="hidden sm:inline">Monete</span>
-              </div>
-
-              <button
-                type="button"
-                data-testid="btn-open-rewards"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  setActiveModal('rewards');
-                }}
-                aria-label="Apri Negozio Premi"
-                className="riso-btn px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0"
-              >
-                <Trophy className="h-3.5 w-3.5 text-[#FF48B0]" />
-                <span className="hidden sm:inline">Premi</span>
-              </button>
-
-              {weather && seaState && (
+              {/* DESKTOP GO-KART STOPWATCH & LEADERBOARD — MID-TOP RIGHT (center road view completely clear!) */}
+              {viewMode === 'island' && hud.inGokartZone && (
                 <div
-                  data-testid="weather-badge"
-                  title={`Meteo reale Chiusi: ${weather.label} · Vento ${weather.windSpeedKmh} km/h · ${seaState.label}`}
-                  className="riso-box px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0"
+                  data-testid="gokart-lap-hud-container"
+                  className="fixed right-4 top-28 z-20 flex flex-col items-end gap-1.5 pointer-events-none"
                 >
-                  {renderWeatherIcon(weather.condition)}
-                  <span className="tabular-nums">
-                    <span className="hidden sm:inline">Chiusi </span>
-                    {Math.round(weather.temperatureC)}°C
-                  </span>
-                  <span className="opacity-45 hidden md:inline">·</span>
-                  <Wind className="h-3 w-3 opacity-70 hidden md:inline" />
-                  <span className="tabular-nums hidden md:inline">{weather.windSpeedKmh} km/h</span>
-                  <span className="opacity-45 hidden lg:inline">·</span>
-                  <span className="hidden lg:inline">{seaState.label}</span>
+                  <div
+                    data-testid="gokart-lap-hud"
+                    className={`px-3.5 py-2.5 flex flex-col gap-2 min-w-[215px] pointer-events-auto ${
+                      isRiso ? 'riso-box-blue' : 'riso-box rounded-2xl'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Flag className="h-4 w-4 text-[#FF48B0]" />
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider">
+                          Pista Go-Kart 1000m
+                        </span>
+                      </div>
+                      <span
+                        data-testid="gokart-sectors-badge"
+                        className="text-[10px] font-black tabular-nums px-1.5 py-0.5 bg-[#181818]/10 dark:bg-white/15 rounded"
+                      >
+                        {hud.gokartSectorsVisited ?? 0}/{hud.gokartTotalSectors ?? 6}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3 pt-1 border-t border-current/15">
+                      <div>
+                        <div className="text-[9px] font-extrabold uppercase opacity-70">Giro Attuale</div>
+                        <div className="text-lg font-extrabold tabular-nums leading-tight">
+                          {formatLapTimeMs(hud.gokartLapMs)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[9px] font-extrabold uppercase opacity-70">Miglior Giro</div>
+                        <div className="text-lg font-extrabold tabular-nums leading-tight text-[#0078BF]">
+                          {formatLapTimeMs(hud.gokartBestLapMs)}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-[10px] font-bold opacity-80">
+                      {hud.gokartLapCount > 0
+                        ? `${hud.gokartLapCount} giri completati`
+                        : 'Passa sotto START · 6 settori obbligatori'}
+                    </div>
+                  </div>
+
+                  {mpLeaderboard.length > 0 && (
+                    <div
+                      data-testid="gokart-live-leaderboard"
+                      className="riso-box px-3 py-1.5 text-[11px] font-extrabold flex flex-col items-end gap-0.5 pointer-events-auto"
+                    >
+                      <span className="uppercase text-[10px] text-[#FF48B0]">🏁 Classifica Sessione</span>
+                      {mpLeaderboard.slice(0, 3).map((entry, idx) => (
+                        <span key={entry.id} className="tabular-nums">
+                          #{idx + 1} {entry.nickname} ({formatLapTimeMs(entry.bestLapMs)})
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 
-              {/* 3-Option Time Selector: Live | Giorno | Notte */}
+              {/* CENTER NOTIFICATIONS */}
+              <div className="flex flex-col items-center gap-2 my-auto pointer-events-none">
+                {viewMode === 'island' && goalToast && (
+                  <div
+                    data-testid="football-goal-banner"
+                    className="px-6 py-3 text-lg font-black uppercase tracking-wider bg-[#FFB511] text-[#181818] border-[3px] border-[#181818] shadow-[5px_5px_0_#FF48B0]"
+                  >
+                    {goalToast}
+                  </div>
+                )}
+
+                {viewMode === 'island' && limiterToast && (
+                  <div
+                    data-testid="limiter-toast"
+                    className="px-4 py-2 text-xs font-black uppercase tracking-wider bg-[#FFB511] text-[#181818] border-2 border-[#181818] shadow-[4px_4px_0_#FF48B0]"
+                  >
+                    {limiterToast}
+                  </div>
+                )}
+
+                {viewMode === 'island' && hud.helicopterActive && (
+                  <div className="riso-box-blue px-4 py-2 text-xs font-extrabold uppercase tracking-wider">
+                    🚁 Elicottero MVCCA in arrivo — Trasporto in corso...
+                  </div>
+                )}
+
+                {viewMode === 'island' && hud.inTunnel && (
+                  <div className="riso-box px-4 py-1.5 text-xs font-extrabold uppercase tracking-wider">
+                    🚇 Galleria Collina Chiusi · Sotto l’IIS Valdichiana
+                  </div>
+                )}
+
+                {viewMode === 'island' && hud.inUnderpass && (
+                  <div className="px-4 py-1.5 text-xs font-black uppercase tracking-wider bg-[#FF48B0] text-[#FAF7F0] border-2 border-[#181818] shadow-[3px_3px_0_#181818]">
+                    ⚡ Sottopasso Boost &gt;&gt;&gt; Rampa BLOCCO CREATIVO (168 km/h)
+                  </div>
+                )}
+
+                {viewMode === 'island' && lapToast && (
+                  <div
+                    data-testid="gokart-lap-toast"
+                    className="riso-box px-4 py-2 text-xs font-extrabold flex items-center gap-2"
+                  >
+                    <Flag className="h-4 w-4 text-[#FF48B0]" />
+                    <span>{lapToast}</span>
+                  </div>
+                )}
+
+                {viewMode === 'island' && crystalToast && (
+                  <div className="riso-box-blue px-4 py-2 text-xs font-extrabold flex items-center gap-2">
+                    <Gem className="h-4 w-4 text-[#0078BF]" />
+                    <span>{crystalToast}</span>
+                  </div>
+                )}
+
+                {viewMode === 'island' && hud.nearbySignText && (
+                  <div className="riso-box px-4 py-2 text-xs font-extrabold max-w-md text-center">
+                    🪧 {hud.nearbySignText}
+                  </div>
+                )}
+              </div>
+
+              {/* DESKTOP BOTTOM BAR: ISLAND vs MUSEUM */}
+              {viewMode === 'island' ? (
+                <div className="flex items-end justify-between gap-3">
+                  <div className="flex items-end gap-3 min-w-0">
+                    {driveMode === 'joypad' && (
+                      <Joypad
+                        themeStyle={themeStyle}
+                        onChange={(steer, throttle) => {
+                          engineRef.current?.setJoypad(steer, throttle, false);
+                        }}
+                      />
+                    )}
+
+                    {driveMode === 'pedals_arrows' && (
+                      <div
+                        data-testid="touch-arrows"
+                        className="flex items-end gap-2 pointer-events-auto"
+                      >
+                        <button
+                          type="button"
+                          aria-label="Sterza a sinistra"
+                          data-testid="btn-steer-left"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            touchButtonsRef.current.left = true;
+                            syncTouchButtonsToEngine();
+                          }}
+                          onPointerUp={(e) => {
+                            e.stopPropagation();
+                            touchButtonsRef.current.left = false;
+                            syncTouchButtonsToEngine();
+                          }}
+                          onPointerCancel={() => {
+                            touchButtonsRef.current.left = false;
+                            syncTouchButtonsToEngine();
+                          }}
+                          className="riso-btn touch-none w-16 h-16 flex items-center justify-center active:translate-y-0.5"
+                        >
+                          <ChevronLeft className="h-7 w-7" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Sterza a destra"
+                          data-testid="btn-steer-right"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            touchButtonsRef.current.right = true;
+                            syncTouchButtonsToEngine();
+                          }}
+                          onPointerUp={(e) => {
+                            e.stopPropagation();
+                            touchButtonsRef.current.right = false;
+                            syncTouchButtonsToEngine();
+                          }}
+                          onPointerCancel={() => {
+                            touchButtonsRef.current.right = false;
+                            syncTouchButtonsToEngine();
+                          }}
+                          className="riso-btn touch-none w-16 h-16 flex items-center justify-center active:translate-y-0.5"
+                        >
+                          <ChevronRight className="h-7 w-7" />
+                        </button>
+                      </div>
+                    )}
+
+                    {driveMode === 'pedals_gyro' && (
+                      <div
+                        data-testid="touch-gyro-controls"
+                        className="flex flex-col items-start gap-1.5 pointer-events-auto"
+                      >
+                        <button
+                          type="button"
+                          data-testid="btn-recenter-gyro"
+                          onClick={handleRecenterGyro}
+                          className="riso-btn-pink px-3 py-2.5 text-xs font-extrabold flex items-center gap-1.5"
+                        >
+                          <Compass className="h-4 w-4" />
+                          <span>⌖ Centra</span>
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="riso-box px-3.5 py-2.5">
+                      <div className="flex items-center justify-between gap-2 text-[10px] font-extrabold uppercase opacity-75">
+                        <span>Velocità</span>
+                        <span className={hud.inUnderpass ? 'text-[#FF48B0]' : hud.speedLimiterActive ? 'opacity-70' : 'text-[#0078BF]'}>
+                          {hud.inUnderpass ? '⚡ BOOST' : hud.speedLimiterActive ? 'MAX 75' : 'OPEN'}
+                        </span>
+                      </div>
+                      <div className="text-xl font-extrabold tabular-nums leading-tight">
+                        {hud.speedKmh} <span className="text-xs font-bold">km/h</span>
+                      </div>
+                      <div className="text-[10px] font-bold opacity-75 mt-0.5 flex items-center gap-1">
+                        <Gem className="h-3 w-3 text-[#0078BF]" />
+                        <span className="tabular-nums">{crystals.collectedIds.length}/3 Cristalli</span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid="btn-horn"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        engineRef.current?.triggerHorn();
+                      }}
+                      title="Suona Clacson [H]"
+                      aria-label="Suona Clacson"
+                      className="riso-btn pointer-events-auto px-2.5 py-2 text-xs font-extrabold flex items-center gap-1"
+                    >
+                      <Megaphone className="h-4 w-4 text-[#FF48B0]" />
+                      <span>[H]</span>
+                    </button>
+
+                    <MultiplayerChatBox
+                      themeStyle={themeStyle}
+                      messages={chatMessages}
+                      chatMuted={chatMuted}
+                      isOffline={mpStatus === 'offline'}
+                      onToggleMute={() => setChatMuted((m) => !m)}
+                      onSendMessage={handleSendChat}
+                    />
+
+                    {boostUnlocked && (
+                      <button
+                        type="button"
+                        data-testid="btn-turbo"
+                        disabled={hud.turboCooldown01 > 0}
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          engineRef.current?.triggerTurbo();
+                        }}
+                        className={`pointer-events-auto px-3 py-2.5 text-xs font-extrabold flex items-center gap-1.5 ${
+                          hud.turboActive
+                            ? 'riso-btn-pink animate-pulse'
+                            : hud.turboCooldown01 > 0
+                              ? 'riso-btn opacity-55 cursor-not-allowed'
+                              : 'riso-btn-pink'
+                        }`}
+                      >
+                        <Zap className="h-4 w-4" />
+                        <span>
+                          {hud.turboActive
+                            ? 'TURBO!'
+                            : hud.turboCooldown01 > 0
+                              ? `${Math.ceil(hud.turboCooldown01 * 4.2)}s`
+                              : 'Turbo'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Contextual Interactive Prompt */}
+                  <div className="flex flex-col items-center gap-2 pointer-events-auto">
+                    {hud.nearSchoolParking && (
+                      <button
+                        type="button"
+                        onClick={handleEnterTopFloor}
+                        className={`px-4 py-2.5 text-xs font-extrabold flex items-center gap-2 cursor-pointer ${
+                          isRiso
+                            ? 'riso-box bg-[#FFB511] text-[#181818]'
+                            : 'bg-[#FFB511] text-[#1E242E] rounded-2xl shadow-xl'
+                        }`}
+                      >
+                        <span>🏫 Parcheggiato all’IIS Valdichiana · Entra nel Museo (Ultimo Piano)</span>
+                      </button>
+                    )}
+
+                    {nearbyGame && nearbyGame.id === 'omnichord' && (
+                      <button
+                        type="button"
+                        data-testid="btn-open-omnichord"
+                        onClick={() => setActiveModal('omnichord')}
+                        className="riso-btn-pink px-5 py-2.5 text-sm font-extrabold flex items-center gap-2"
+                      >
+                        <Music className="h-4 w-4" />
+                        <span>[E] Suona Omnichord & Piano 3D</span>
+                      </button>
+                    )}
+
+                    {hud.ridingFerrisWheel && (
+                      <div className="riso-box px-4 py-2.5 flex flex-wrap items-center gap-3">
+                        <span className="text-xs font-extrabold">
+                          🎡 In cabina panoramica · Trascina per esplorare Chiusi a 360°
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="btn-exit-ferris"
+                          onClick={() => engineRef.current?.exitFerrisWheel()}
+                          className="riso-btn-pink px-3 py-1 text-xs font-extrabold"
+                        >
+                          Scendi dalla Ruota [E / ESC]
+                        </button>
+                      </div>
+                    )}
+
+                    {!hud.ridingFerrisWheel && hud.nearFerrisWheel && !nearbyGame && (
+                      <button
+                        type="button"
+                        data-testid="btn-enter-ferris"
+                        onClick={() => engineRef.current?.enterFerrisWheel()}
+                        className="riso-btn-pink px-5 py-2.5 text-sm font-extrabold"
+                      >
+                        🎡 [E] Sali sulla Ruota Panoramica
+                      </button>
+                    )}
+
+                    {nearbyGame && nearbyGame.mode === 'modal' && nearbyGame.id !== 'omnichord' && (
+                      <button
+                        type="button"
+                        data-testid={`btn-play-${nearbyGame.id}`}
+                        onClick={() => setActiveModal(nearbyGame.id as typeof activeModal)}
+                        className="riso-btn-pink px-5 py-2.5 text-sm font-extrabold"
+                      >
+                        [E] Gioca: {nearbyGameLabel}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Right Cluster: Pedals + Minimap */}
+                  <div className="flex items-end gap-2.5">
+                    {(driveMode === 'pedals_arrows' || driveMode === 'pedals_gyro') && (
+                      <div
+                        data-testid="touch-pedals"
+                        className="flex items-end gap-1.5 pointer-events-auto"
+                      >
+                        <button
+                          type="button"
+                          aria-label="Freno e retromarcia"
+                          data-testid="btn-pedal-brake"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            touchButtonsRef.current.brake = true;
+                            syncTouchButtonsToEngine();
+                          }}
+                          onPointerUp={(e) => {
+                            e.stopPropagation();
+                            touchButtonsRef.current.brake = false;
+                            syncTouchButtonsToEngine();
+                          }}
+                          onPointerCancel={() => {
+                            touchButtonsRef.current.brake = false;
+                            syncTouchButtonsToEngine();
+                          }}
+                          className="riso-btn touch-none w-14 h-24 flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold uppercase"
+                        >
+                          <span className="text-sm">■</span>
+                          <span>FRENO</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Acceleratore"
+                          data-testid="btn-pedal-gas"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            touchButtonsRef.current.gas = true;
+                            syncTouchButtonsToEngine();
+                          }}
+                          onPointerUp={(e) => {
+                            e.stopPropagation();
+                            touchButtonsRef.current.gas = false;
+                            syncTouchButtonsToEngine();
+                          }}
+                          onPointerCancel={() => {
+                            touchButtonsRef.current.gas = false;
+                            syncTouchButtonsToEngine();
+                          }}
+                          className="riso-btn-pink touch-none w-14 h-24 flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold uppercase"
+                        >
+                          <span className="text-sm">▲</span>
+                          <span>GAS</span>
+                        </button>
+                      </div>
+                    )}
+
+                    <Minimap
+                      themeStyle={themeStyle}
+                      playerX={hud.playerX}
+                      playerZ={hud.playerZ}
+                      playerYaw={hud.playerYaw}
+                      crystals={crystals}
+                      isNight={timeMode === 'night'}
+                      onOpenMap={() => setActiveModal('map')}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-end justify-between gap-3 pb-3">
+                  <div className="flex items-end gap-3 min-w-0">
+                    <Joypad
+                      themeStyle={themeStyle}
+                      onChange={(steer, throttle) => {
+                        museumEngineRef.current?.setJoypad(steer, throttle);
+                      }}
+                    />
+                    <div className="riso-box px-3.5 py-2.5 max-w-xs">
+                      <div className="text-[10px] font-extrabold uppercase text-[#E85D4A]">
+                        ULTIMO PIANO · IIS VALDICHIANA
+                      </div>
+                      <div className="text-xs font-extrabold mt-0.5">
+                        Galleria Contemporanea MVCCA
+                      </div>
+                      <div className="text-[11px] font-bold opacity-70 mt-0.5">
+                        {isTouchCapable
+                          ? 'Trascina sullo schermo o ruota il dispositivo · Usa la manopola'
+                          : 'WASD Cammina · Trascina Visuale · R Raddrizza · Clicca un quadro'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="btn-museum-recenter"
+                      onClick={handleResetMuseumLook}
+                      title="Riporta lo sguardo dritto davanti a te (tasto R)"
+                      aria-label="Raddrizza lo sguardo"
+                      className="riso-btn pointer-events-auto px-3 py-2 text-xs font-extrabold whitespace-nowrap shrink-0"
+                    >
+                      ⌖ Raddrizza
+                    </button>
+                    <MultiplayerChatBox
+                      themeStyle={themeStyle}
+                      messages={chatMessages}
+                      chatMuted={chatMuted}
+                      isOffline={mpStatus === 'offline'}
+                      onToggleMute={() => setChatMuted((m) => !m)}
+                      onSendMessage={handleSendChat}
+                    />
+                  </div>
+
+                  <div className="flex flex-col items-center gap-2 pointer-events-auto">
+                    {elevatorFloor && (
+                      <div
+                        data-testid="museum-elevator-floor"
+                        className="px-5 py-2.5 text-sm font-extrabold bg-[#002FA7] text-white rounded-2xl border-2 border-[#FF48B0] shadow-xl flex items-center gap-2"
+                      >
+                        <span>🛗 Ascensore Panoramico · {elevatorFloor}</span>
+                      </div>
+                    )}
+
+                    {nearElevator && !elevatorFloor && (
+                      <button
+                        type="button"
+                        data-testid="btn-museum-elevator"
+                        onClick={() => museumEngineRef.current?.triggerElevatorExit()}
+                        className="riso-btn-pink px-5 py-2.5 text-sm font-extrabold flex items-center gap-2"
+                      >
+                        <span>🛗 [E] Prendi Ascensore (Piano 4 → Piano 0)</span>
+                      </button>
+                    )}
+
+                    {nearArtwork && !elevatorFloor && (
+                      <button
+                        type="button"
+                        data-testid="btn-open-near-artwork"
+                        onClick={() => setSelectedArtwork(nearArtwork)}
+                        className="riso-btn-pink px-4 py-2 text-xs font-extrabold flex items-center gap-2"
+                      >
+                        <Eye className="h-4 w-4" />
+                        <span>[E] Esplora opera: {nearArtwork.title}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="riso-box p-2.5 pointer-events-auto">
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <div className="text-[10px] font-extrabold uppercase opacity-70">
+                        Sale Principali ({museumData?.artworks.length ?? 0} opere)
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="btn-panel-elevator"
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          museumEngineRef.current?.triggerElevatorExit();
+                        }}
+                        className="px-2 py-0.5 text-[10px] font-extrabold rounded bg-[#002FA7] text-white hover:opacity-90 cursor-pointer"
+                      >
+                        🛗 Piano 0
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 max-w-[260px]">
+                      {museumCategories.map((cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={(e) => {
+                            e.currentTarget.blur();
+                            museumGyroBaseRef.current = museumGyroLastRef.current;
+                            museumEngineRef.current?.focusCategory(cat);
+                          }}
+                          className="riso-btn px-2 py-1 text-[11px] font-extrabold uppercase whitespace-nowrap"
+                        >
+                          {cat}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ==================== MOBILE PORTRAIT HUD (2 tidy rows, NO hamburger, NO minimap) ==================== */}
+          {layoutMode === 'mobile-portrait' && (
+            <div
+              data-testid="mobile-portrait-hud"
+              className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between px-2 pt-2"
+              style={{
+                paddingTop: 'max(8px, env(safe-area-inset-top))',
+                paddingBottom:
+                  viewMode === 'museum'
+                    ? 'calc(28px + env(safe-area-inset-bottom))'
+                    : 'calc(24px + env(safe-area-inset-bottom))',
+              }}
+            >
+              {/* TOP 2 COMPACT ROWS */}
+              <div className="flex flex-col gap-1.5">
+                {/* Row 1: Navigation, Coins, Online, Weather, Style Switch, Remote Toggle */}
+                <div className="flex items-center justify-between gap-1 pointer-events-auto overflow-x-auto no-scrollbar">
+                  <div className="flex items-center gap-1 shrink-0">
+                    <a
+                      href="https://mvcca.altervista.org/"
+                      target="_top"
+                      aria-label="Torna al Sito"
+                      className="riso-btn px-2 py-1 text-[10px] font-extrabold whitespace-nowrap shrink-0"
+                    >
+                      ←
+                    </a>
+                    {viewMode === 'island' ? (
+                      <button
+                        type="button"
+                        data-testid="btn-top-floor"
+                        onClick={handleEnterTopFloor}
+                        className={`px-2 py-1 text-[10px] font-extrabold whitespace-nowrap shrink-0 cursor-pointer ${
+                          hud.nearSchoolParking
+                            ? 'bg-[#FFB511] text-[#181818] border-2 border-[#181818]'
+                            : 'riso-btn-pink'
+                        }`}
+                      >
+                        🎨 Museo
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="btn-return-road"
+                        onClick={handleReturnToRoad}
+                        className="riso-btn-pink px-2 py-1 text-[10px] font-extrabold whitespace-nowrap shrink-0"
+                      >
+                        🚜 Strada
+                      </button>
+                    )}
+                    <div
+                      data-testid="coins-badge"
+                      className={`px-1.5 py-1 text-[10px] font-extrabold flex items-center gap-0.5 whitespace-nowrap shrink-0 tabular-nums ${
+                        isRiso
+                          ? 'border-2 border-[#181818] bg-[#FFB511] text-[#181818]'
+                          : 'rounded-lg bg-[#FFB511] text-[#1E242E]'
+                      }`}
+                    >
+                      <span aria-hidden="true">🪙</span>
+                      <span>{coins}</span>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="mp-status-badge"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        setShowNicknameModal(true);
+                      }}
+                      title={`@${nickname} · Tocca per cambiare nickname`}
+                      aria-label={`Stato multiplayer e nickname ${nickname}`}
+                      className="riso-box px-1.5 py-1 text-[10px] font-extrabold flex items-center gap-0.5 whitespace-nowrap shrink-0 tabular-nums cursor-pointer"
+                    >
+                      {mpStatus === 'online' ? (
+                        <>
+                          <span aria-hidden="true">🟢</span>
+                          <span>{mpOnlineCount}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Users className="h-3 w-3 opacity-70" />
+                          <span>Off</span>
+                        </>
+                      )}
+                    </button>
+                    {weather && (
+                      <div
+                        data-testid="weather-badge"
+                        className="riso-box px-1.5 py-1 text-[10px] font-bold flex items-center gap-0.5 whitespace-nowrap shrink-0 tabular-nums"
+                      >
+                        {renderWeatherIcon(weather.condition)}
+                        <span>{Math.round(weather.temperatureC)}°</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    <div
+                      role="group"
+                      aria-label="Cambia stile RISO o RALLY"
+                      data-testid="theme-switch-hud"
+                      className={`flex items-center p-0.5 shrink-0 ${
+                        isRiso
+                          ? 'border-2 border-[#181818] bg-[#FAF7F0] text-[#181818]'
+                          : 'rounded-lg bg-[#FBF8F1]/95 border border-[#1E242E]/15 text-[#1E242E]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        data-testid="theme-btn-hud-riso"
+                        onClick={(e) => selectThemeStyle('riso', e)}
+                        className={`px-1.5 py-0.5 text-[9px] font-extrabold cursor-pointer ${
+                          isRiso ? 'bg-[#FF48B0] text-white' : 'opacity-75'
+                        }`}
+                      >
+                        RISO
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="theme-btn-hud-rally"
+                        onClick={(e) => selectThemeStyle('rally', e)}
+                        className={`px-1.5 py-0.5 text-[9px] font-extrabold cursor-pointer ${
+                          !isRiso ? 'bg-[#E85D4A] text-white rounded' : 'opacity-75'
+                        }`}
+                      >
+                        RALLY
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="btn-toggle-remote-players"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        setShowRemotePlayers((v) => !v);
+                      }}
+                      aria-label={showRemotePlayers ? 'Nascondi altri giocatori' : 'Mostra altri giocatori'}
+                      className={`riso-btn px-1.5 py-1 text-[10px] flex items-center justify-center shrink-0 ${
+                        !showRemotePlayers ? 'opacity-60' : ''
+                      }`}
+                    >
+                      {showRemotePlayers ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Row 2: Mappa, Audio, Orario, Garage, Premi, Controlli, Chat, Horn, Fullscreen, Orienta */}
+                <div className="flex items-center justify-between gap-1 pointer-events-auto overflow-x-auto no-scrollbar">
+                  <div className="flex items-center gap-1 shrink-0">
+                    {viewMode === 'island' && (
+                      <button
+                        type="button"
+                        data-testid="btn-open-map"
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          setActiveModal('map');
+                        }}
+                        aria-label="Apri Mappa ed Elicottero"
+                        className="riso-btn px-2 py-1 text-[10px] font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0"
+                      >
+                        <span aria-hidden="true">🗺️</span>
+                        <span>Mappa</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      data-testid="btn-toggle-audio"
+                      onClick={toggleAudio}
+                      aria-label={audioOn ? 'Disattiva Audio' : 'Attiva Audio'}
+                      className={`riso-btn px-1.5 py-1 text-[10px] font-extrabold flex items-center justify-center shrink-0 ${
+                        audioOn ? '!bg-[#4DB870] !text-[#181818]' : ''
+                      }`}
+                    >
+                      {audioOn ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="time-selector"
+                      onClick={handleCycleTimeSetting}
+                      aria-label={`Orario ${timeSetting === 'live' ? 'Live' : timeSetting === 'day' ? 'Giorno' : 'Notte'} — tocca per cambiare`}
+                      className="riso-btn px-1.5 py-1 text-[10px] font-extrabold flex items-center gap-0.5 whitespace-nowrap shrink-0"
+                    >
+                      {timeSetting === 'live' ? (
+                        <Clock className="h-3 w-3 text-[#0078BF]" />
+                      ) : timeSetting === 'day' ? (
+                        <Sun className="h-3 w-3 text-[#FFB511]" />
+                      ) : (
+                        <Moon className="h-3 w-3 text-[#FF48B0]" />
+                      )}
+                      <span>{timeSetting === 'live' ? 'Live' : timeSetting === 'day' ? 'Giorno' : 'Notte'}</span>
+                    </button>
+
+                    {viewMode === 'island' && (
+                      <button
+                        type="button"
+                        data-testid="btn-open-garage"
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          setActiveModal('garage');
+                        }}
+                        aria-label="Apri Garage"
+                        className="riso-btn px-1.5 py-1 text-[10px] flex items-center justify-center shrink-0"
+                      >
+                        <Car className={`h-3.5 w-3.5 ${isRiso ? 'text-[#FF48B0]' : 'text-[#E85D4A]'}`} />
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      data-testid="btn-open-rewards"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        setActiveModal('rewards');
+                      }}
+                      aria-label="Apri Negozio Premi"
+                      className="riso-btn px-1.5 py-1 text-[10px] flex items-center justify-center shrink-0"
+                    >
+                      <Trophy className="h-3.5 w-3.5 text-[#FF48B0]" />
+                    </button>
+
+                    {viewMode === 'island' ? (
+                      <button
+                        type="button"
+                        data-testid="btn-cycle-drive-mode"
+                        onClick={cycleDriveMode}
+                        aria-label={
+                          activeIslandDriveMode === 'pedals_gyro'
+                            ? 'Controlli: Giroscopio + Pedali (tocca per Frecce)'
+                            : 'Controlli: Frecce + Pedali (tocca per Giroscopio)'
+                        }
+                        title={
+                          activeIslandDriveMode === 'pedals_gyro'
+                            ? 'Giroscopio + 2 Pedali'
+                            : 'Frecce + Pedali'
+                        }
+                        className={`riso-btn px-1.5 py-1 text-[10px] font-extrabold flex items-center gap-0.5 shrink-0 ${
+                          activeIslandDriveMode === 'pedals_gyro' ? '!bg-[#FFB511] !text-[#181818]' : ''
+                        }`}
+                      >
+                        {activeIslandDriveMode === 'pedals_gyro' ? (
+                          <Compass className="h-3.5 w-3.5" />
+                        ) : (
+                          <Gamepad2 className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="btn-museum-gyro"
+                        onClick={(e) => {
+                          void handleToggleMuseumGyro(e);
+                        }}
+                        aria-label={
+                          museumGyroOn
+                            ? 'Giroscopio visuale attivo (tocca per disattivare)'
+                            : 'Attiva giroscopio visuale nel Museo'
+                        }
+                        title="Giroscopio visuale Museo"
+                        className={`riso-btn px-1.5 py-1 text-[10px] font-extrabold flex items-center gap-0.5 shrink-0 ${
+                          museumGyroOn ? '!bg-[#FFB511] !text-[#181818]' : ''
+                        }`}
+                      >
+                        <Compass className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+
+                    <MultiplayerChatBox
+                      compact
+                      themeStyle={themeStyle}
+                      messages={chatMessages}
+                      chatMuted={chatMuted}
+                      isOffline={mpStatus === 'offline'}
+                      onToggleMute={() => setChatMuted((m) => !m)}
+                      onSendMessage={handleSendChat}
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    {viewMode === 'island' && (
+                      <button
+                        type="button"
+                        data-testid="btn-horn"
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          engineRef.current?.triggerHorn();
+                        }}
+                        aria-label="Suona Clacson"
+                        className="riso-btn px-1.5 py-1 text-[10px] flex items-center justify-center shrink-0"
+                      >
+                        <Megaphone className="h-3.5 w-3.5 text-[#FF48B0]" />
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      data-testid="btn-fullscreen"
+                      onClick={toggleFullscreen}
+                      aria-label="Schermo intero"
+                      className="riso-btn px-1.5 py-1 text-[10px] flex items-center justify-center shrink-0"
+                    >
+                      {isFullscreen ? <Minimize className="h-3.5 w-3.5" /> : <Maximize className="h-3.5 w-3.5" />}
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="btn-orient-landscape"
+                      onClick={(e) => {
+                        void handleToggleOrientLandscape(e);
+                      }}
+                      aria-label="Orienta in orizzontale"
+                      title="Orienta in orizzontale"
+                      className="riso-btn px-1.5 py-1 text-[10px] flex items-center justify-center shrink-0"
+                    >
+                      <RotateCw className="h-3.5 w-3.5 text-[#0078BF]" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* 5-second auto-dismissible Portrait Tip Banner (Island) */}
+                {viewMode === 'island' && showPortraitTip && (
+                  <div
+                    data-testid="mobile-portrait-tip"
+                    className="riso-box pointer-events-auto flex items-center justify-between gap-2 px-2.5 py-1.5 text-[10px] font-bold leading-snug"
+                  >
+                    <span>
+                      📱 Consiglio: attiva ⛶ Schermo Intero o ruota in orizzontale per guidare al meglio
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowPortraitTip(false)}
+                      aria-label="Chiudi consiglio"
+                      className="shrink-0 p-0.5 opacity-75 hover:opacity-100 cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {/* 6-second auto-dismissible tap-to-close Museum Guide Banner (Portrait) */}
+                {viewMode === 'museum' && showMuseumTip && (
+                  <button
+                    type="button"
+                    data-testid="museum-guide-tip"
+                    onClick={() => setShowMuseumTip(false)}
+                    aria-label="Chiudi guida Museo"
+                    className="riso-box pointer-events-auto flex items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[10px] font-bold leading-snug cursor-pointer"
+                  >
+                    <span>
+                      👆 Trascina con il dito sullo schermo o ruota il telefono per guardarti intorno · Usa la manopola per camminare
+                    </span>
+                    <X className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                  </button>
+                )}
+
+                {/* Compact Go-Kart Stopwatch under Row 2 in Portrait */}
+                {viewMode === 'island' && hud.inGokartZone && (
+                  <div className="flex justify-end pointer-events-none">
+                    <div
+                      data-testid="gokart-lap-hud"
+                      className={`px-2.5 py-1.5 flex items-center gap-2.5 pointer-events-auto text-[10px] ${
+                        isRiso ? 'riso-box-blue' : 'riso-box rounded-xl'
+                      }`}
+                    >
+                      <Flag className="h-3.5 w-3.5 text-[#FF48B0] shrink-0" />
+                      <div className="tabular-nums font-extrabold">
+                        <span className="opacity-65 mr-1">GIRO</span>
+                        {formatLapTimeMs(hud.gokartLapMs)}
+                      </div>
+                      <div className="tabular-nums font-extrabold text-[#0078BF]">
+                        <span className="opacity-65 mr-1">BEST</span>
+                        {formatLapTimeMs(hud.gokartBestLapMs)}
+                      </div>
+                      <span className="tabular-nums font-black px-1 bg-[#181818]/10 rounded">
+                        {hud.gokartSectorsVisited ?? 0}/{hud.gokartTotalSectors ?? 6}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* CENTER TOASTS & INTERACTION PROMPTS */}
+              <div className="flex flex-col items-center gap-1.5 my-auto pointer-events-none px-2">
+                {orientToast && (
+                  <div className="riso-box px-3 py-1.5 text-[11px] font-extrabold text-center">
+                    {orientToast}
+                  </div>
+                )}
+                {viewMode === 'island' && limiterToast && (
+                  <div
+                    data-testid="limiter-toast"
+                    className="px-3 py-1.5 text-[11px] font-black uppercase text-center bg-[#FFB511] text-[#181818] border-2 border-[#181818]"
+                  >
+                    {limiterToast}
+                  </div>
+                )}
+                {viewMode === 'island' && goalToast && (
+                  <div
+                    data-testid="football-goal-banner"
+                    className="px-4 py-2 text-xs font-black uppercase text-center bg-[#FFB511] text-[#181818] border-2 border-[#181818]"
+                  >
+                    {goalToast}
+                  </div>
+                )}
+                {viewMode === 'island' && hud.helicopterActive && (
+                  <div className="riso-box-blue px-3 py-1.5 text-[11px] font-extrabold text-center">
+                    🚁 Trasporto elicottero...
+                  </div>
+                )}
+                {viewMode === 'island' && hud.inUnderpass && (
+                  <div className="px-3 py-1 text-[10px] font-black uppercase bg-[#FF48B0] text-white border-2 border-[#181818]">
+                    ⚡ BOOST &gt;&gt;&gt; BLOCCO CREATIVO
+                  </div>
+                )}
+                {viewMode === 'island' && lapToast && (
+                  <div
+                    data-testid="gokart-lap-toast"
+                    className="riso-box px-3 py-1.5 text-[11px] font-extrabold text-center"
+                  >
+                    {lapToast}
+                  </div>
+                )}
+                {viewMode === 'island' && crystalToast && (
+                  <div className="riso-box-blue px-3 py-1.5 text-[11px] font-extrabold text-center">
+                    {crystalToast}
+                  </div>
+                )}
+                {viewMode === 'island' && hud.nearbySignText && (
+                  <div className="riso-box px-3 py-1.5 text-[10px] font-extrabold text-center max-w-xs">
+                    🪧 {hud.nearbySignText}
+                  </div>
+                )}
+              </div>
+
+              {/* BOTTOM RAISED CONTROLS (NO minimap, NO circular Joypad for driving car!) */}
+              <div className="flex flex-col gap-2">
+                {/* Contextual Prompt right above thumb controls */}
+                <div className="flex flex-col items-center gap-1.5 pointer-events-auto">
+                  {viewMode === 'island' && hud.nearSchoolParking && (
+                    <button
+                      type="button"
+                      onClick={handleEnterTopFloor}
+                      className="px-3 py-1.5 text-[11px] font-extrabold bg-[#FFB511] text-[#181818] rounded-xl border-2 border-[#181818] cursor-pointer"
+                    >
+                      🏫 Entra nel Museo
+                    </button>
+                  )}
+                  {viewMode === 'island' && nearbyGame && nearbyGame.id === 'omnichord' && (
+                    <button
+                      type="button"
+                      data-testid="btn-open-omnichord"
+                      onClick={() => setActiveModal('omnichord')}
+                      className="riso-btn-pink px-3.5 py-2 text-xs font-extrabold flex items-center gap-1.5"
+                    >
+                      <Music className="h-3.5 w-3.5" />
+                      <span>Suona Omnichord</span>
+                    </button>
+                  )}
+                  {viewMode === 'island' && hud.ridingFerrisWheel && (
+                    <button
+                      type="button"
+                      data-testid="btn-exit-ferris"
+                      onClick={() => engineRef.current?.exitFerrisWheel()}
+                      className="riso-btn-pink px-3.5 py-1.5 text-xs font-extrabold"
+                    >
+                      🎡 Scendi dalla Ruota
+                    </button>
+                  )}
+                  {viewMode === 'island' && !hud.ridingFerrisWheel && hud.nearFerrisWheel && !nearbyGame && (
+                    <button
+                      type="button"
+                      data-testid="btn-enter-ferris"
+                      onClick={() => engineRef.current?.enterFerrisWheel()}
+                      className="riso-btn-pink px-3.5 py-2 text-xs font-extrabold"
+                    >
+                      🎡 Sali sulla Ruota
+                    </button>
+                  )}
+                  {viewMode === 'island' && nearbyGame && nearbyGame.mode === 'modal' && nearbyGame.id !== 'omnichord' && (
+                    <button
+                      type="button"
+                      data-testid={`btn-play-${nearbyGame.id}`}
+                      onClick={() => setActiveModal(nearbyGame.id as typeof activeModal)}
+                      className="riso-btn-pink px-3.5 py-2 text-xs font-extrabold"
+                    >
+                      Gioca: {nearbyGameLabel}
+                    </button>
+                  )}
+                  {viewMode === 'museum' && elevatorFloor && (
+                    <div
+                      data-testid="museum-elevator-floor"
+                      className="px-3.5 py-1.5 text-xs font-extrabold bg-[#002FA7] text-white rounded-xl border-2 border-[#FF48B0]"
+                    >
+                      🛗 {elevatorFloor}
+                    </div>
+                  )}
+                  {viewMode === 'museum' && nearElevator && !elevatorFloor && (
+                    <button
+                      type="button"
+                      data-testid="btn-museum-elevator"
+                      onClick={() => museumEngineRef.current?.triggerElevatorExit()}
+                      className="riso-btn-pink px-3.5 py-2 text-xs font-extrabold"
+                    >
+                      🛗 Prendi Ascensore (Piano 0)
+                    </button>
+                  )}
+                  {viewMode === 'museum' && nearArtwork && !elevatorFloor && (
+                    <button
+                      type="button"
+                      data-testid="btn-open-near-artwork"
+                      onClick={() => setSelectedArtwork(nearArtwork)}
+                      className="riso-btn-pink px-3.5 py-1.5 text-xs font-extrabold"
+                    >
+                      Esplora: {nearArtwork.title}
+                    </button>
+                  )}
+                </div>
+
+                {viewMode === 'island' ? (
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between px-1">
+                      <div className="riso-box px-2 py-0.5 text-[11px] font-extrabold tabular-nums">
+                        {hud.speedKmh} <span className="text-[9px] opacity-75">km/h</span>
+                        <span className="ml-1.5 text-[9px] opacity-70">
+                          {hud.inUnderpass ? '⚡BOOST' : hud.speedLimiterActive ? '· 75' : '· FULL'}
+                        </span>
+                      </div>
+                      {boostUnlocked && (
+                        <button
+                          type="button"
+                          data-testid="btn-turbo"
+                          disabled={hud.turboCooldown01 > 0}
+                          onClick={(e) => {
+                            e.currentTarget.blur();
+                            engineRef.current?.triggerTurbo();
+                          }}
+                          className={`pointer-events-auto px-2.5 py-1 text-[10px] font-extrabold flex items-center gap-1 ${
+                            hud.turboActive
+                              ? 'riso-btn-pink animate-pulse'
+                              : hud.turboCooldown01 > 0
+                                ? 'riso-btn opacity-55'
+                                : 'riso-btn-pink'
+                          }`}
+                        >
+                          <Zap className="h-3 w-3" />
+                          <span>{hud.turboCooldown01 > 0 ? `${Math.ceil(hud.turboCooldown01 * 4.2)}s` : 'Turbo'}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {activeIslandDriveMode === 'pedals_arrows' ? (
+                      <div className="flex items-end justify-between gap-2 px-1">
+                        <div
+                          data-testid="touch-arrows"
+                          className="flex items-end gap-2.5 pointer-events-auto"
+                        >
+                          <button
+                            type="button"
+                            aria-label="Sterza a sinistra"
+                            data-testid="btn-steer-left"
+                            onPointerDown={(e) => {
+                              e.stopPropagation();
+                              e.currentTarget.setPointerCapture(e.pointerId);
+                              touchButtonsRef.current.left = true;
+                              syncTouchButtonsToEngine();
+                            }}
+                            onPointerUp={(e) => {
+                              e.stopPropagation();
+                              touchButtonsRef.current.left = false;
+                              syncTouchButtonsToEngine();
+                            }}
+                            onPointerCancel={() => {
+                              touchButtonsRef.current.left = false;
+                              syncTouchButtonsToEngine();
+                            }}
+                            className="riso-btn touch-none w-16 h-16 flex items-center justify-center active:scale-95"
+                          >
+                            <ChevronLeft className="h-8 w-8" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Sterza a destra"
+                            data-testid="btn-steer-right"
+                            onPointerDown={(e) => {
+                              e.stopPropagation();
+                              e.currentTarget.setPointerCapture(e.pointerId);
+                              touchButtonsRef.current.right = true;
+                              syncTouchButtonsToEngine();
+                            }}
+                            onPointerUp={(e) => {
+                              e.stopPropagation();
+                              touchButtonsRef.current.right = false;
+                              syncTouchButtonsToEngine();
+                            }}
+                            onPointerCancel={() => {
+                              touchButtonsRef.current.right = false;
+                              syncTouchButtonsToEngine();
+                            }}
+                            className="riso-btn touch-none w-16 h-16 flex items-center justify-center active:scale-95"
+                          >
+                            <ChevronRight className="h-8 w-8" />
+                          </button>
+                        </div>
+
+                        <div
+                          data-testid="touch-pedals"
+                          className="flex items-end gap-2.5 pointer-events-auto"
+                        >
+                          <button
+                            type="button"
+                            aria-label="Freno e retromarcia"
+                            data-testid="btn-pedal-brake"
+                            onPointerDown={(e) => {
+                              e.stopPropagation();
+                              e.currentTarget.setPointerCapture(e.pointerId);
+                              touchButtonsRef.current.brake = true;
+                              syncTouchButtonsToEngine();
+                            }}
+                            onPointerUp={(e) => {
+                              e.stopPropagation();
+                              touchButtonsRef.current.brake = false;
+                              syncTouchButtonsToEngine();
+                            }}
+                            onPointerCancel={() => {
+                              touchButtonsRef.current.brake = false;
+                              syncTouchButtonsToEngine();
+                            }}
+                            className="riso-btn touch-none w-16 h-20 flex flex-col items-center justify-center gap-0.5 text-[9px] font-black uppercase leading-tight active:scale-95"
+                          >
+                            <span className="text-sm">■</span>
+                            <span>FRENO</span>
+                            <span className="opacity-65 text-[8px]">RETRO</span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Acceleratore"
+                            data-testid="btn-pedal-gas"
+                            onPointerDown={(e) => {
+                              e.stopPropagation();
+                              e.currentTarget.setPointerCapture(e.pointerId);
+                              touchButtonsRef.current.gas = true;
+                              syncTouchButtonsToEngine();
+                            }}
+                            onPointerUp={(e) => {
+                              e.stopPropagation();
+                              touchButtonsRef.current.gas = false;
+                              syncTouchButtonsToEngine();
+                            }}
+                            onPointerCancel={() => {
+                              touchButtonsRef.current.gas = false;
+                              syncTouchButtonsToEngine();
+                            }}
+                            className="riso-btn-pink touch-none w-16 h-20 flex flex-col items-center justify-center gap-1 text-[10px] font-black uppercase active:scale-95"
+                          >
+                            <span className="text-base">▲</span>
+                            <span>GAS</span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      /* Giroscopio + 2 Pedali: FRENO bottom-left, small Centra center, GAS bottom-right */
+                      <div
+                        data-testid="touch-gyro-controls"
+                        className="flex items-end justify-between gap-2 px-1 pointer-events-auto"
+                      >
+                        <button
+                          type="button"
+                          aria-label="Freno e retromarcia"
+                          data-testid="btn-pedal-brake"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            touchButtonsRef.current.brake = true;
+                            syncTouchButtonsToEngine();
+                          }}
+                          onPointerUp={(e) => {
+                            e.stopPropagation();
+                            touchButtonsRef.current.brake = false;
+                            syncTouchButtonsToEngine();
+                          }}
+                          onPointerCancel={() => {
+                            touchButtonsRef.current.brake = false;
+                            syncTouchButtonsToEngine();
+                          }}
+                          className="riso-btn touch-none w-20 h-20 flex flex-col items-center justify-center gap-0.5 text-[10px] font-black uppercase leading-tight active:scale-95"
+                        >
+                          <span className="text-sm">■</span>
+                          <span>FRENO</span>
+                          <span className="opacity-65 text-[8px]">RETRO</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid="btn-recenter-gyro"
+                          onClick={handleRecenterGyro}
+                          className="riso-btn px-3 py-1.5 text-[10px] font-extrabold mb-2"
+                        >
+                          ⌖ Centra
+                        </button>
+
+                        <button
+                          type="button"
+                          aria-label="Acceleratore"
+                          data-testid="btn-pedal-gas"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            touchButtonsRef.current.gas = true;
+                            syncTouchButtonsToEngine();
+                          }}
+                          onPointerUp={(e) => {
+                            e.stopPropagation();
+                            touchButtonsRef.current.gas = false;
+                            syncTouchButtonsToEngine();
+                          }}
+                          onPointerCancel={() => {
+                            touchButtonsRef.current.gas = false;
+                            syncTouchButtonsToEngine();
+                          }}
+                          className="riso-btn-pink touch-none w-20 h-20 flex flex-col items-center justify-center gap-1 text-[11px] font-black uppercase active:scale-95"
+                        >
+                          <span className="text-base">▲</span>
+                          <span>GAS</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  /* Museum interior keeps raised soft Joypad for contemplative walking */
+                  <div className="flex items-end justify-between gap-2 px-1">
+                    <Joypad
+                      themeStyle={themeStyle}
+                      onChange={(steer, throttle) => {
+                        museumEngineRef.current?.setJoypad(steer, throttle);
+                      }}
+                    />
+                    <div className="flex flex-col items-end gap-1.5 pointer-events-auto">
+                      <button
+                        type="button"
+                        data-testid="btn-museum-recenter"
+                        onClick={handleResetMuseumLook}
+                        aria-label="Raddrizza lo sguardo"
+                        className="riso-btn px-3 py-1.5 text-[11px] font-extrabold whitespace-nowrap cursor-pointer"
+                      >
+                        ⌖ Raddrizza
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="btn-panel-elevator"
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          museumEngineRef.current?.triggerElevatorExit();
+                        }}
+                        className="px-3 py-2 text-xs font-extrabold rounded-xl bg-[#002FA7] text-white cursor-pointer"
+                      >
+                        🛗 Piano 0
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ==================== MOBILE LANDSCAPE HUD (1 thin top strip + Left & Right vertical edge rails — NO hamburger!) ==================== */}
+          {layoutMode === 'mobile-landscape' && (
+            <div data-testid="mobile-landscape-hud" className="fixed inset-0 z-20 pointer-events-none">
+              {/* Thin Minimal Top-Center Strip */}
               <div
-                role="group"
-                aria-label="Modalità orario e luce"
-                data-testid="time-selector"
-                className={`flex items-center p-0.5 shrink-0 ${
-                  isRiso
-                    ? 'border-2 border-[#181818] bg-[#FAF7F0] text-[#181818] shadow-[3px_3px_0_#181818] dark:border-[#FAF7F0] dark:bg-[#1A1D2B] dark:text-[#FAF7F0] dark:shadow-[3px_3px_0_#0078BF]'
-                    : 'rounded-xl bg-[#FBF8F1]/95 border border-[#1E242E]/15 text-[#1E242E] shadow-sm dark:bg-[#1A1D2B]/95 dark:border-white/20 dark:text-[#FAF7F0]'
-                }`}
+                className="fixed top-1.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 pointer-events-auto max-w-[calc(100vw-8.5rem)] overflow-x-auto no-scrollbar"
+                style={{ top: 'max(6px, env(safe-area-inset-top))' }}
+              >
+                <a
+                  href="https://mvcca.altervista.org/"
+                  target="_top"
+                  className="riso-btn px-2 py-0.5 text-[10px] font-extrabold whitespace-nowrap shrink-0"
+                >
+                  ← Sito
+                </a>
+                {viewMode === 'island' ? (
+                  <button
+                    type="button"
+                    data-testid="btn-top-floor"
+                    onClick={handleEnterTopFloor}
+                    className={`px-2 py-0.5 text-[10px] font-extrabold whitespace-nowrap shrink-0 cursor-pointer ${
+                      hud.nearSchoolParking
+                        ? 'bg-[#FFB511] text-[#181818] border-2 border-[#181818]'
+                        : 'riso-btn-pink'
+                    }`}
+                  >
+                    🎨 Museo
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="btn-return-road"
+                    onClick={handleReturnToRoad}
+                    className="riso-btn-pink px-2 py-0.5 text-[10px] font-extrabold whitespace-nowrap shrink-0"
+                  >
+                    🚜 Strada
+                  </button>
+                )}
+                <div
+                  data-testid="coins-badge"
+                  className={`px-2 py-0.5 text-[10px] font-extrabold flex items-center gap-0.5 whitespace-nowrap shrink-0 tabular-nums ${
+                    isRiso
+                      ? 'border-2 border-[#181818] bg-[#FFB511] text-[#181818]'
+                      : 'rounded-lg bg-[#FFB511] text-[#1E242E]'
+                  }`}
+                >
+                  <span aria-hidden="true">🪙</span>
+                  <span>{coins}</span>
+                </div>
+                <div
+                  data-testid="mp-status-badge"
+                  className="riso-box px-2 py-0.5 text-[10px] font-extrabold flex items-center gap-0.5 whitespace-nowrap shrink-0 tabular-nums"
+                >
+                  {mpStatus === 'online' ? (
+                    <>
+                      <span aria-hidden="true">🟢</span>
+                      <span>{mpOnlineCount}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Users className="h-3 w-3 opacity-65" />
+                      <span>Off</span>
+                    </>
+                  )}
+                </div>
+                {weather && (
+                  <div
+                    data-testid="weather-badge"
+                    className="riso-box px-2 py-0.5 text-[10px] font-bold flex items-center gap-0.5 whitespace-nowrap shrink-0 tabular-nums"
+                  >
+                    {renderWeatherIcon(weather.condition)}
+                    <span>{Math.round(weather.temperatureC)}°C</span>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  data-testid="btn-edit-nickname"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setShowNicknameModal(true);
+                  }}
+                  className="riso-btn px-1.5 py-0.5 text-[10px] font-extrabold whitespace-nowrap shrink-0"
+                >
+                  @{nickname}
+                </button>
+                {viewMode === 'island' && (
+                  <div className="riso-box px-2 py-0.5 text-[10px] font-extrabold tabular-nums whitespace-nowrap shrink-0">
+                    {hud.speedKmh} km/h
+                  </div>
+                )}
+              </div>
+
+              {/* LEFT VERTICAL EDGE RAIL: Stile, Garage, Premi, Chat, Clacson, Turbo */}
+              <div
+                data-testid="landscape-left-rail"
+                className="fixed left-1.5 top-1.5 z-20 flex flex-col gap-1 pointer-events-auto"
+                style={{ left: 'max(6px, env(safe-area-inset-left))' }}
               >
                 <button
                   type="button"
-                  data-testid="time-btn-live"
-                  onClick={(e) => handleSelectTimeSetting('live', e)}
-                  title={`Orario reale stagionale Chiusi (${livePhaseLabel})`}
-                  aria-label="Orario Live"
-                  className={`px-1.5 sm:px-2 py-0.5 sm:py-1 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition-colors ${
-                    timeSetting === 'live'
-                      ? isRiso
-                        ? 'bg-[#0078BF] text-[#FAF7F0]'
-                        : 'bg-[#2C6B9E] text-white rounded-lg'
-                      : isRiso
-                        ? 'text-[#181818]/80 dark:text-[#FAF7F0]/85 hover:text-[#181818] dark:hover:text-white'
-                        : 'text-[#1E242E]/80 dark:text-[#FAF7F0]/85 hover:text-[#1E242E] dark:hover:text-white rounded-lg'
+                  data-testid="theme-switch-hud"
+                  onClick={(e) => selectThemeStyle(isRiso ? 'rally' : 'riso', e)}
+                  aria-label={`Stile attuale ${isRiso ? 'RISO' : 'RALLY'}, tocca per cambiare`}
+                  className={`riso-btn w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-black leading-none ${
+                    isRiso ? '!bg-[#FF48B0] !text-white' : '!bg-[#E85D4A] !text-white'
                   }`}
                 >
-                  <Clock className="h-3 w-3" />
-                  <span className="hidden sm:inline">Live</span>
+                  <span>{isRiso ? 'RISO' : 'RALLY'}</span>
+                  <span className="opacity-80 text-[7px]">Stile</span>
                 </button>
-                <button
-                  type="button"
-                  data-testid="time-btn-day"
-                  onClick={(e) => handleSelectTimeSetting('day', e)}
-                  aria-label="Modalità Giorno"
-                  className={`px-1.5 sm:px-2 py-0.5 sm:py-1 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition-colors ${
-                    timeSetting === 'day'
-                      ? isRiso
-                        ? 'bg-[#FFB511] text-[#181818]'
-                        : 'bg-[#FFB511] text-[#1E242E] rounded-lg'
-                      : isRiso
-                        ? 'text-[#181818]/80 dark:text-[#FAF7F0]/85 hover:text-[#181818] dark:hover:text-white'
-                        : 'text-[#1E242E]/80 dark:text-[#FAF7F0]/85 hover:text-[#1E242E] dark:hover:text-white rounded-lg'
-                  }`}
-                >
-                  <Sun className="h-3 w-3" />
-                  <span className="hidden sm:inline">Giorno</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="time-btn-night"
-                  onClick={(e) => handleSelectTimeSetting('night', e)}
-                  aria-label="Modalità Notte"
-                  className={`px-1.5 sm:px-2 py-0.5 sm:py-1 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition-colors ${
-                    timeSetting === 'night'
-                      ? isRiso
-                        ? 'bg-[#181818] text-[#FAF7F0] dark:bg-[#FF48B0] dark:text-[#FAF7F0]'
-                        : 'bg-[#1E242E] text-white dark:bg-[#E85D4A] rounded-lg'
-                      : isRiso
-                        ? 'text-[#181818]/80 dark:text-[#FAF7F0]/85 hover:text-[#181818] dark:hover:text-white'
-                        : 'text-[#1E242E]/80 dark:text-[#FAF7F0]/85 hover:text-[#1E242E] dark:hover:text-white rounded-lg'
-                  }`}
-                >
-                  <Moon className="h-3 w-3" />
-                  <span className="hidden sm:inline">Notte</span>
-                </button>
-              </div>
-
-              {viewMode === 'island' && (
-                <>
+                {viewMode === 'island' && (
                   <button
                     type="button"
                     data-testid="btn-open-garage"
@@ -1529,14 +3276,79 @@ export default function App() {
                       setActiveModal('garage');
                     }}
                     aria-label="Apri Garage"
-                    className="riso-btn px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0"
+                    className="riso-btn w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-extrabold leading-none"
                   >
-                    <Car
-                      className={`h-3.5 w-3.5 ${isRiso ? 'text-[#FF48B0]' : 'text-[#E85D4A]'}`}
-                    />
-                    <span className="hidden sm:inline">Garage</span>
+                    <Car className="h-3.5 w-3.5 text-[#E85D4A]" />
+                    <span>Garage</span>
                   </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="btn-open-rewards"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setActiveModal('rewards');
+                  }}
+                  aria-label="Apri Negozio Premi"
+                  className="riso-btn w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-extrabold leading-none"
+                >
+                  <Trophy className="h-3.5 w-3.5 text-[#FF48B0]" />
+                  <span>Premi</span>
+                </button>
+                <MultiplayerChatBox
+                  railMode
+                  themeStyle={themeStyle}
+                  messages={chatMessages}
+                  chatMuted={chatMuted}
+                  isOffline={mpStatus === 'offline'}
+                  onToggleMute={() => setChatMuted((m) => !m)}
+                  onSendMessage={handleSendChat}
+                />
+                {viewMode === 'island' && (
+                  <button
+                    type="button"
+                    data-testid="btn-horn"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      engineRef.current?.triggerHorn();
+                    }}
+                    aria-label="Suona Clacson"
+                    className="riso-btn w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-extrabold leading-none"
+                  >
+                    <Megaphone className="h-3.5 w-3.5 text-[#FF48B0]" />
+                    <span>Clacson</span>
+                  </button>
+                )}
+                {viewMode === 'island' && boostUnlocked && (
+                  <button
+                    type="button"
+                    data-testid="btn-turbo"
+                    disabled={hud.turboCooldown01 > 0}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      engineRef.current?.triggerTurbo();
+                    }}
+                    className={`w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-black leading-none ${
+                      hud.turboActive
+                        ? 'riso-btn-pink animate-pulse'
+                        : hud.turboCooldown01 > 0
+                          ? 'riso-btn opacity-55'
+                          : 'riso-btn-pink'
+                    }`}
+                  >
+                    <Zap className="h-3.5 w-3.5" />
+                    <span>{hud.turboCooldown01 > 0 ? `${Math.ceil(hud.turboCooldown01 * 4.2)}s` : 'Turbo'}</span>
+                  </button>
+                )}
+              </div>
 
+              {/* RIGHT VERTICAL EDGE RAIL: Mappa, Audio, Orario, Controlli, Fullscreen, Orienta */}
+              <div
+                data-testid="landscape-right-rail"
+                className="fixed right-1.5 top-1.5 z-20 flex flex-col gap-1 pointer-events-auto"
+                style={{ right: 'max(6px, env(safe-area-inset-right))' }}
+              >
+                {viewMode === 'island' && (
                   <button
                     type="button"
                     data-testid="btn-open-map"
@@ -1545,572 +3357,467 @@ export default function App() {
                       setActiveModal('map');
                     }}
                     aria-label="Apri Mappa ed Elicottero"
-                    className="riso-btn px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0"
+                    className="riso-btn w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-extrabold leading-none"
                   >
                     <MapIcon className="h-3.5 w-3.5 text-[#0078BF]" />
-                    <span className="hidden sm:inline">Mappa</span>
+                    <span>Mappa</span>
                   </button>
-                </>
-              )}
-
-              <button
-                type="button"
-                onClick={toggleAudio}
-                aria-label={audioOn ? 'Disattiva Audio' : 'Attiva Audio'}
-                className={`riso-btn px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0 ${
-                  audioOn ? '!bg-[#4DB870] !text-[#181818]' : ''
-                }`}
-              >
-                {audioOn ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-                <span className="hidden sm:inline">Audio</span>
-              </button>
-
-              {viewMode === 'island' && (
+                )}
                 <button
                   type="button"
-                  data-testid="btn-cycle-drive-mode"
-                  onClick={cycleDriveMode}
-                  title="Cambia controlli touch: Joypad Morbido / Pedali + Frecce / Pedali + Giroscopio"
-                  aria-label="Cambia controlli guida touch"
-                  className={`riso-btn px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0 ${
-                    driveMode !== 'joypad' ? '!bg-[#FFB511] !text-[#181818]' : ''
+                  data-testid="btn-toggle-audio"
+                  onClick={toggleAudio}
+                  aria-label={audioOn ? 'Disattiva Audio' : 'Attiva Audio'}
+                  className={`riso-btn w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-extrabold leading-none ${
+                    audioOn ? '!bg-[#4DB870] !text-[#181818]' : ''
                   }`}
                 >
-                  {driveMode === 'pedals_gyro' ? (
-                    <Compass className="h-3.5 w-3.5" />
-                  ) : (
-                    <Gamepad2 className="h-3.5 w-3.5" />
-                  )}
-                  <span className="hidden sm:inline">
-                    {driveMode === 'joypad'
-                      ? 'Joypad'
-                      : driveMode === 'pedals_arrows'
-                        ? 'Pedali + Frecce'
-                        : 'Pedali + Giro'}
-                  </span>
+                  {audioOn ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                  <span>Audio</span>
                 </button>
-              )}
-
-              <button
-                type="button"
-                onClick={toggleFullscreen}
-                aria-label="Schermo intero"
-                className="riso-btn px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0"
-              >
-                {isFullscreen ? <Minimize className="h-3.5 w-3.5" /> : <Maximize className="h-3.5 w-3.5" />}
-              </button>
-            </div>
-          </div>
-
-          {/* AUTOMATIC GO-KART LAP TIMER & LIVE SESSION LEADERBOARD */}
-          {viewMode === 'island' && hud.inGokartZone && (
-            <div className="flex flex-col items-center gap-1.5 pt-2 pointer-events-none">
-              <div
-                data-testid="gokart-lap-hud"
-                className={`px-4 py-2 flex items-center gap-4 pointer-events-auto ${
-                  isRiso ? 'riso-box-blue' : 'riso-box rounded-2xl'
-                }`}
-              >
-                <div className="flex items-center gap-1.5">
-                  <Flag className="h-4 w-4 text-[#FF48B0]" />
-                  <div>
-                    <div className="text-[10px] font-extrabold uppercase tracking-wider opacity-75">
-                      Pista Go-Kart 1000m
-                    </div>
-                    <div className="text-[11px] font-bold">
-                      {hud.gokartLapCount > 0 ? `${hud.gokartLapCount} giri completati` : 'Passa sotto START'}
-                    </div>
-                  </div>
-                </div>
-                <div className="h-7 w-px bg-current opacity-20" />
-                <div>
-                  <div className="text-[9px] font-extrabold uppercase opacity-70">Giro Attuale</div>
-                  <div className="text-base sm:text-lg font-extrabold tabular-nums leading-tight">
-                    {formatLapTimeMs(hud.gokartLapMs)}
-                  </div>
-                </div>
-                <div className="h-7 w-px bg-current opacity-20" />
-                <div>
-                  <div className="text-[9px] font-extrabold uppercase opacity-70">Miglior Giro</div>
-                  <div className="text-base sm:text-lg font-extrabold tabular-nums leading-tight text-[#0078BF]">
-                    {formatLapTimeMs(hud.gokartBestLapMs)}
-                  </div>
-                </div>
-              </div>
-
-              {mpLeaderboard.length > 0 && (
-                <div
-                  data-testid="gokart-live-leaderboard"
-                  className="riso-box px-3 py-1 text-[11px] font-extrabold flex flex-wrap items-center gap-2.5 pointer-events-auto"
+                <button
+                  type="button"
+                  data-testid="time-selector"
+                  onClick={handleCycleTimeSetting}
+                  aria-label={`Orario ${timeSetting}`}
+                  className="riso-btn w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-extrabold leading-none"
                 >
-                  <span className="uppercase text-[#FF48B0]">🏁 Classifica Sessione:</span>
-                  {mpLeaderboard.slice(0, 3).map((entry, idx) => (
-                    <span key={entry.id} className="tabular-nums">
-                      #{idx + 1} {entry.nickname} ({formatLapTimeMs(entry.bestLapMs)})
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* CENTER NOTIFICATIONS */}
-          <div className="flex flex-col items-center gap-2 my-auto pointer-events-none">
-            {viewMode === 'island' && goalToast && (
-              <div
-                data-testid="football-goal-banner"
-                className="px-6 py-3 text-base sm:text-lg font-black uppercase tracking-wider bg-[#FFB511] text-[#181818] border-[3px] border-[#181818] shadow-[5px_5px_0_#FF48B0]"
-              >
-                {goalToast}
-              </div>
-            )}
-
-            {viewMode === 'island' && hud.helicopterActive && (
-              <div className="riso-box-blue px-4 py-2 text-xs font-extrabold uppercase tracking-wider">
-                🚁 Elicottero MVCCA in arrivo — Trasporto in corso...
-              </div>
-            )}
-
-            {viewMode === 'island' && hud.inTunnel && (
-              <div className="riso-box px-4 py-1.5 text-xs font-extrabold uppercase tracking-wider">
-                🚇 Galleria Collina Chiusi · Sotto l’IIS Valdichiana
-              </div>
-            )}
-
-            {viewMode === 'island' && lapToast && (
-              <div
-                data-testid="gokart-lap-toast"
-                className="riso-box px-4 py-2 text-xs font-extrabold flex items-center gap-2"
-              >
-                <Flag className="h-4 w-4 text-[#FF48B0]" />
-                <span>{lapToast}</span>
-              </div>
-            )}
-
-            {viewMode === 'island' && crystalToast && (
-              <div className="riso-box-blue px-4 py-2 text-xs font-extrabold flex items-center gap-2">
-                <Gem className="h-4 w-4 text-[#0078BF]" />
-                <span>{crystalToast}</span>
-              </div>
-            )}
-
-            {viewMode === 'island' && hud.nearbySignText && (
-              <div className="riso-box px-4 py-2 text-xs font-extrabold max-w-md text-center">
-                🪧 {hud.nearbySignText}
-              </div>
-            )}
-          </div>
-
-          {/* BOTTOM BAR: ISLAND MODE vs MUSEUM MODE */}
-          {viewMode === 'island' ? (
-            <div className="flex items-end justify-between gap-2 sm:gap-3">
-              {/* Left Steering Controls + Speedometer + Horn/Chat/Turbo */}
-              <div className="flex flex-col sm:flex-row sm:items-end gap-1.5 sm:gap-3 min-w-0">
-                <div className="flex items-end gap-2 sm:gap-3 order-2 sm:order-1">
-                {driveMode === 'joypad' && (
-                  <Joypad
-                    themeStyle={themeStyle}
-                    onChange={(steer, throttle) => {
-                      engineRef.current?.setJoypad(steer, throttle);
-                    }}
-                  />
-                )}
-
-                {driveMode === 'pedals_arrows' && (
-                  <div
-                    data-testid="touch-arrows"
-                    className="flex items-end gap-1.5 sm:gap-2 pointer-events-auto"
-                  >
-                    <button
-                      type="button"
-                      aria-label="Sterza a sinistra"
-                      data-testid="btn-steer-left"
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        e.currentTarget.setPointerCapture(e.pointerId);
-                        touchButtonsRef.current.left = true;
-                        syncTouchButtonsToEngine();
-                      }}
-                      onPointerUp={(e) => {
-                        e.stopPropagation();
-                        touchButtonsRef.current.left = false;
-                        syncTouchButtonsToEngine();
-                      }}
-                      onPointerCancel={() => {
-                        touchButtonsRef.current.left = false;
-                        syncTouchButtonsToEngine();
-                      }}
-                      className="riso-btn touch-none w-14 h-14 sm:w-16 sm:h-16 flex items-center justify-center active:translate-y-0.5"
-                    >
-                      <ChevronLeft className="h-7 w-7" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Sterza a destra"
-                      data-testid="btn-steer-right"
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        e.currentTarget.setPointerCapture(e.pointerId);
-                        touchButtonsRef.current.right = true;
-                        syncTouchButtonsToEngine();
-                      }}
-                      onPointerUp={(e) => {
-                        e.stopPropagation();
-                        touchButtonsRef.current.right = false;
-                        syncTouchButtonsToEngine();
-                      }}
-                      onPointerCancel={() => {
-                        touchButtonsRef.current.right = false;
-                        syncTouchButtonsToEngine();
-                      }}
-                      className="riso-btn touch-none w-14 h-14 sm:w-16 sm:h-16 flex items-center justify-center active:translate-y-0.5"
-                    >
-                      <ChevronRight className="h-7 w-7" />
-                    </button>
-                  </div>
-                )}
-
-                {driveMode === 'pedals_gyro' && (
-                  <div
-                    data-testid="touch-gyro-controls"
-                    className="flex flex-col items-start gap-1.5 pointer-events-auto"
-                  >
-                    <button
-                      type="button"
-                      data-testid="btn-recenter-gyro"
-                      onClick={handleRecenterGyro}
-                      className="riso-btn-pink px-3 py-2.5 text-xs font-extrabold flex items-center gap-1.5"
-                    >
-                      <Compass className="h-4 w-4" />
-                      <span>🎯 Centra Giro</span>
-                    </button>
-                  </div>
-                )}
-
-                <div className="riso-box px-3.5 py-2.5 hidden sm:block">
-                  <div className="text-[10px] font-extrabold uppercase opacity-70">Velocità</div>
-                  <div className="text-xl font-extrabold tabular-nums leading-tight">
-                    {hud.speedKmh} <span className="text-xs font-bold">km/h</span>
-                  </div>
-                  <div className="text-[10px] font-bold opacity-75 mt-0.5 flex items-center gap-1">
-                    <Gem className="h-3 w-3 text-[#0078BF]" />
-                    <span className="tabular-nums">{crystals.collectedIds.length}/3 Cristalli</span>
-                  </div>
-                </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 order-1 sm:order-2 flex-wrap">
-                  <button
-                    type="button"
-                    data-testid="btn-horn"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      engineRef.current?.triggerHorn();
-                    }}
-                    title="Suona Clacson [H]"
-                    aria-label="Suona Clacson"
-                    className="riso-btn pointer-events-auto px-2 sm:px-2.5 py-1.5 sm:py-2 text-xs font-extrabold flex items-center gap-1"
-                  >
-                    <Megaphone className="h-4 w-4 text-[#FF48B0]" />
-                    <span className="hidden sm:inline">[H]</span>
-                  </button>
-
-                  <MultiplayerChatBox
-                    themeStyle={themeStyle}
-                    messages={chatMessages}
-                    chatMuted={chatMuted}
-                    isOffline={mpStatus === 'offline'}
-                    onToggleMute={() => setChatMuted((m) => !m)}
-                    onSendMessage={(rawText, isEmote) => {
-                      const client = mpClientRef.current;
-                      if (!client) return { ok: false, message: 'Chat non inizializzata.' };
-                      const res = client.sendChat(rawText, nickname, isEmote, shirtColor);
-                      if (res.ok) {
-                        setChatMessages((prev) => [...prev.slice(-79), res.msg]);
-                      }
-                      return res;
-                    }}
-                  />
-
-                  {boostUnlocked && (
-                    <button
-                      type="button"
-                      data-testid="btn-turbo"
-                      disabled={hud.turboCooldown01 > 0}
-                      onClick={(e) => {
-                        e.currentTarget.blur();
-                        engineRef.current?.triggerTurbo();
-                      }}
-                      className={`pointer-events-auto px-2.5 sm:px-3 py-1.5 sm:py-2.5 text-xs font-extrabold flex items-center gap-1.5 ${
-                        hud.turboActive
-                          ? 'riso-btn-pink animate-pulse'
-                          : hud.turboCooldown01 > 0
-                            ? 'riso-btn opacity-55 cursor-not-allowed'
-                            : 'riso-btn-pink'
-                      }`}
-                    >
-                      <Zap className="h-4 w-4" />
-                      <span>
-                        {hud.turboActive
-                          ? 'TURBO!'
-                          : hud.turboCooldown01 > 0
-                            ? `${Math.ceil(hud.turboCooldown01 * 4.2)}s`
-                            : 'Turbo'}
-                      </span>
-                    </button>
+                  {timeSetting === 'live' ? (
+                    <Clock className="h-3.5 w-3.5 text-[#0078BF]" />
+                  ) : timeSetting === 'day' ? (
+                    <Sun className="h-3.5 w-3.5 text-[#FFB511]" />
+                  ) : (
+                    <Moon className="h-3.5 w-3.5 text-[#FF48B0]" />
                   )}
-                </div>
-              </div>
-
-              {/* Contextual Interactive Prompt */}
-              <div className="flex flex-col items-center gap-2 pointer-events-auto">
-                {hud.nearSchoolParking && (
+                  <span>{timeSetting === 'live' ? 'Live' : timeSetting === 'day' ? 'Giorno' : 'Notte'}</span>
+                </button>
+                {viewMode === 'island' ? (
                   <button
                     type="button"
-                    onClick={handleEnterTopFloor}
-                    className={`px-4 py-2.5 text-xs font-extrabold flex items-center gap-2 cursor-pointer ${
-                      isRiso
-                        ? 'riso-box bg-[#FFB511] text-[#181818]'
-                        : 'bg-[#FFB511] text-[#1E242E] rounded-2xl shadow-xl'
+                    data-testid="btn-cycle-drive-mode"
+                    onClick={cycleDriveMode}
+                    aria-label="Cambia controlli guida"
+                    className={`riso-btn w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-extrabold leading-none ${
+                      activeIslandDriveMode === 'pedals_gyro' ? '!bg-[#FFB511] !text-[#181818]' : ''
                     }`}
                   >
-                    <span>🏫 Parcheggiato all’IIS Valdichiana · Entra nel Museo (Ultimo Piano)</span>
+                    {activeIslandDriveMode === 'pedals_gyro' ? (
+                      <Compass className="h-3.5 w-3.5" />
+                    ) : (
+                      <Gamepad2 className="h-3.5 w-3.5" />
+                    )}
+                    <span>{activeIslandDriveMode === 'pedals_gyro' ? 'Giro' : 'Frecce'}</span>
                   </button>
-                )}
-
-                {nearbyGame && nearbyGame.id === 'omnichord' && (
+                ) : (
                   <button
                     type="button"
-                    data-testid="btn-open-omnichord"
-                    onClick={() => setActiveModal('omnichord')}
-                    className="riso-btn-pink px-5 py-2.5 text-sm font-extrabold flex items-center gap-2"
-                  >
-                    <Music className="h-4 w-4" />
-                    <span>[E] Suona Omnichord & Piano 3D</span>
-                  </button>
-                )}
-
-                {hud.ridingFerrisWheel && (
-                  <div className="riso-box px-4 py-2.5 flex flex-wrap items-center gap-3">
-                    <span className="text-xs font-extrabold">
-                      🎡 In cabina panoramica · Trascina per esplorare Chiusi a 360°
-                    </span>
-                    <button
-                      type="button"
-                      data-testid="btn-exit-ferris"
-                      onClick={() => engineRef.current?.exitFerrisWheel()}
-                      className="riso-btn-pink px-3 py-1 text-xs font-extrabold"
-                    >
-                      Scendi dalla Ruota [E / ESC]
-                    </button>
-                  </div>
-                )}
-
-                {!hud.ridingFerrisWheel && hud.nearFerrisWheel && !nearbyGame && (
-                  <button
-                    type="button"
-                    data-testid="btn-enter-ferris"
-                    onClick={() => engineRef.current?.enterFerrisWheel()}
-                    className="riso-btn-pink px-5 py-2.5 text-sm font-extrabold"
-                  >
-                    🎡 [E] Sali sulla Ruota Panoramica
-                  </button>
-                )}
-
-                {nearbyGame && nearbyGame.mode === 'modal' && nearbyGame.id !== 'omnichord' && (
-                  <button
-                    type="button"
-                    data-testid={`btn-play-${nearbyGame.id}`}
-                    onClick={() => setActiveModal(nearbyGame.id as typeof activeModal)}
-                    className="riso-btn-pink px-5 py-2.5 text-sm font-extrabold"
-                  >
-                    [E] Gioca: {nearbyGameLabel}
-                  </button>
-                )}
-              </div>
-
-              {/* Right Cluster: Pedals (when pedals_* active) + Minimap (never overlapping) */}
-              <div className="flex items-end gap-1.5 sm:gap-2.5">
-                {(driveMode === 'pedals_arrows' || driveMode === 'pedals_gyro') && (
-                  <div
-                    data-testid="touch-pedals"
-                    className="flex items-end gap-1.5 pointer-events-auto"
-                  >
-                    <button
-                      type="button"
-                      aria-label="Freno e retromarcia"
-                      data-testid="btn-pedal-brake"
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        e.currentTarget.setPointerCapture(e.pointerId);
-                        touchButtonsRef.current.brake = true;
-                        syncTouchButtonsToEngine();
-                      }}
-                      onPointerUp={(e) => {
-                        e.stopPropagation();
-                        touchButtonsRef.current.brake = false;
-                        syncTouchButtonsToEngine();
-                      }}
-                      onPointerCancel={() => {
-                        touchButtonsRef.current.brake = false;
-                        syncTouchButtonsToEngine();
-                      }}
-                      className="riso-btn touch-none w-12 h-20 sm:w-14 sm:h-24 flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold uppercase"
-                    >
-                      <span className="text-sm">■</span>
-                      <span>FRENO</span>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Acceleratore"
-                      data-testid="btn-pedal-gas"
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        e.currentTarget.setPointerCapture(e.pointerId);
-                        touchButtonsRef.current.gas = true;
-                        syncTouchButtonsToEngine();
-                      }}
-                      onPointerUp={(e) => {
-                        e.stopPropagation();
-                        touchButtonsRef.current.gas = false;
-                        syncTouchButtonsToEngine();
-                      }}
-                      onPointerCancel={() => {
-                        touchButtonsRef.current.gas = false;
-                        syncTouchButtonsToEngine();
-                      }}
-                      className="riso-btn-pink touch-none w-12 h-20 sm:w-14 sm:h-24 flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold uppercase"
-                    >
-                      <span className="text-sm">▲</span>
-                      <span>GAS</span>
-                    </button>
-                  </div>
-                )}
-
-                <Minimap
-                  themeStyle={themeStyle}
-                  playerX={hud.playerX}
-                  playerZ={hud.playerZ}
-                  playerYaw={hud.playerYaw}
-                  crystals={crystals}
-                  isNight={timeMode === 'night'}
-                  onOpenMap={() => setActiveModal('map')}
-                />
-              </div>
-            </div>
-          ) : (
-            <div className="flex items-end justify-between gap-2 sm:gap-3">
-              <div className="flex flex-col sm:flex-row sm:items-end gap-1.5 sm:gap-3 min-w-0">
-                <div className="order-2 sm:order-1 flex items-end gap-3">
-                  <Joypad
-                    themeStyle={themeStyle}
-                    onChange={(steer, throttle) => {
-                      museumEngineRef.current?.setJoypad(steer, throttle);
-                    }}
-                  />
-                  <div className="riso-box px-3.5 py-2.5 hidden sm:block max-w-xs">
-                    <div className="text-[10px] font-extrabold uppercase text-[#E85D4A]">
-                      ULTIMO PIANO · IIS VALDICHIANA
-                    </div>
-                    <div className="text-xs font-extrabold mt-0.5">
-                      Galleria Contemporanea MVCCA
-                    </div>
-                    <div className="text-[11px] font-bold opacity-70 mt-0.5">
-                      WASD Cammina · Trascina Visuale · Clicca un quadro per i dettagli
-                    </div>
-                  </div>
-                </div>
-                <div className="order-1 sm:order-2">
-                  <MultiplayerChatBox
-                    themeStyle={themeStyle}
-                    messages={chatMessages}
-                    chatMuted={chatMuted}
-                    isOffline={mpStatus === 'offline'}
-                    onToggleMute={() => setChatMuted((m) => !m)}
-                    onSendMessage={(rawText, isEmote) => {
-                      const client = mpClientRef.current;
-                      if (!client) return { ok: false, message: 'Chat non inizializzata.' };
-                      const res = client.sendChat(rawText, nickname, isEmote, shirtColor);
-                      if (res.ok) {
-                        setChatMessages((prev) => [...prev.slice(-79), res.msg]);
-                      }
-                      return res;
-                    }}
-                  />
-                </div>
-              </div>
-
-              <div className="flex flex-col items-center gap-2 pointer-events-auto">
-                {elevatorFloor && (
-                  <div
-                    data-testid="museum-elevator-floor"
-                    className="px-5 py-2.5 text-sm font-extrabold bg-[#002FA7] text-white rounded-2xl border-2 border-[#FF48B0] shadow-xl flex items-center gap-2"
-                  >
-                    <span>🛗 Ascensore Panoramico · {elevatorFloor}</span>
-                  </div>
-                )}
-
-                {nearElevator && !elevatorFloor && (
-                  <button
-                    type="button"
-                    data-testid="btn-museum-elevator"
-                    onClick={() => museumEngineRef.current?.triggerElevatorExit()}
-                    className="riso-btn-pink px-5 py-2.5 text-sm font-extrabold flex items-center gap-2"
-                  >
-                    <span>🛗 [E] Prendi Ascensore (Piano 4 → Piano 0)</span>
-                  </button>
-                )}
-
-                {nearArtwork && !elevatorFloor && (
-                  <button
-                    type="button"
-                    data-testid="btn-open-near-artwork"
-                    onClick={() => setSelectedArtwork(nearArtwork)}
-                    className="riso-btn-pink px-4 py-2 text-xs font-extrabold flex items-center gap-2"
-                  >
-                    <Eye className="h-4 w-4" />
-                    <span>[E] Esplora opera: {nearArtwork.title}</span>
-                  </button>
-                )}
-              </div>
-
-              {/* Category Quick Jump Panel & Direct Elevator Call */}
-              <div className="riso-box p-2.5 pointer-events-auto hidden md:block">
-                <div className="flex items-center justify-between gap-2 mb-1.5">
-                  <div className="text-[10px] font-extrabold uppercase opacity-70">
-                    Sale Principali ({museumData?.artworks.length ?? 0} opere)
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="btn-panel-elevator"
+                    data-testid="btn-museum-gyro"
                     onClick={(e) => {
-                      e.currentTarget.blur();
-                      museumEngineRef.current?.triggerElevatorExit();
+                      void handleToggleMuseumGyro(e);
                     }}
-                    className="px-2 py-0.5 text-[10px] font-extrabold rounded bg-[#002FA7] text-white hover:opacity-90 cursor-pointer"
+                    aria-label={
+                      museumGyroOn
+                        ? 'Giroscopio visuale attivo (tocca per disattivare)'
+                        : 'Attiva giroscopio visuale nel Museo'
+                    }
+                    className={`riso-btn w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-extrabold leading-none ${
+                      museumGyroOn ? '!bg-[#FFB511] !text-[#181818]' : ''
+                    }`}
                   >
-                    🛗 Piano 0
+                    <Compass className="h-3.5 w-3.5" />
+                    <span>Giro</span>
                   </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="btn-fullscreen"
+                  onClick={toggleFullscreen}
+                  aria-label="Schermo intero"
+                  className="riso-btn w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-extrabold leading-none"
+                >
+                  {isFullscreen ? <Minimize className="h-3.5 w-3.5" /> : <Maximize className="h-3.5 w-3.5" />}
+                  <span>Full</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="btn-orient-landscape"
+                  onClick={(e) => {
+                    void handleToggleOrientLandscape(e);
+                  }}
+                  aria-label="Orienta schermo"
+                  className="riso-btn w-11 py-1 px-0.5 flex flex-col items-center justify-center gap-0.5 text-[8px] font-extrabold leading-none"
+                >
+                  <RotateCw className="h-3.5 w-3.5 text-[#0078BF]" />
+                  <span>Orienta</span>
+                </button>
+              </div>
+
+              {/* Compact Go-Kart Stopwatch tucked top-right inside right rail */}
+              {viewMode === 'island' && hud.inGokartZone && (
+                <div
+                  data-testid="gokart-lap-hud"
+                  className={`fixed right-14 top-10 z-20 px-2.5 py-1.5 flex flex-col gap-0.5 text-[10px] pointer-events-auto ${
+                    isRiso ? 'riso-box-blue' : 'riso-box rounded-xl'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 font-black">
+                    <span className="text-[#FF48B0]">🏁 GO-KART</span>
+                    <span className="tabular-nums">{hud.gokartSectorsVisited ?? 0}/{hud.gokartTotalSectors ?? 6}</span>
+                  </div>
+                  <div className="tabular-nums font-extrabold">
+                    Giro: {formatLapTimeMs(hud.gokartLapMs)}
+                  </div>
+                  <div className="tabular-nums font-bold text-[#0078BF]">
+                    Best: {formatLapTimeMs(hud.gokartBestLapMs)}
+                  </div>
                 </div>
-                <div className="flex flex-wrap gap-1.5 max-w-[260px]">
-                  {museumCategories.map((cat) => (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={(e) => {
-                        e.currentTarget.blur();
-                        museumEngineRef.current?.focusCategory(cat);
+              )}
+
+              {/* Subtle Top-Center Toasts (clear of vehicle center) */}
+              <div className="fixed top-10 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1 pointer-events-none">
+                {orientToast && (
+                  <div className="riso-box px-3 py-1 text-[10px] font-extrabold">{orientToast}</div>
+                )}
+                {viewMode === 'island' && limiterToast && (
+                  <div
+                    data-testid="limiter-toast"
+                    className="px-3 py-1 text-[10px] font-black uppercase bg-[#FFB511] text-[#181818] border-2 border-[#181818]"
+                  >
+                    {limiterToast}
+                  </div>
+                )}
+                {viewMode === 'island' && lapToast && (
+                  <div
+                    data-testid="gokart-lap-toast"
+                    className="riso-box px-3 py-1 text-[10px] font-extrabold"
+                  >
+                    {lapToast}
+                  </div>
+                )}
+                {viewMode === 'island' && goalToast && (
+                  <div
+                    data-testid="football-goal-banner"
+                    className="px-3 py-1 text-xs font-black uppercase bg-[#FFB511] text-[#181818] border-2 border-[#181818]"
+                  >
+                    {goalToast}
+                  </div>
+                )}
+                {viewMode === 'island' && crystalToast && (
+                  <div className="riso-box-blue px-3 py-1 text-[10px] font-extrabold">{crystalToast}</div>
+                )}
+                {viewMode === 'museum' && showMuseumTip && (
+                  <button
+                    type="button"
+                    data-testid="museum-guide-tip"
+                    onClick={() => setShowMuseumTip(false)}
+                    aria-label="Chiudi guida Museo"
+                    className="riso-box pointer-events-auto flex items-center gap-2 px-3 py-1 text-[10px] font-bold leading-snug max-w-[min(560px,calc(100vw-130px))] cursor-pointer"
+                  >
+                    <span>
+                      👆 Trascina con il dito sullo schermo o ruota il telefono per guardarti intorno · Usa la manopola per camminare
+                    </span>
+                    <X className="h-3 w-3 shrink-0 opacity-75" />
+                  </button>
+                )}
+              </div>
+
+              {/* Landscape Bottom Raised Thumb Controls */}
+              <div
+                className="fixed left-2 right-2 bottom-0 z-20 flex items-end justify-between pointer-events-none"
+                style={{
+                  left: 'max(8px, env(safe-area-inset-left))',
+                  right: 'max(8px, env(safe-area-inset-right))',
+                  paddingBottom:
+                    viewMode === 'museum'
+                      ? 'calc(28px + env(safe-area-inset-bottom))'
+                      : 'calc(18px + env(safe-area-inset-bottom))',
+                }}
+              >
+                {viewMode === 'island' ? (
+                  <>
+                    {activeIslandDriveMode === 'pedals_arrows' ? (
+                      <div
+                        data-testid="touch-arrows"
+                        className="flex items-end gap-2.5 pointer-events-auto"
+                      >
+                        <button
+                          type="button"
+                          aria-label="Sterza a sinistra"
+                          data-testid="btn-steer-left"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            touchButtonsRef.current.left = true;
+                            syncTouchButtonsToEngine();
+                          }}
+                          onPointerUp={(e) => {
+                            e.stopPropagation();
+                            touchButtonsRef.current.left = false;
+                            syncTouchButtonsToEngine();
+                          }}
+                          onPointerCancel={() => {
+                            touchButtonsRef.current.left = false;
+                            syncTouchButtonsToEngine();
+                          }}
+                          className="riso-btn touch-none w-16 h-16 flex items-center justify-center active:scale-95"
+                        >
+                          <ChevronLeft className="h-8 w-8" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Sterza a destra"
+                          data-testid="btn-steer-right"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            touchButtonsRef.current.right = true;
+                            syncTouchButtonsToEngine();
+                          }}
+                          onPointerUp={(e) => {
+                            e.stopPropagation();
+                            touchButtonsRef.current.right = false;
+                            syncTouchButtonsToEngine();
+                          }}
+                          onPointerCancel={() => {
+                            touchButtonsRef.current.right = false;
+                            syncTouchButtonsToEngine();
+                          }}
+                          className="riso-btn touch-none w-16 h-16 flex items-center justify-center active:scale-95"
+                        >
+                          <ChevronRight className="h-8 w-8" />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label="Freno e retromarcia"
+                        data-testid="btn-pedal-brake"
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                          touchButtonsRef.current.brake = true;
+                          syncTouchButtonsToEngine();
+                        }}
+                        onPointerUp={(e) => {
+                          e.stopPropagation();
+                          touchButtonsRef.current.brake = false;
+                          syncTouchButtonsToEngine();
+                        }}
+                        onPointerCancel={() => {
+                          touchButtonsRef.current.brake = false;
+                          syncTouchButtonsToEngine();
+                        }}
+                        className="riso-btn pointer-events-auto touch-none w-20 h-20 flex flex-col items-center justify-center gap-0.5 text-[10px] font-black uppercase leading-tight active:scale-95"
+                      >
+                        <span className="text-sm">■</span>
+                        <span>FRENO</span>
+                        <span className="opacity-65 text-[8px]">RETRO</span>
+                      </button>
+                    )}
+
+                    {/* Center bottom contextual action or Gyro Centra */}
+                    <div className="flex flex-col items-center gap-1 pointer-events-auto">
+                      {hud.nearSchoolParking && (
+                        <button
+                          type="button"
+                          onClick={handleEnterTopFloor}
+                          className="px-3 py-1.5 text-[11px] font-extrabold bg-[#FFB511] text-[#181818] rounded-xl border-2 border-[#181818] cursor-pointer"
+                        >
+                          🏫 Entra nel Museo
+                        </button>
+                      )}
+                      {nearbyGame && nearbyGame.id === 'omnichord' && (
+                        <button
+                          type="button"
+                          data-testid="btn-open-omnichord"
+                          onClick={() => setActiveModal('omnichord')}
+                          className="riso-btn-pink px-3 py-1.5 text-xs font-extrabold"
+                        >
+                          🎹 Suona Omnichord
+                        </button>
+                      )}
+                      {hud.ridingFerrisWheel && (
+                        <button
+                          type="button"
+                          data-testid="btn-exit-ferris"
+                          onClick={() => engineRef.current?.exitFerrisWheel()}
+                          className="riso-btn-pink px-3 py-1.5 text-xs font-extrabold"
+                        >
+                          🎡 Scendi
+                        </button>
+                      )}
+                      {!hud.ridingFerrisWheel && hud.nearFerrisWheel && !nearbyGame && (
+                        <button
+                          type="button"
+                          data-testid="btn-enter-ferris"
+                          onClick={() => engineRef.current?.enterFerrisWheel()}
+                          className="riso-btn-pink px-3 py-1.5 text-xs font-extrabold"
+                        >
+                          🎡 Sali Ruota
+                        </button>
+                      )}
+                      {nearbyGame && nearbyGame.mode === 'modal' && nearbyGame.id !== 'omnichord' && (
+                        <button
+                          type="button"
+                          data-testid={`btn-play-${nearbyGame.id}`}
+                          onClick={() => setActiveModal(nearbyGame.id as typeof activeModal)}
+                          className="riso-btn-pink px-3 py-1.5 text-xs font-extrabold"
+                        >
+                          Gioca: {nearbyGameLabel}
+                        </button>
+                      )}
+                      {activeIslandDriveMode === 'pedals_gyro' && (
+                        <button
+                          type="button"
+                          data-testid="btn-recenter-gyro"
+                          onClick={handleRecenterGyro}
+                          className="riso-btn px-2.5 py-1 text-[10px] font-extrabold"
+                        >
+                          ⌖ Centra
+                        </button>
+                      )}
+                    </div>
+
+                    {activeIslandDriveMode === 'pedals_arrows' ? (
+                      <div
+                        data-testid="touch-pedals"
+                        className="flex items-end gap-2.5 pointer-events-auto"
+                      >
+                        <button
+                          type="button"
+                          aria-label="Freno e retromarcia"
+                          data-testid="btn-pedal-brake"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            touchButtonsRef.current.brake = true;
+                            syncTouchButtonsToEngine();
+                          }}
+                          onPointerUp={(e) => {
+                            e.stopPropagation();
+                            touchButtonsRef.current.brake = false;
+                            syncTouchButtonsToEngine();
+                          }}
+                          onPointerCancel={() => {
+                            touchButtonsRef.current.brake = false;
+                            syncTouchButtonsToEngine();
+                          }}
+                          className="riso-btn touch-none w-16 h-20 flex flex-col items-center justify-center gap-0.5 text-[9px] font-black uppercase leading-tight active:scale-95"
+                        >
+                          <span className="text-sm">■</span>
+                          <span>FRENO</span>
+                          <span className="opacity-65 text-[8px]">RETRO</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Acceleratore"
+                          data-testid="btn-pedal-gas"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            touchButtonsRef.current.gas = true;
+                            syncTouchButtonsToEngine();
+                          }}
+                          onPointerUp={(e) => {
+                            e.stopPropagation();
+                            touchButtonsRef.current.gas = false;
+                            syncTouchButtonsToEngine();
+                          }}
+                          onPointerCancel={() => {
+                            touchButtonsRef.current.gas = false;
+                            syncTouchButtonsToEngine();
+                          }}
+                          className="riso-btn-pink touch-none w-16 h-20 flex flex-col items-center justify-center gap-1 text-[10px] font-black uppercase active:scale-95"
+                        >
+                          <span className="text-base">▲</span>
+                          <span>GAS</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label="Acceleratore"
+                        data-testid="btn-pedal-gas"
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                          touchButtonsRef.current.gas = true;
+                          syncTouchButtonsToEngine();
+                        }}
+                        onPointerUp={(e) => {
+                          e.stopPropagation();
+                          touchButtonsRef.current.gas = false;
+                          syncTouchButtonsToEngine();
+                        }}
+                        onPointerCancel={() => {
+                          touchButtonsRef.current.gas = false;
+                          syncTouchButtonsToEngine();
+                        }}
+                        className="riso-btn-pink pointer-events-auto touch-none w-20 h-20 flex flex-col items-center justify-center gap-1 text-[11px] font-black uppercase active:scale-95"
+                      >
+                        <span className="text-base">▲</span>
+                        <span>GAS</span>
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <Joypad
+                      themeStyle={themeStyle}
+                      onChange={(steer, throttle) => {
+                        museumEngineRef.current?.setJoypad(steer, throttle);
                       }}
-                      className="riso-btn px-2 py-1 text-[11px] font-extrabold uppercase whitespace-nowrap"
-                    >
-                      {cat}
-                    </button>
-                  ))}
-                </div>
+                    />
+                    <div className="flex flex-col items-center gap-1 pointer-events-auto">
+                      {nearArtwork && !elevatorFloor && (
+                        <button
+                          type="button"
+                          data-testid="btn-open-near-artwork"
+                          onClick={() => setSelectedArtwork(nearArtwork)}
+                          className="riso-btn-pink px-3 py-1.5 text-xs font-extrabold"
+                        >
+                          Esplora: {nearArtwork.title}
+                        </button>
+                      )}
+                      {nearElevator && !elevatorFloor && (
+                        <button
+                          type="button"
+                          data-testid="btn-museum-elevator"
+                          onClick={() => museumEngineRef.current?.triggerElevatorExit()}
+                          className="riso-btn-pink px-3 py-1.5 text-xs font-extrabold"
+                        >
+                          🛗 Ascensore Piano 0
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-end gap-1.5 pointer-events-auto">
+                      <button
+                        type="button"
+                        data-testid="btn-museum-recenter"
+                        onClick={handleResetMuseumLook}
+                        aria-label="Raddrizza lo sguardo"
+                        className="riso-btn px-2.5 py-2 text-[11px] font-extrabold whitespace-nowrap cursor-pointer"
+                      >
+                        ⌖ Raddrizza
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="btn-panel-elevator"
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          museumEngineRef.current?.triggerElevatorExit();
+                        }}
+                        className="px-3 py-2 text-xs font-extrabold rounded-xl bg-[#002FA7] text-white cursor-pointer"
+                      >
+                        🛗 Piano 0
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
           )}
-        </div>
+        </>
       )}
 
       {/* MODALS */}
@@ -2118,7 +3825,8 @@ export default function App() {
         <GarageModal
           themeStyle={themeStyle}
           garage={garage}
-          driveMode={driveMode}
+          driveMode={activeIslandDriveMode}
+          isMobile={isMobileLayout}
           hatUnlocked={hatUnlocked}
           onChange={handleGarageChange}
           onChangeDriveMode={(mode) => {

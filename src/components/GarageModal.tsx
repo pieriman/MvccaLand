@@ -7,6 +7,7 @@ interface Props {
   themeStyle: ThemeStyle;
   garage: GarageConfig;
   driveMode: DriveControlMode;
+  isMobile?: boolean;
   hatUnlocked: boolean;
   onChange: (next: GarageConfig) => void;
   onChangeDriveMode: (mode: DriveControlMode) => void;
@@ -16,8 +17,8 @@ interface Props {
 
 const DRIVE_MODES: { id: DriveControlMode; name: string; tag: string }[] = [
   { id: 'joypad', name: '🕹️ Joypad Morbido', tag: 'Stick circolare 360° progressivo' },
-  { id: 'pedals_arrows', name: '◀▶ Pedali + Frecce', tag: 'Frecce ◄ ► sterzo + Gas / Freno' },
-  { id: 'pedals_gyro', name: '🧭 Pedali + Giroscopio', tag: 'Inclinazione telefono + Pedali' },
+  { id: 'pedals_arrows', name: '◀▶ Frecce + Pedali', tag: 'Frecce ◄ ► progressive + Gas / Freno' },
+  { id: 'pedals_gyro', name: '🧭 Giroscopio + 2 Pedali', tag: 'Inclinazione telefono + Freno / Gas' },
 ];
 
 const VEHICLES_RISO: { id: VehicleId; name: string; tag: string }[] = [
@@ -52,6 +53,7 @@ export const GarageModal: React.FC<Props> = ({
   themeStyle,
   garage,
   driveMode,
+  isMobile = false,
   hatUnlocked,
   onChange,
   onChangeDriveMode,
@@ -60,6 +62,9 @@ export const GarageModal: React.FC<Props> = ({
 }) => {
   const isRiso = themeStyle === 'riso';
   const vehicles = isRiso ? VEHICLES_RISO : VEHICLES_RALLY;
+  const availableDriveModes = isMobile
+    ? DRIVE_MODES.filter((dm) => dm.id !== 'joypad')
+    : DRIVE_MODES;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 pointer-events-auto">
@@ -238,8 +243,8 @@ export const GarageModal: React.FC<Props> = ({
             <Gamepad2 className="h-3.5 w-3.5" />
             <span>4. Controlli Guida Touch / Smartphone</span>
           </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            {DRIVE_MODES.map((dm) => {
+          <div className={`grid grid-cols-1 ${isMobile ? 'sm:grid-cols-2' : 'sm:grid-cols-3'} gap-2.5`}>
+            {availableDriveModes.map((dm) => {
               const active = driveMode === dm.id;
               return (
                 <button

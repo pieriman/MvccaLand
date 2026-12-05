@@ -4,8 +4,10 @@ import { ThemeStyle } from '../types/config';
 import {
   BRIDGE_DECK_WIDTH,
   BRIDGE_PATH_SAMPLES,
+  GOKART_UNDERPASS,
   ISLAND_SIZE,
   LUNA_PARK_POS,
+  NORTH_BEACH_RAMP,
   PIANO_ZONE_POS,
   POND_CENTER,
   POND_RADIUS,
@@ -24,7 +26,10 @@ import {
   WATER_LEVEL,
   distanceToRoadNetwork,
   getSurfaceType,
+  gokartUnderpassFloorY,
+  gokartUnderpassMask,
   groundHeightAt,
+  isInsideAnyRoundabout,
   isPointInWater,
   isTreeLocationClear,
   roadSurfaceHeightAt,
@@ -35,7 +40,9 @@ import { isInsideFootballPitch } from './footballPitch';
 import {
   GOKART_CONTROL_POINTS,
   GOKART_MIN_OBSTACLE_CLEARANCE,
+  GOKART_SECTOR_WINDOWS,
   GOKART_START_GATE,
+  GOKART_TRACK_LENGTH_M,
   GOKART_TRACK_WIDTH,
   GOKART_TRACK_Y,
   distanceToGokartTrack,
@@ -49,8 +56,12 @@ import {
   createRisoColorWheelTexture,
   createRisoDiamondHatchTexture,
   createRisoFieldPatternTexture,
+  createRisoHalftoneRunoffTexture,
   createRisoRegistrationMarkTexture,
+  createRisoRoadBridgeTexture,
   createRisoStarburstTexture,
+  createRisoStippleTexture,
+  createRisoTrackSurfaceTexture,
   createTunnelSignTexture,
 } from './materials';
 
@@ -112,12 +123,16 @@ export function buildTerrainAndNature(
   const tunnelColliders: CANNON.Body[] = [];
   const maxAniso = renderer.capabilities.getMaxAnisotropy();
   const halftoneTex = createHalftonePaperTexture(maxAniso);
+  const risoRoadBridgeTex = createRisoRoadBridgeTexture(maxAniso);
+  const risoTrackTex = createRisoTrackSurfaceTexture(maxAniso);
+  const risoRunoffTex = createRisoHalftoneRunoffTexture(maxAniso);
+  const risoPondTex = createRisoStippleTexture('#FAF7F0', 'rgba(0, 120, 191, 0.36)', 'rgba(46, 139, 120, 0.24)', maxAniso, 3, 3);
 
-  // Riso palette (bright ivory paper #F6F2E9 + crisp black contour lines)
-  const cRisoPaper = new THREE.Color(0xf6f2e9);
-  const cRisoMint = new THREE.Color(0xe5f0dc);
-  const cRisoSand = new THREE.Color(0xf2e4c7);
-  const cRisoWheat = new THREE.Color(0xf7d65e);
+  // Riso palette (pure ivory paper #FAF7F0 + Teal #2E8B78 washes + crisp #181818 contour lines)
+  const cRisoPaper = new THREE.Color(RISO_HEX.paper);
+  const cRisoMint = new THREE.Color(RISO_HEX.teal).lerp(cRisoPaper, 0.62);
+  const cRisoSand = new THREE.Color(0xf5e9cf);
+  const cRisoWheat = new THREE.Color(0xfbd669);
   const cRisoContour = new THREE.Color(RISO_HEX.ink);
 
   // Rally palette (rich warm Tuscan greens & golden hills)
@@ -311,7 +326,8 @@ export function buildTerrainAndNature(
       lift,
       undefined,
       road.closed,
-      heightSampler
+      heightSampler,
+      true
     );
     const ribbonMesh = new THREE.Mesh(ribbonGeo, roadMat);
     ribbonMesh.receiveShadow = !isSoftwareGl;
@@ -326,7 +342,8 @@ export function buildTerrainAndNature(
       1,
       undefined,
       road.closed,
-      heightSampler
+      heightSampler,
+      true
     );
     group.add(new THREE.Mesh(leftBorderGeo, roadBorderLeftMat));
 
@@ -339,7 +356,8 @@ export function buildTerrainAndNature(
       -1,
       undefined,
       road.closed,
-      heightSampler
+      heightSampler,
+      true
     );
     group.add(new THREE.Mesh(rightBorderGeo, roadBorderRightMat));
 
@@ -349,7 +367,8 @@ export function buildTerrainAndNature(
       0.3,
       lift + 0.035,
       undefined,
-      heightSampler
+      heightSampler,
+      true
     );
     group.add(new THREE.Mesh(centerGeo, roadLineMat));
   }
@@ -393,17 +412,22 @@ export function buildTerrainAndNature(
     const yaw = Math.atan2(dx, dz);
     const pitch = -Math.atan2(dy, segLen);
 
-    // Structural underside girder slab (top flush just beneath asphalt ribbon)
-    const slab = new THREE.Mesh(
-      new THREE.BoxGeometry(BRIDGE_DECK_WIDTH + 0.85, 0.78, segLen + 0.48),
-      bridgeGirderMat
-    );
-    slab.position.set(midX, midY - 0.36, midZ);
-    slab.rotation.order = 'YXZ';
-    slab.rotation.y = yaw;
-    slab.rotation.x = pitch;
-    slab.receiveShadow = !isSoftwareGl;
-    bridgeGroup.add(slab);
+    // Terminate bridge hardware cleanly at the outer rim of the Chameleon roundabout (138, 32)
+    const distToChameleonRb = Math.hypot(midX - 138, midZ - 32);
+    if (distToChameleonRb >= 8.4) {
+      // Structural underside girder slab (top flush just beneath asphalt ribbon)
+      const slab = new THREE.Mesh(
+        new THREE.BoxGeometry(BRIDGE_DECK_WIDTH + 0.85, 0.78, segLen + 0.48),
+        bridgeGirderMat
+      );
+      slab.position.set(midX, midY - 0.36, midZ);
+      slab.rotation.order = 'YXZ';
+      slab.rotation.y = yaw;
+      slab.rotation.x = pitch;
+      slab.receiveShadow = !isSoftwareGl;
+      addInkEdges(slab, 32);
+      bridgeGroup.add(slab);
+    }
 
     // Solid CANNON deck slab collider overlapping cleanly so car tires never drop at seams
     const deckBody = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
@@ -412,9 +436,9 @@ export function buildTerrainAndNature(
     deckBody.quaternion.setFromEuler(pitch, yaw, 0, 'YXZ');
     tunnelColliders.push(deckBody);
 
-    // Left & right raised bridge curbs + guardrails over water spans
+    // Left & right raised bridge curbs + guardrails over water spans (stop cleanly before roundabout)
     const midT = (a.t + b.t) * 0.5;
-    if (midT > 0.06 && midT < 0.94) {
+    if (midT > 0.06 && midT < 0.94 && distToChameleonRb >= 10.6) {
       const avgNx = (a.nx + b.nx) * 0.5;
       const avgNz = (a.nz + b.nz) * 0.5;
       for (const side of [-1, 1] as const) {
@@ -429,6 +453,7 @@ export function buildTerrainAndNature(
         curb.rotation.order = 'YXZ';
         curb.rotation.y = yaw;
         curb.rotation.x = pitch;
+        addInkEdges(curb, 30);
         bridgeGroup.add(curb);
 
         const rail = new THREE.Mesh(
@@ -454,11 +479,12 @@ export function buildTerrainAndNature(
   // Bridge Stanchion Posts & Submerged Cylindrical Piers
   for (let i = 6; i < BRIDGE_PATH_SAMPLES.length - 6; i += 6) {
     const s = BRIDGE_PATH_SAMPLES[i];
-    if (s.t <= 0.08 || s.t >= 0.92) continue;
+    if (s.t <= 0.08 || s.t >= 0.92 || Math.hypot(s.x - 138, s.z - 32) < 10.8) continue;
 
     for (const side of [-1, 1] as const) {
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.92, 0.18), bridgePostMat);
       post.position.set(s.x + s.nx * railOffset * side, s.deckY + 0.46, s.z + s.nz * railOffset * side);
+      addInkEdges(post, 28);
       bridgeGroup.add(post);
     }
 
@@ -481,30 +507,31 @@ export function buildTerrainAndNature(
       );
       crossbeam.position.set(s.x, pierTop - 0.15, s.z);
       crossbeam.rotation.y = Math.atan2(s.tx, s.tz);
+      addInkEdges(crossbeam, 28);
       bridgeGroup.add(crossbeam);
     }
   }
   group.add(bridgeGroup);
 
-  // Clean Roundabouts at intersections
+  // Clean Roundabouts at intersections (raised slightly so trimmed road stubs tuck seamlessly underneath)
   const rbCenterMat = new THREE.MeshStandardMaterial({ color: RISO_HEX.green, roughness: 0.85 });
   for (const rb of ROUNDABOUTS) {
-    const ry = groundHeightAt(rb.x, rb.z) + 0.165;
+    const ry = groundHeightAt(rb.x, rb.z) + 0.195;
     const outerDisc = new THREE.Mesh(
-      new THREE.CylinderGeometry(rb.radius + 0.44, rb.radius + 0.44, 0.06, 32),
+      new THREE.CylinderGeometry(rb.radius + 0.44, rb.radius + 0.44, 0.06, 36),
       roadBorderLeftMat
     );
-    outerDisc.position.set(rb.x, ry - 0.025, rb.z);
+    outerDisc.position.set(rb.x, ry - 0.032, rb.z);
     group.add(outerDisc);
 
     const innerRim = new THREE.Mesh(
-      new THREE.CylinderGeometry(rb.radius + 0.2, rb.radius + 0.2, 0.065, 32),
+      new THREE.CylinderGeometry(rb.radius + 0.2, rb.radius + 0.2, 0.065, 36),
       roadBorderRightMat
     );
-    innerRim.position.set(rb.x, ry - 0.015, rb.z);
+    innerRim.position.set(rb.x, ry - 0.022, rb.z);
     group.add(innerRim);
 
-    const asphaltDisc = new THREE.Mesh(new THREE.CylinderGeometry(rb.radius, rb.radius, 0.08, 32), roadMat);
+    const asphaltDisc = new THREE.Mesh(new THREE.CylinderGeometry(rb.radius, rb.radius, 0.09, 36), roadMat);
     asphaltDisc.position.set(rb.x, ry, rb.z);
     asphaltDisc.receiveShadow = !isSoftwareGl;
     group.add(asphaltDisc);
@@ -562,8 +589,9 @@ export function buildTerrainAndNature(
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
-  group.add(buildAlternatingCurbGeometry(gkCurve, gkDivisions, GOKART_TRACK_WIDTH * 0.5, 0.85, GOKART_TRACK_Y + 0.145, 1, curbMat, true));
-  group.add(buildAlternatingCurbGeometry(gkCurve, gkDivisions, GOKART_TRACK_WIDTH * 0.5, 0.85, GOKART_TRACK_Y + 0.145, -1, curbMat, true));
+  const curbRight = buildAlternatingCurbGeometry(gkCurve, gkDivisions, GOKART_TRACK_WIDTH * 0.5, 0.85, GOKART_TRACK_Y + 0.145, 1, curbMat, true);
+  const curbLeft = buildAlternatingCurbGeometry(gkCurve, gkDivisions, GOKART_TRACK_WIDTH * 0.5, 0.85, GOKART_TRACK_Y + 0.145, -1, curbMat, true);
+  group.add(curbRight.mesh, curbLeft.mesh);
 
   const gkWhiteLineMat = new THREE.MeshBasicMaterial({
     color: 0xfaf7f0,
@@ -575,15 +603,15 @@ export function buildTerrainAndNature(
   const gkRightLine = buildRoadSideStripGeometry(gkCurve, gkDivisions, GOKART_TRACK_WIDTH * 0.48, 0.22, 0.15, -1, GOKART_TRACK_Y, true);
   group.add(new THREE.Mesh(gkLeftLine, gkWhiteLineMat), new THREE.Mesh(gkRightLine, gkWhiteLineMat));
 
-  // 3 Painted Sector Checkpoint Timing Lines (visualizing the 3 invisible timing checkpoints)
+  // 6 Painted Mandatory Anti-Cut Sector Checkpoint Timing Lines
   const cpLineMat = new THREE.MeshBasicMaterial({
     color: 0xffb511,
     polygonOffset: true,
     polygonOffsetFactor: -4,
     polygonOffsetUnits: -4,
   });
-  for (const sNormTarget of [0.26, 0.52, 0.78]) {
-    const pt = sampleGokartPointAtS(sNormTarget * 1000);
+  for (const win of GOKART_SECTOR_WINDOWS) {
+    const pt = sampleGokartPointAtS(win.centerSNorm * GOKART_TRACK_LENGTH_M);
     const cpBar = new THREE.Mesh(new THREE.PlaneGeometry(GOKART_TRACK_WIDTH - 0.8, 0.42), cpLineMat);
     cpBar.rotation.x = -Math.PI / 2;
     cpBar.rotation.z = Math.atan2(pt.tx, pt.tz);
@@ -647,7 +675,7 @@ export function buildTerrainAndNature(
     tMesh.receiveShadow = !isSoftwareGl;
     group.add(tMesh);
 
-    const tLine = buildRoadDashedLineGeometry(curve, 36, 0.26, 0.03, TUNNEL_FLOOR_Y + 0.06);
+    const tLine = buildRoadDashedLineGeometry(curve, 36, 0.26, 0.03, TUNNEL_FLOOR_Y + 0.06, groundHeightAt, true);
     group.add(new THREE.Mesh(tLine, roadLineMat));
   }
 
@@ -800,6 +828,255 @@ export function buildTerrainAndNature(
   buildPortalArch(41.5, TUNNEL_EW.z, Math.PI / 2, signTexEW); // East portal
   buildPortalArch(-51.5, TUNNEL_EW.z, -Math.PI / 2, signTexEW); // West portal
 
+  // 3c. GO-KART CENTER UNDERGROUND ACCELERATION UNDERPASS -> NORTH BEACH RAMP -> BLOCCO CREATIVO
+  const u = GOKART_UNDERPASS;
+  const uExitTopY = groundHeightAt(u.x, u.exitTopZ);
+  const underpassGroup = new THREE.Group();
+
+  const makeBoostChevronTex = (isRisoStyle: boolean): THREE.CanvasTexture => {
+    const cv = document.createElement('canvas');
+    cv.width = 256;
+    cv.height = 512;
+    const ctx = cv.getContext('2d')!;
+    ctx.fillStyle = isRisoStyle ? '#FAF7F0' : '#232833';
+    ctx.fillRect(0, 0, 256, 512);
+
+    // Side safety rails painted on runway
+    ctx.fillStyle = isRisoStyle ? '#0078BF' : '#FFB511';
+    ctx.fillRect(0, 0, 16, 512);
+    ctx.fillRect(240, 0, 16, 512);
+
+    // Risograph subtle halftone dot pattern on ivory base
+    if (isRisoStyle) {
+      ctx.fillStyle = 'rgba(24, 24, 24, 0.14)';
+      for (let y = 8; y < 512; y += 16) {
+        for (let x = 24; x < 236; x += 16) {
+          ctx.beginPath();
+          ctx.arc(x + ((y / 16) % 2) * 8, y, 2.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
+    // Forward acceleration boost chevrons pointing North (-Z -> upward on UV)
+    for (let row = 0; row < 4; row++) {
+      const cy = 68 + row * 128;
+      ctx.beginPath();
+      ctx.moveTo(46, cy + 44);
+      ctx.lineTo(128, cy - 18);
+      ctx.lineTo(210, cy + 44);
+      ctx.lineTo(210, cy + 16);
+      ctx.lineTo(128, cy - 46);
+      ctx.lineTo(46, cy + 16);
+      ctx.closePath();
+      if (isRisoStyle) {
+        ctx.fillStyle = row % 2 === 0 ? '#FF48B0' : '#FFB511';
+        ctx.fill();
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = '#181818';
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = row % 2 === 0 ? '#FFB511' : '#38BDF8';
+        ctx.fill();
+      }
+    }
+
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.anisotropy = maxAniso;
+    return tex;
+  };
+
+  const boostTexRally = makeBoostChevronTex(false);
+  const boostTexRiso = makeBoostChevronTex(true);
+  const underpassFloorMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: boostTexRally,
+    roughness: 0.72,
+    metalness: 0.05,
+  });
+  const underpassWallMat = new THREE.MeshStandardMaterial({
+    color: 0xc9beaa,
+    roughness: 0.84,
+  });
+  const underpassAccentMat = new THREE.MeshStandardMaterial({
+    color: 0xffb511,
+    emissive: 0xffb511,
+    emissiveIntensity: 0.45,
+    roughness: 0.35,
+  });
+  const underpassBridgeGrassMat = new THREE.MeshStandardMaterial({
+    color: RALLY_HEX.green,
+    roughness: 0.9,
+  });
+
+  const addUnderpassDeckSegment = (zSouth: number, ySouth: number, zNorth: number, yNorth: number) => {
+    const dz = zSouth - zNorth; // positive distance heading North (-Z)
+    const dy = yNorth - ySouth; // negative going down, positive climbing up
+    const hyp = Math.hypot(dz, dy);
+    const midZ = (zSouth + zNorth) * 0.5;
+    const midY = (ySouth + yNorth) * 0.5;
+    // In Three.js & CANNON YXZ Euler, +rotation.x lifts the -Z (North) end upward
+    const pitch = Math.atan2(dy, dz);
+    const fullW = u.halfWidth * 2;
+
+    const segTexMat = underpassFloorMat;
+    const deckGeo = new THREE.BoxGeometry(fullW, 0.4, hyp + 0.55);
+    // Repeat V along the ramp length cleanly on the top face (+Y is face index group 2, uv vertices 8..11)
+    const uvAttr = deckGeo.attributes.uv;
+    const vRep = Math.max(1, hyp / 13);
+    for (let k = 8; k < 12; k++) {
+      uvAttr.setY(k, uvAttr.getY(k) * vRep);
+    }
+    uvAttr.needsUpdate = true;
+
+    const deck = new THREE.Mesh(deckGeo, segTexMat);
+    deck.position.set(u.x, midY - 0.18, midZ);
+    deck.rotation.x = pitch;
+    deck.receiveShadow = !isSoftwareGl;
+    addInkEdges(deck, 30);
+    underpassGroup.add(deck);
+
+    // Solid overlapping static CANNON.Box collider for buttery-smooth high-speed transition
+    const body = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+    body.addShape(new CANNON.Box(new CANNON.Vec3(fullW * 0.5 + 0.25, 0.34, (hyp + 0.9) * 0.5)));
+    body.position.set(u.x, midY - 0.33, midZ);
+    body.quaternion.setFromEuler(pitch, 0, 0, 'YXZ');
+    tunnelColliders.push(body);
+  };
+
+  // Entry descent (-264 -> -306), flat underground boost tube (-306 -> -344), exit climb (-344 -> -370 into NORTH_BEACH_RAMP)
+  addUnderpassDeckSegment(u.entryTopZ + 1.2, u.entryTopY, u.downEndZ, u.floorY);
+  addUnderpassDeckSegment(u.downEndZ, u.floorY, u.flatEndZ, u.floorY);
+  addUnderpassDeckSegment(u.flatEndZ, u.floorY, u.exitTopZ - 1.2, uExitTopY);
+
+  // Subtle approach apron pad in the open Go-Kart infield inviting players into the underpass
+  const entryPadGeo = new THREE.BoxGeometry(u.halfWidth * 2 + 0.6, 0.2, 8.5);
+  const entryPad = new THREE.Mesh(entryPadGeo, underpassFloorMat);
+  entryPad.position.set(u.x, u.entryTopY - 0.02, u.entryTopZ + 4.2);
+  entryPad.receiveShadow = !isSoftwareGl;
+  addInkEdges(entryPad, 30);
+  underpassGroup.add(entryPad);
+
+  // Continuous left & right waterproof concrete retaining walls along the entire trench & tube
+  const wallLen = u.entryTopZ - u.exitTopZ + 2.0;
+  const wallCenterZ = (u.entryTopZ + u.exitTopZ) * 0.5;
+  const uWallBotY = u.floorY - 0.8;
+  const uWallTopY = GOKART_TRACK_Y + 0.08;
+  const uWallH = uWallTopY - uWallBotY;
+  for (const sgn of [-1, 1] as const) {
+    const wx = u.x + sgn * (u.halfWidth + 0.45);
+    const wallMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.9, uWallH, wallLen),
+      underpassWallMat
+    );
+    wallMesh.position.set(wx, uWallBotY + uWallH * 0.5, wallCenterZ);
+    wallMesh.receiveShadow = !isSoftwareGl;
+    addInkEdges(wallMesh, 28);
+    underpassGroup.add(wallMesh);
+
+    // Glowing boost guide rail strip along the inside of each retaining wall
+    const stripH = 0.26;
+    const stripSegs: [number, number, number, number][] = [
+      [u.entryTopZ, u.entryTopY + 1.0, u.downEndZ, u.floorY + 1.1],
+      [u.downEndZ, u.floorY + 1.1, u.flatEndZ, u.floorY + 1.1],
+      [u.flatEndZ, u.floorY + 1.1, u.exitTopZ, uExitTopY + 0.9],
+    ];
+    for (const [zs, ys, zn, yn] of stripSegs) {
+      const dz = zs - zn;
+      const dy = yn - ys;
+      const hyp = Math.hypot(dz, dy);
+      const strip = new THREE.Mesh(
+        new THREE.BoxGeometry(0.14, stripH, hyp),
+        underpassAccentMat
+      );
+      strip.position.set(u.x + sgn * (u.halfWidth - 0.04), (ys + yn) * 0.5, (zs + zn) * 0.5);
+      strip.rotation.x = Math.atan2(dy, dz);
+      underpassGroup.add(strip);
+    }
+
+    const wallBody = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+    wallBody.addShape(new CANNON.Box(new CANNON.Vec3(0.45, uWallH * 0.5 + 0.6, wallLen * 0.5)));
+    wallBody.position.set(wx, uWallBotY + uWallH * 0.5 + 0.3, wallCenterZ);
+    tunnelColliders.push(wallBody);
+  }
+
+  // Solid North Go-Kart Track Overpass Bridge Slab spanning above the underpass (z in [-347, -312])
+  // Keeps upper Go-Kart loop 100% flat & rock-solid for AI karts and racing players!
+  const bridgeSpanZ = u.bridgeCoverZMax - u.bridgeCoverZMin;
+  const bridgeMidZ = (u.bridgeCoverZMax + u.bridgeCoverZMin) * 0.5;
+  const bridgeSlabH = GOKART_TRACK_Y - u.ceilingY;
+  const bridgeCapMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(u.halfWidth * 2 + 8.5, bridgeSlabH, bridgeSpanZ),
+    underpassBridgeGrassMat
+  );
+  bridgeCapMesh.position.set(u.x, u.ceilingY + bridgeSlabH * 0.5, bridgeMidZ);
+  bridgeCapMesh.receiveShadow = !isSoftwareGl;
+  underpassGroup.add(bridgeCapMesh);
+
+  const uSoffit = new THREE.Mesh(
+    new THREE.BoxGeometry(u.halfWidth * 2 + 0.8, 0.24, bridgeSpanZ),
+    tunnelCeilingMat
+  );
+  uSoffit.position.set(u.x, u.ceilingY + 0.08, bridgeMidZ);
+  addInkEdges(uSoffit, 30);
+  underpassGroup.add(uSoffit);
+
+  // Overhead physics bridge deck flush with GOKART_TRACK_Y so tires driving the Go-Kart loop NEVER dip
+  const gkBridgeBody = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+  gkBridgeBody.addShape(new CANNON.Box(new CANNON.Vec3(u.halfWidth + 5.5, bridgeSlabH * 0.5, bridgeSpanZ * 0.5)));
+  gkBridgeBody.position.set(u.x, GOKART_TRACK_Y - bridgeSlabH * 0.5, bridgeMidZ);
+  tunnelColliders.push(gkBridgeBody);
+
+  // Illuminated ceiling bars inside the underpass tube
+  for (let lz = u.bridgeCoverZMin + 4; lz <= u.bridgeCoverZMax - 4; lz += 6.5) {
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.14, 1.1), tunnelStripMat);
+    bar.position.set(u.x, u.ceilingY - 0.1, lz);
+    underpassGroup.add(bar);
+  }
+
+  // Prominent Start Gantry Arch in Go-Kart Infield inviting players into the Boost Underpass!
+  const signBoostIn = createTunnelSignTexture('BOOST >>> BLOCCO CREATIVO', 'SOTTOPASSO ACCELERAZIONE', '#FF48B0');
+  const buildUnderpassArch = (az: number, ay: number, faceSouth: boolean, tex: THREE.CanvasTexture) => {
+    const arch = new THREE.Group();
+    arch.position.set(u.x, ay, az);
+    arch.rotation.y = faceSouth ? 0 : Math.PI;
+    for (const sgn of [-1, 1] as const) {
+      const col = new THREE.Mesh(new THREE.BoxGeometry(1.1, 5.2, 1.4), tunnelPortalMat);
+      col.position.set(sgn * (u.halfWidth + 0.55), 2.6, 0);
+      addInkEdges(col, 28);
+      arch.add(col);
+    }
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(u.halfWidth * 2 + 2.4, 1.45, 1.6), tunnelPortalMat);
+    beam.position.set(0, 5.1, 0);
+    addInkEdges(beam, 28);
+    arch.add(beam);
+
+    const glow = new THREE.Mesh(new THREE.BoxGeometry(u.halfWidth * 2 + 0.4, 0.22, 0.24), underpassAccentMat);
+    glow.position.set(0, 4.3, 0.82);
+    arch.add(glow);
+
+    const plaque = new THREE.Mesh(
+      new THREE.PlaneGeometry(8.8, 1.15),
+      new THREE.MeshBasicMaterial({ map: tex })
+    );
+    plaque.position.set(0, 5.12, 0.84);
+    const plaqueBack = plaque.clone();
+    plaqueBack.rotation.y = Math.PI;
+    plaqueBack.position.set(0, 5.12, -0.84);
+    arch.add(plaque, plaqueBack);
+    underpassGroup.add(arch);
+  };
+  buildUnderpassArch(u.entryTopZ + 1.0, u.entryTopY, true, signBoostIn);
+  // Safety side curb markers flanking open descent trench edges at surface level
+  const signBoostExit = createTunnelSignTexture('SALTO >>> BLOCCO CREATIVO', 'RAMPA SPIAGGIA NORD', '#0078BF');
+  buildUnderpassArch(u.bridgeCoverZMin - 0.6, u.floorY, false, signBoostExit);
+  void NORTH_BEACH_RAMP;
+
+  group.add(underpassGroup);
+
   // 4. Dual-Theme Ocean & Eastern Pond with 4-Level Real-Wind Wave Displacement
   const oceanUniforms: OceanUniforms = {
     uTime: { value: 0 },
@@ -861,6 +1138,10 @@ export function buildTerrainAndNature(
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
+         // Keep the dry underground Go-Kart acceleration underpass completely waterproof (no ocean plane clipping through!)
+         if (abs(vWorldPos.x) < 5.75 && vWorldPos.z <= -268.0 && vWorldPos.z >= -371.0) {
+           discard;
+         }
          float wProj = vWorldPos.x * uWindDirX + vWorldPos.z * uWindDirZ;
          float wv1 = sin(wProj * 0.13 + uWavePhase * 1.15 + sin(vWorldPos.z * 0.07) * 1.35);
          float wv2 = cos((vWorldPos.x - vWorldPos.z) * 0.11 - uWavePhase * 0.9);
@@ -940,6 +1221,7 @@ export function buildTerrainAndNature(
     if (surf !== 'grass' && surf !== 'wheat') continue;
     if (Math.abs(x) < 20 && Math.abs(z + 46) < 20) continue;
     if (tunnelCorridorMask(x, z) > 0.05) continue;
+    if (gokartUnderpassMask(x, z) > 0.02) continue;
     if (isInsideFootballPitch(x, z, 4.5)) continue;
     if (z < -160 && distanceToGokartTrack(x, z).dist < 7.2) continue;
 
@@ -976,6 +1258,7 @@ export function buildTerrainAndNature(
     if (surf !== 'grass') continue;
     if (Math.abs(x) < 20 && Math.abs(z + 46) < 20) continue;
     if (tunnelCorridorMask(x, z) > 0.05) continue;
+    if (gokartUnderpassMask(x, z) > 0.02) continue;
     if (isInsideFootballPitch(x, z, 4.5)) continue;
     if (z < -160 && distanceToGokartTrack(x, z).dist < 7.2) continue;
 
@@ -1201,33 +1484,89 @@ export function buildTerrainAndNature(
     terrainMat.roughness = isRiso ? 0.94 : 0.86;
     terrainMat.needsUpdate = true;
 
-    // 2. Roads & Roundabouts & Tunnels & Go-Kart Track
+    // 2. Roads & Roundabouts & Tunnels & Go-Kart Track & Panoramic Sea Bridge
     if (isRiso) {
-      roadMat.color.setHex(RISO_HEX.paper);
+      roadMat.color.setHex(0xffffff);
+      roadMat.map = risoRoadBridgeTex;
+      roadMat.roughness = 0.92;
+      roadMat.needsUpdate = true;
+
       roadLineMat.color.setHex(RISO_HEX.ink);
       roadBorderLeftMat.color.setHex(RISO_HEX.pink);
       roadBorderRightMat.color.setHex(RISO_HEX.blue);
-      rbCenterMat.color.setHex(RISO_HEX.green);
-      gokartTrackMat.color.setHex(0x3a3e48);
-      sandRunoffMat.color.setHex(0xf2e4c7);
-      tunnelWallMat.color.setHex(0xf1ece0);
-      tunnelPortalMat.color.setHex(0xdfd4bd);
-      tunnelCeilingMat.color.setHex(0x282b33);
-      bridgeGirderMat.color.setHex(0xf4efe3);
-      bridgePierMat.color.setHex(0xe5ddc8);
+      rbCenterMat.color.setHex(RISO_HEX.teal);
+
+      gokartTrackMat.color.setHex(0xffffff);
+      gokartTrackMat.map = risoTrackTex;
+      gokartTrackMat.roughness = 0.86;
+      gokartTrackMat.needsUpdate = true;
+
+      sandRunoffMat.color.setHex(0xffffff);
+      sandRunoffMat.map = risoRunoffTex;
+      sandRunoffMat.roughness = 0.95;
+      sandRunoffMat.needsUpdate = true;
+
+      curbRight.applyTheme(true);
+      curbLeft.applyTheme(true);
+      gkWhiteLineMat.color.setHex(RISO_HEX.paper);
+      cpLineMat.color.setHex(RISO_HEX.yellow);
+
+      tunnelWallMat.color.setHex(RISO_HEX.paper);
+      tunnelPortalMat.color.setHex(RISO_HEX.paper);
+      tunnelCeilingMat.color.setHex(RISO_HEX.ink);
+      underpassFloorMat.map = boostTexRiso;
+      underpassFloorMat.roughness = 0.88;
+      underpassFloorMat.needsUpdate = true;
+      underpassWallMat.color.setHex(RISO_HEX.paper);
+      underpassAccentMat.color.setHex(RISO_HEX.pink);
+      underpassAccentMat.emissive.setHex(RISO_HEX.pink);
+      underpassAccentMat.emissiveIntensity = 0.28;
+      underpassBridgeGrassMat.color.copy(cRisoMint);
+      underpassBridgeGrassMat.map = halftoneTex;
+      underpassBridgeGrassMat.needsUpdate = true;
+      bridgeGirderMat.color.setHex(RISO_HEX.paper);
+      bridgePierMat.color.setHex(RISO_HEX.teal);
       bridgeRailMat.color.setHex(RISO_HEX.pink);
       bridgePostMat.color.setHex(RISO_HEX.ink);
     } else {
       roadMat.color.setHex(RALLY_HEX.asphalt);
+      roadMat.map = null;
+      roadMat.roughness = 0.85;
+      roadMat.needsUpdate = true;
+
       roadLineMat.color.setHex(0xf3e9d4);
       roadBorderLeftMat.color.setHex(RALLY_HEX.dirt);
       roadBorderRightMat.color.setHex(RALLY_HEX.dirt);
       rbCenterMat.color.setHex(RALLY_HEX.green);
+
       gokartTrackMat.color.setHex(0x2b2e35);
+      gokartTrackMat.map = null;
+      gokartTrackMat.roughness = 0.78;
+      gokartTrackMat.needsUpdate = true;
+
       sandRunoffMat.color.setHex(0xdcc393);
+      sandRunoffMat.map = null;
+      sandRunoffMat.roughness = 0.94;
+      sandRunoffMat.needsUpdate = true;
+
+      curbRight.applyTheme(false);
+      curbLeft.applyTheme(false);
+      gkWhiteLineMat.color.setHex(0xfaf7f0);
+      cpLineMat.color.setHex(0xffb511);
+
       tunnelWallMat.color.setHex(0xc8bba4);
       tunnelPortalMat.color.setHex(0xb4a48a);
       tunnelCeilingMat.color.setHex(0x2d3038);
+      underpassFloorMat.map = boostTexRally;
+      underpassFloorMat.roughness = 0.72;
+      underpassFloorMat.needsUpdate = true;
+      underpassWallMat.color.setHex(0xc9beaa);
+      underpassAccentMat.color.setHex(0xffb511);
+      underpassAccentMat.emissive.setHex(0xffb511);
+      underpassAccentMat.emissiveIntensity = 0.55;
+      underpassBridgeGrassMat.color.setHex(RALLY_HEX.green);
+      underpassBridgeGrassMat.map = null;
+      underpassBridgeGrassMat.needsUpdate = true;
       bridgeGirderMat.color.setHex(0xc8c0ae);
       bridgePierMat.color.setHex(0x9e9584);
       bridgeRailMat.color.setHex(0xe85d4a);
@@ -1240,16 +1579,22 @@ export function buildTerrainAndNature(
       oceanMaterial.color.setHex(RISO_HEX.paper);
       oceanMaterial.roughness = 0.88;
       oceanMaterial.metalness = 0.0;
-      pondMaterial.color.setHex(0xd6edf8);
-      pondMaterial.roughness = 0.35;
-      pondMaterial.metalness = 0.05;
+      pondMaterial.color.setHex(0xffffff);
+      pondMaterial.map = risoPondTex;
+      pondMaterial.roughness = 0.72;
+      pondMaterial.metalness = 0.0;
+      pondMaterial.opacity = 0.96;
+      pondMaterial.needsUpdate = true;
     } else {
       oceanMaterial.color.setHex(RALLY_HEX.water);
       oceanMaterial.roughness = 0.14;
       oceanMaterial.metalness = 0.25;
       pondMaterial.color.setHex(0x28b8c9);
+      pondMaterial.map = null;
       pondMaterial.roughness = 0.12;
       pondMaterial.metalness = 0.28;
+      pondMaterial.opacity = 0.9;
+      pondMaterial.needsUpdate = true;
     }
 
     // 4. Grass & Poppies/Flowers
@@ -1354,15 +1699,21 @@ function buildRoadRibbonGeometry(
   yOffset: number,
   fixedY?: number,
   closed = false,
-  heightFn: (x: number, z: number) => number = groundHeightAt
+  heightFn: (x: number, z: number) => number = groundHeightAt,
+  clipRoundabouts = false
 ): THREE.BufferGeometry {
   const half = width * 0.5;
   const positions: number[] = [];
+  const uvs: number[] = [];
   const indices: number[] = [];
   const pts = curve.getSpacedPoints(divisions);
+  let arcDist = 0;
 
   for (let i = 0; i < pts.length; i++) {
     const curr = pts[i];
+    if (i > 0) {
+      arcDist += Math.hypot(curr.x - pts[i - 1].x, curr.z - pts[i - 1].z);
+    }
     const { nx, nz } = computeWrappedTangent(pts, i, closed);
 
     const lx = curr.x + nx * half;
@@ -1375,8 +1726,20 @@ function buildRoadRibbonGeometry(
     const ry = fixedY !== undefined ? fixedY : Math.max(heightFn(rx, rz) + yOffset, cy);
 
     positions.push(lx, ly, lz, rx, ry, rz);
+    const vCoord = arcDist / 24;
+    uvs.push(0, vCoord, 1, vCoord);
 
     if (i < pts.length - 1) {
+      const next = pts[i + 1];
+      // Omit quads strictly deep inside a roundabout so incoming road ribbons tuck cleanly
+      // right beneath the outer rim of the roundabout asphalt disc without piercing the center island
+      if (
+        clipRoundabouts &&
+        isInsideAnyRoundabout(curr.x, curr.z, -1.6) &&
+        isInsideAnyRoundabout(next.x, next.z, -1.6)
+      ) {
+        continue;
+      }
       const base = i * 2;
       indices.push(base, base + 2, base + 1);
       indices.push(base + 1, base + 2, base + 3);
@@ -1385,6 +1748,7 @@ function buildRoadRibbonGeometry(
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
@@ -1399,7 +1763,8 @@ function buildRoadSideStripGeometry(
   side: 1 | -1,
   fixedY?: number,
   closed = false,
-  heightFn: (x: number, z: number) => number = groundHeightAt
+  heightFn: (x: number, z: number) => number = groundHeightAt,
+  clipRoundabouts = false
 ): THREE.BufferGeometry {
   const positions: number[] = [];
   const indices: number[] = [];
@@ -1422,6 +1787,14 @@ function buildRoadSideStripGeometry(
     positions.push(ix, iy, iz, ox, oy, oz);
 
     if (i < pts.length - 1) {
+      const next = pts[i + 1];
+      if (clipRoundabouts) {
+        const mx = (curr.x + next.x) * 0.5 + nx * (innerOffset + stripWidth * 0.5);
+        const mz = (curr.z + next.z) * 0.5 + nz * (innerOffset + stripWidth * 0.5);
+        if (isInsideAnyRoundabout(mx, mz, -0.15) || isInsideAnyRoundabout(ix, iz, -0.35)) {
+          continue;
+        }
+      }
       const base = i * 2;
       if (side === 1) {
         indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
@@ -1447,13 +1820,15 @@ function buildAlternatingCurbGeometry(
   side: 1 | -1,
   mat: THREE.Material,
   closed = false
-): THREE.Mesh {
+): { mesh: THREE.Mesh; applyTheme: (isRiso: boolean) => void } {
   const positions: number[] = [];
-  const colors: number[] = [];
+  const rallyColors: number[] = [];
+  const risoColors: number[] = [];
   const indices: number[] = [];
   const pts = curve.getSpacedPoints(divisions);
-  const red = new THREE.Color(0xe1392d);
-  const white = new THREE.Color(0xfaf7f0);
+  const rallyRed = new THREE.Color(0xe1392d);
+  const risoPink = new THREE.Color(RISO_HEX.pink);
+  const white = new THREE.Color(RISO_HEX.paper);
   let vertOffset = 0;
 
   for (let i = 0; i < pts.length - 1; i++) {
@@ -1483,8 +1858,13 @@ function buildAlternatingCurbGeometry(
       bxOut, fixedY, bzOut
     );
 
-    const c = Math.floor(i / 2) % 2 === 0 ? red : white;
-    for (let k = 0; k < 4; k++) colors.push(c.r, c.g, c.b);
+    const isAccent = Math.floor(i / 2) % 2 === 0;
+    const cRally = isAccent ? rallyRed : white;
+    const cRiso = isAccent ? risoPink : white;
+    for (let k = 0; k < 4; k++) {
+      rallyColors.push(cRally.r, cRally.g, cRally.b);
+      risoColors.push(cRiso.r, cRiso.g, cRiso.b);
+    }
 
     if (side === 1) {
       indices.push(vertOffset, vertOffset + 1, vertOffset + 2, vertOffset + 1, vertOffset + 3, vertOffset + 2);
@@ -1496,14 +1876,24 @@ function buildAlternatingCurbGeometry(
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  const colorAttr = new THREE.Float32BufferAttribute(new Float32Array(risoColors), 3);
+  geo.setAttribute('color', colorAttr);
   geo.setIndex(indices);
   geo.computeVertexNormals();
-  return new THREE.Mesh(geo, mat);
+  const mesh = new THREE.Mesh(geo, mat);
+
+  return {
+    mesh,
+    applyTheme: (isRiso: boolean) => {
+      (colorAttr.array as Float32Array).set(isRiso ? risoColors : rallyColors);
+      colorAttr.needsUpdate = true;
+    },
+  };
 }
 
 /**
- * Builds crisp gravel/sand runoff trap strips ("vie di fuga in sabbia") outside curved sections of the Go-Kart track.
+ * Builds crisp gravel/sand runoff trap strips ("vie di fuga") outside curved sections of the Go-Kart track,
+ * complete with world-scaled UVs for Risograph halftone dot gradients.
  */
 function buildGokartSandRunoffGeometry(
   curve: THREE.CatmullRomCurve3,
@@ -1512,10 +1902,12 @@ function buildGokartSandRunoffGeometry(
   fixedY: number
 ): THREE.BufferGeometry {
   const positions: number[] = [];
+  const uvs: number[] = [];
   const indices: number[] = [];
   const pts = curve.getSpacedPoints(divisions);
   const uniqueLen = pts.length - 1;
   let vertOffset = 0;
+  let arcDist = 0;
 
   const sampleTrapAt = (i: number): { outerSide: 1 | -1; width: number } => {
     const idx = ((i % uniqueLen) + uniqueLen) % uniqueLen;
@@ -1539,6 +1931,13 @@ function buildGokartSandRunoffGeometry(
   };
 
   for (let i = 0; i < uniqueLen; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+    const vA = arcDist / 10;
+    arcDist += segLen;
+    const vB = arcDist / 10;
+
     const tA = sampleTrapAt(i);
     const tB = sampleTrapAt(i + 1);
     if (tA.width <= 0.2 && tB.width <= 0.2) continue;
@@ -1546,8 +1945,6 @@ function buildGokartSandRunoffGeometry(
     const side = tA.width >= tB.width ? tA.outerSide : tB.outerSide;
     const wA = tA.outerSide === side ? tA.width : 0;
     const wB = tB.outerSide === side ? tB.width : 0;
-    const a = pts[i];
-    const b = pts[i + 1];
     const na = computeWrappedTangent(pts, i, true);
     const nb = computeWrappedTangent(pts, i + 1, true);
     const nax = na.nx * side;
@@ -1561,6 +1958,12 @@ function buildGokartSandRunoffGeometry(
       b.x + nbx * innerOffset, fixedY, b.z + nbz * innerOffset,
       b.x + nbx * (innerOffset + wB), fixedY, b.z + nbz * (innerOffset + wB)
     );
+    uvs.push(
+      0, vA,
+      1, vA,
+      0, vB,
+      1, vB
+    );
 
     if (side === 1) {
       indices.push(vertOffset, vertOffset + 1, vertOffset + 2, vertOffset + 1, vertOffset + 3, vertOffset + 2);
@@ -1572,6 +1975,7 @@ function buildGokartSandRunoffGeometry(
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
@@ -1583,7 +1987,8 @@ function buildRoadDashedLineGeometry(
   width: number,
   yOffset: number,
   fixedY?: number,
-  heightFn: (x: number, z: number) => number = groundHeightAt
+  heightFn: (x: number, z: number) => number = groundHeightAt,
+  clipRoundabouts = false
 ): THREE.BufferGeometry {
   const half = width * 0.5;
   const positions: number[] = [];
@@ -1595,6 +2000,18 @@ function buildRoadDashedLineGeometry(
     if (i % 3 === 2) continue;
     const a = pts[i];
     const b = pts[i + 1];
+    // Never draw dashed centerlines inside or touching a roundabout outer ring!
+    if (clipRoundabouts) {
+      const mx = (a.x + b.x) * 0.5;
+      const mz = (a.z + b.z) * 0.5;
+      if (
+        isInsideAnyRoundabout(a.x, a.z, 0.75) ||
+        isInsideAnyRoundabout(b.x, b.z, 0.75) ||
+        isInsideAnyRoundabout(mx, mz, 0.75)
+      ) {
+        continue;
+      }
+    }
     const tx = b.x - a.x;
     const tz = b.z - a.z;
     const len = Math.hypot(tx, tz) || 1;

@@ -37,6 +37,18 @@ class MvccaAudioSynth {
     return this.enabled;
   }
 
+  public isMuted(): boolean {
+    return !this.enabled;
+  }
+
+  public setEnabled(next: boolean): boolean {
+    if (this.enabled === next) {
+      if (!next) this.silenceEngine();
+      return this.enabled;
+    }
+    return this.toggle();
+  }
+
   public enableIfDisabled(): boolean {
     if (!this.enabled) {
       return this.toggle();
@@ -57,23 +69,29 @@ class MvccaAudioSynth {
       this.playTone(520, 0.08, 'triangle', 0.08);
     } else {
       this.stopSustainedChord();
-      this.silenceEngine();
+      this.silenceEngine(true);
+      if (this.ctx?.state === 'running') {
+        void this.ctx.suspend();
+      }
     }
     return this.enabled;
   }
 
-  public silenceEngine(): void {
+  public silenceEngine(immediate = false): void {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
-    if (this.engineGain) {
-      this.engineGain.gain.setTargetAtTime(0, t, 0.04);
-    }
-    if (this.grassGain) {
-      this.grassGain.gain.setTargetAtTime(0, t, 0.04);
-    }
-    if (this.rotorGain) {
-      this.rotorGain.gain.setTargetAtTime(0, t, 0.04);
-    }
+    const zero = (g: GainNode | null) => {
+      if (!g) return;
+      if (immediate) {
+        g.gain.cancelScheduledValues(t);
+        g.gain.setValueAtTime(0, t);
+      } else {
+        g.gain.setTargetAtTime(0, t, 0.04);
+      }
+    };
+    zero(this.engineGain);
+    zero(this.grassGain);
+    zero(this.rotorGain);
   }
 
   private ensureContext(): void {
@@ -135,7 +153,11 @@ class MvccaAudioSynth {
     hasThrottleInput = false,
     isPaused = false
   ): void {
-    if (!this.enabled || !this.ctx || !this.engineOsc || !this.engineGain) return;
+    if (!this.enabled) {
+      this.silenceEngine(true);
+      return;
+    }
+    if (!this.ctx || !this.engineOsc || !this.engineGain) return;
     const t = this.ctx.currentTime;
 
     if (isPaused) {
@@ -661,11 +683,12 @@ class MvccaAudioSynth {
   /**
    * Warm Suzuki Omnichord / Electric Piano note (routed through active FX bus).
    */
-  public playPianoNote(freq: number, dur = 0.55, vol = 0.12): void {
-    this.enableIfDisabled();
+  public playPianoNote(freq: number, dur = 0.55, vol = 0.12, allowAutoEnable = false): void {
+    if (allowAutoEnable) this.enableIfDisabled();
+    if (!this.enabled) return;
     this.ensureContext();
     if (this.ctx?.state === 'suspended') void this.ctx.resume();
-    if (!this.enabled || !this.ctx) return;
+    if (!this.ctx) return;
     const t = this.ctx.currentTime;
     const dest = this.ensureOmnichordBus() || this.ctx.destination;
 
@@ -702,7 +725,7 @@ class MvccaAudioSynth {
    * Sustained warm Suzuki organ synth pad for HOLD / press-and-hold chords.
    */
   public startSustainedChord(freqs: number[]): void {
-    this.enableIfDisabled();
+    if (!this.enabled) return;
     this.ensureContext();
     if (this.ctx?.state === 'suspended') void this.ctx.resume();
     if (!this.ctx || freqs.length === 0) return;
@@ -792,7 +815,7 @@ class MvccaAudioSynth {
   }
 
   public playOmnichordChord(freqs: number[], dur = 0.65): void {
-    this.enableIfDisabled();
+    if (!this.enabled) return;
     freqs.forEach((f, idx) => {
       setTimeout(() => this.playPianoNote(f, dur, 0.07), idx * 24);
     });
@@ -802,10 +825,10 @@ class MvccaAudioSynth {
    * Crystalline electronic harp chime for Suzuki Omnichord Strumplate (routed through FX bus).
    */
   public playHarpStrumNote(freq: number): void {
-    this.enableIfDisabled();
+    if (!this.enabled) return;
     this.ensureContext();
     if (this.ctx?.state === 'suspended') void this.ctx.resume();
-    if (!this.enabled || !this.ctx) return;
+    if (!this.ctx) return;
 
     const t = this.ctx.currentTime;
     const dest = this.ensureOmnichordBus() || this.ctx.destination;
@@ -857,10 +880,10 @@ class MvccaAudioSynth {
    * Dramatic downward buzzer/chord when Ghigliottina prize halves.
    */
   public playGhigliottinaHalf(): void {
-    this.enableIfDisabled();
+    if (!this.enabled) return;
     this.ensureContext();
     if (this.ctx?.state === 'suspended') void this.ctx.resume();
-    if (!this.enabled || !this.ctx) return;
+    if (!this.ctx) return;
     const t = this.ctx.currentTime;
     [330, 247, 175].forEach((freq, idx) => {
       if (!this.ctx) return;
@@ -882,10 +905,10 @@ class MvccaAudioSynth {
    * Crisp wooden/brass peg tick-clang as Ruota del Brief pegs pass under the top flapper.
    */
   public playWheelClang(speedNorm = 1): void {
-    this.enableIfDisabled();
+    if (!this.enabled) return;
     this.ensureContext();
     if (this.ctx?.state === 'suspended') void this.ctx.resume();
-    if (!this.enabled || !this.ctx) return;
+    if (!this.ctx) return;
     const t = this.ctx.currentTime;
 
     const osc = this.ctx.createOscillator();
@@ -914,10 +937,10 @@ class MvccaAudioSynth {
    * Mechanical slot lever ratchet sound.
    */
   public playLeverPull(): void {
-    this.enableIfDisabled();
+    if (!this.enabled) return;
     this.ensureContext();
     if (this.ctx?.state === 'suspended') void this.ctx.resume();
-    if (!this.enabled || !this.ctx) return;
+    if (!this.ctx) return;
     [0, 0.055, 0.11].forEach((offset, i) => {
       setTimeout(() => this.playTone(220 + i * 75, 0.045, 'square', 0.065), offset * 1000);
     });
@@ -938,10 +961,10 @@ class MvccaAudioSynth {
    * Metallic coin clink chime for coin rain & rewards.
    */
   public playCoinClink(intensity = 1): void {
-    this.enableIfDisabled();
+    if (!this.enabled) return;
     this.ensureContext();
     if (this.ctx?.state === 'suspended') void this.ctx.resume();
-    if (!this.enabled || !this.ctx) return;
+    if (!this.ctx) return;
     const t = this.ctx.currentTime;
     const base = 1750 + Math.random() * 480;
     [1, 1.48].forEach((mult, idx) => {
@@ -1008,16 +1031,20 @@ class MvccaAudioSynth {
 
   /**
    * Crisp Go-Kart stopwatch / checkered flag chime on lap start or completion.
+   * Strictly honors muted state so entering the track NEVER wakes up the engine sound!
    */
   public playLapChime(isNewBest = false): void {
-    this.enableIfDisabled();
+    if (!this.enabled) return;
     this.ensureContext();
     if (this.ctx?.state === 'suspended') void this.ctx.resume();
-    if (!this.enabled || !this.ctx) return;
+    if (!this.ctx) return;
 
     const seq = isNewBest ? [587.33, 783.99, 987.77, 1174.66] : [523.25, 659.25, 783.99];
     seq.forEach((freq, idx) => {
-      setTimeout(() => this.playTone(freq, 0.18, 'triangle', 0.095), idx * 75);
+      setTimeout(() => {
+        if (!this.enabled) return;
+        this.playTone(freq, 0.18, 'triangle', 0.095);
+      }, idx * 75);
     });
   }
 
@@ -1025,10 +1052,10 @@ class MvccaAudioSynth {
    * Classic Italian two-tone car horn (FIAMM dual-pitch chord), supports distance gain scaling.
    */
   public playHorn(volumeScale = 1): void {
-    this.enableIfDisabled();
+    if (!this.enabled) return;
     this.ensureContext();
     if (this.ctx?.state === 'suspended') void this.ctx.resume();
-    if (!this.enabled || !this.ctx) return;
+    if (!this.ctx) return;
 
     const gainScale = Math.max(0.05, Math.min(1, volumeScale));
     const t = this.ctx.currentTime;

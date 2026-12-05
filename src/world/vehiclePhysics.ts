@@ -1,5 +1,76 @@
+export const ISLAND_LIMITER_SPEED_KMH = 75;
+export const ISLAND_LIMITER_SPEED_MS = ISLAND_LIMITER_SPEED_KMH / 3.6; // ~20.833 m/s
+
 export const CAR_MAX_CRUISE_SPEED_KMH = 130;
 export const CAR_MAX_CRUISE_SPEED_MS = CAR_MAX_CRUISE_SPEED_KMH / 3.6; // ~36.111 m/s
+
+export const UNDERPASS_BOOST_SPEED_KMH = 168;
+export const UNDERPASS_BOOST_SPEED_MS = UNDERPASS_BOOST_SPEED_KMH / 3.6; // ~46.667 m/s
+
+export const GOKART_OFFTRACK_SAND_MAX_KMH = 21;
+export const GOKART_OFFTRACK_GRASS_MAX_KMH = 24;
+
+export interface SpeedCapQuery {
+  inGokartZone: boolean;
+  inUnderpass: boolean;
+  onNorthBeachLaunch: boolean;
+  surface: 'road' | 'parking' | 'sand' | 'grass' | 'wheat' | 'water' | 'pond';
+  driveSpeedScale?: number;
+  turboActive?: boolean;
+}
+
+/**
+ * Resolves the effective top speed (km/h) enforcing:
+ *  - Island / normal roads: 75 km/h smart speed limiter (scaled by off-road surface factor)
+ *  - Go-Kart circuit asphalt: uncapped 130 km/h (full electric power!)
+ *  - Go-Kart off-track grass/sand: heavy bogging down to 21–24 km/h to block corner cutting
+ *  - Go-Kart center underground boost underpass & beach launch ramp: 168 km/h launch runway
+ */
+export function resolveVehicleMaxSpeedKmh({
+  inGokartZone,
+  inUnderpass,
+  onNorthBeachLaunch,
+  surface,
+  driveSpeedScale = 1,
+  turboActive = false,
+}: SpeedCapQuery): { maxKmh: number; limiterActive: boolean; isBogged: boolean } {
+  const scale = Math.max(0.5, driveSpeedScale);
+  const turboMult = turboActive ? 1.18 : 1.0;
+
+  if (inUnderpass || onNorthBeachLaunch) {
+    return {
+      maxKmh: UNDERPASS_BOOST_SPEED_KMH * scale * (turboActive ? 1.08 : 1.0),
+      limiterActive: false,
+      isBogged: false,
+    };
+  }
+
+  if (inGokartZone) {
+    if (surface === 'sand') {
+      return { maxKmh: GOKART_OFFTRACK_SAND_MAX_KMH, limiterActive: false, isBogged: true };
+    }
+    if (surface === 'grass' || surface === 'wheat') {
+      return { maxKmh: GOKART_OFFTRACK_GRASS_MAX_KMH, limiterActive: false, isBogged: true };
+    }
+    if (surface === 'water' || surface === 'pond') {
+      return { maxKmh: 18, limiterActive: false, isBogged: true };
+    }
+    return {
+      maxKmh: CAR_MAX_CRUISE_SPEED_KMH * scale * turboMult,
+      limiterActive: false,
+      isBogged: false,
+    };
+  }
+
+  // Normal island driving: smart 75 km/h speed limiter for relaxed controllable cruising
+  const islandOffroadMult =
+    surface === 'sand' ? 0.58 : surface === 'grass' || surface === 'wheat' ? 0.78 : surface === 'water' || surface === 'pond' ? 0.45 : 1.0;
+  return {
+    maxKmh: ISLAND_LIMITER_SPEED_KMH * scale * islandOffroadMult * turboMult,
+    limiterActive: true,
+    isBogged: false,
+  };
+}
 
 export interface ElectricDriveParams {
   forwardSpeedMs: number;

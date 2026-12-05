@@ -6,6 +6,7 @@ export const RISO_HEX = {
   pink: 0xff48b0,
   blue: 0x0078bf,
   yellow: 0xffb511,
+  teal: 0x2e8b78,
   terracotta: 0xe85d4a,
   green: 0x48a972,
   greenLight: 0x63cc7e,
@@ -93,6 +94,248 @@ export function createHalftonePaperTexture(maxAnisotropy = 4): THREE.CanvasTextu
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(44, 44);
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+/**
+ * Pink (#FF48B0) + Yellow (#FFB511) Risograph halftone gradient texture on ivory (#FAF7F0) paper
+ * for Go-Kart sand runoff traps ("vie di fuga a retino") & beach ramp surfaces.
+ * U = 0 (inner track curb) -> dense Fluo Pink halftone screen; U = 1 (outer border) -> warm Yellow halftone fade.
+ */
+export function createRisoHalftoneRunoffTexture(maxAnisotropy = 4): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#FAF7F0';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Staggered 45-deg halftone dot grid (inspired by Pink/Yellow Risograph specimen print)
+  const step = 12;
+  for (let row = 0; row * step < 256; row++) {
+    const y = row * step + step * 0.5;
+    const xOffset = row % 2 === 0 ? 0 : step * 0.5;
+    for (let col = -1; col * step < 256 + step; col++) {
+      const x = ((col * step + xOffset) % 256 + 256) % 256;
+      const u = x / 256;
+
+      // Pink halftone density strongest near inner curb (u < 0.72), crisp fade outward
+      const pinkFactor = Math.max(0, 1 - u * 1.15);
+      if (pinkFactor > 0.08) {
+        ctx.fillStyle = '#FF48B0';
+        ctx.beginPath();
+        ctx.arc(x, y, 1.3 + pinkFactor * 3.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Yellow halftone dots bloom in the center/outer runoff zone (u > 0.32)
+      const yellowFactor = Math.max(0, Math.sin(Math.min(1, Math.max(0, (u - 0.25) / 0.75)) * Math.PI));
+      if (yellowFactor > 0.06) {
+        ctx.fillStyle = '#FFB511';
+        ctx.beginPath();
+        ctx.arc((x + 3) % 256, (y + 3) % 256, 1.1 + yellowFactor * 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  // Fine stochastic paper/ink grain speckles
+  ctx.fillStyle = 'rgba(24, 24, 24, 0.12)';
+  for (let i = 0; i < 360; i++) {
+    ctx.fillRect((i * 73) % 256, (i * 139) % 256, 1.4, 1.4);
+  }
+  ctx.fillStyle = 'rgba(255, 72, 176, 0.22)';
+  for (let i = 0; i < 180; i++) {
+    ctx.fillRect((i * 59) % 256, (i * 191) % 256, 1.5, 1.5);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+/**
+ * Risograph surface texture for Roads & the Panoramic Sea Bridge:
+ * Ivory paper #FAF7F0 base with stochastic grain, Teal/Pink shoulder halftone edge screens,
+ * and crisp printed registration crosshairs along the center margin.
+ */
+export function createRisoRoadBridgeTexture(maxAnisotropy = 4): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#FAF7F0';
+  ctx.fillRect(0, 0, 256, 512);
+
+  // Subtle paper fibers & stochastic Risograph drum grain
+  ctx.fillStyle = 'rgba(24, 24, 24, 0.075)';
+  for (let i = 0; i < 900; i++) {
+    ctx.fillRect((i * 89) % 256, (i * 173) % 512, 1.5, 1.5);
+  }
+  ctx.fillStyle = 'rgba(46, 139, 120, 0.085)';
+  for (let i = 0; i < 280; i++) {
+    ctx.fillRect((i * 61) % 256, (i * 131) % 512, 1.8, 1.2);
+  }
+
+  // Edge halftone dots: Pink (#FF48B0) left edge, Teal (#2E8B78) right edge
+  const step = 12;
+  for (let y = 6; y < 512; y += step) {
+    const off = ((y / step) | 0) % 2 === 0 ? 0 : 6;
+    for (let x = 6; x < 64; x += step) {
+      const fade = 1 - x / 64;
+      ctx.fillStyle = 'rgba(255, 72, 176, 0.45)';
+      ctx.beginPath();
+      ctx.arc(x + off * 0.4, y, 1.0 + fade * 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (let x = 192; x < 252; x += step) {
+      const fade = (x - 192) / 60;
+      ctx.fillStyle = 'rgba(46, 139, 120, 0.48)';
+      ctx.beginPath();
+      ctx.arc(x - off * 0.4, y, 1.0 + fade * 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Printed Risograph registration crosshairs along road surface (off-register Pink/Blue + Black)
+  const drawReg = (cx: number, cy: number) => {
+    const stamp = (ox: number, oy: number, stroke: string) => {
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(cx + ox, cy + oy, 9, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx + ox - 13, cy + oy);
+      ctx.lineTo(cx + ox + 13, cy + oy);
+      ctx.moveTo(cx + ox, cy + oy - 13);
+      ctx.lineTo(cx + ox, cy + oy + 13);
+      ctx.stroke();
+    };
+    stamp(-1.6, 1.2, 'rgba(255, 72, 176, 0.72)');
+    stamp(1.6, -1.2, 'rgba(0, 120, 191, 0.72)');
+    stamp(0, 0, '#181818');
+  };
+  drawReg(46, 128);
+  drawReg(210, 384);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+/**
+ * Risograph asphalt surface texture for the 1000m Go-Kart track:
+ * Deep #181818 Risograph black ink drum with crisp ivory paper tooth, Blue/Pink edge halftone tracks,
+ * and subtle registration crosshairs.
+ */
+export function createRisoTrackSurfaceTexture(maxAnisotropy = 4): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#181818';
+  ctx.fillRect(0, 0, 256, 512);
+
+  // Paper tooth speckles showing #FAF7F0 through black Risograph ink drum
+  ctx.fillStyle = 'rgba(250, 247, 240, 0.14)';
+  for (let i = 0; i < 1200; i++) {
+    ctx.fillRect((i * 97) % 256, (i * 193) % 512, 1.5, 1.5);
+  }
+  ctx.fillStyle = 'rgba(0, 120, 191, 0.22)';
+  for (let i = 0; i < 320; i++) {
+    ctx.fillRect((i * 67) % 256, (i * 149) % 512, 2, 1.5);
+  }
+
+  // Subtle Pink & Blue halftone racing groove dots along inner/outer shoulders
+  const step = 12;
+  for (let y = 6; y < 512; y += step) {
+    for (let x = 8; x < 54; x += step) {
+      const f = 1 - x / 54;
+      ctx.fillStyle = 'rgba(255, 72, 176, 0.42)';
+      ctx.beginPath();
+      ctx.arc(x, y, 0.9 + f * 1.9, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (let x = 202; x < 248; x += step) {
+      const f = (x - 202) / 46;
+      ctx.fillStyle = 'rgba(0, 120, 191, 0.45)';
+      ctx.beginPath();
+      ctx.arc(x, y, 0.9 + f * 1.9, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Printed registration mark every loop interval
+  ctx.strokeStyle = 'rgba(250, 247, 240, 0.55)';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.arc(128, 256, 10, 0, Math.PI * 2);
+  ctx.moveTo(114, 256);
+  ctx.lineTo(142, 256);
+  ctx.moveTo(128, 242);
+  ctx.lineTo(128, 270);
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+/**
+ * Stochastic Risograph ink stipple / speckle screen (matching Teal #2E8B78 + Fluo Pink #FF48B0 print grain).
+ */
+export function createRisoStippleTexture(
+  bgCss: string,
+  dotACss: string,
+  dotBCss: string,
+  maxAnisotropy = 4,
+  repeatX = 4,
+  repeatY = 4
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = bgCss;
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Regular micro-halftone anchor grid
+  ctx.fillStyle = dotACss;
+  for (let y = 4; y < 256; y += 10) {
+    const off = ((y / 10) | 0) % 2 === 0 ? 0 : 5;
+    for (let x = 4; x < 256; x += 10) {
+      ctx.beginPath();
+      ctx.arc((x + off) % 256, y, 1.35, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Stochastic Risograph spray stipples
+  ctx.fillStyle = dotACss;
+  for (let i = 0; i < 650; i++) {
+    ctx.fillRect((i * 79) % 256, (i * 157) % 256, 1.6, 1.6);
+  }
+  ctx.fillStyle = dotBCss;
+  for (let i = 0; i < 320; i++) {
+    ctx.fillRect((i * 113) % 256, (i * 47) % 256, 1.5, 1.5);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
   tex.anisotropy = maxAnisotropy;
   return tex;
 }

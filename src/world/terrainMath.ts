@@ -55,6 +55,26 @@ export const NORTH_BEACH_RAMP = {
   height: 4.2,
 };
 
+/**
+ * Go-Kart center underground acceleration underpass ("Sottopasso Accelerazione"):
+ * descends from the open Go-Kart infield (z = -266, y = GOKART_TRACK_Y),
+ * passes underneath the North Go-Kart track (z ~ -330, dry tube floor y = -2.2m, ceiling y = 2.15m),
+ * and climbs seamlessly straight into NORTH_BEACH_RAMP (z = -370) aimed at BLOCCO CREATIVO!
+ */
+export const GOKART_UNDERPASS = {
+  x: 0,
+  halfWidth: 5.0,
+  entryTopZ: -264,
+  downEndZ: -306,
+  flatEndZ: -344,
+  exitTopZ: -370,
+  entryTopY: GOKART_TRACK_Y,
+  floorY: -2.2,
+  ceilingY: 2.15,
+  bridgeCoverZMin: -347,
+  bridgeCoverZMax: -312,
+};
+
 export const JUMP_RAMP_ZONES: { x: number; z: number; radius: number }[] = [
   { x: RISO_ZONE_POS.x + 14, z: RISO_ZONE_POS.z + 14, radius: 9.5 },
   { x: 26, z: 108, radius: 9.5 },
@@ -93,6 +113,21 @@ export const ROUNDABOUTS: { x: number; z: number; radius: number }[] = [
   { x: 0, z: -102, radius: 8.5 }, // North Tunnel Portal Junction (valley_ring + north_spokes + tunnel_ns)
   { x: 0, z: -138, radius: 8.5 }, // North Coastal Gateway to Go-Kart Peninsula (coastal_ring + north_spokes + gokart_connector)
 ];
+
+/**
+ * Returns true when (x, z) lies inside any roundabout circle expanded/shrunk by `radiusOffset`.
+ * Used to cleanly trim incoming road ribbons, border strips, and dashed centerlines so no
+ * asphalt line cuts across roundabouts (including the Chameleon roundabout at (138, 32)).
+ */
+export function isInsideAnyRoundabout(x: number, z: number, radiusOffset = 0): boolean {
+  for (const rb of ROUNDABOUTS) {
+    const r = Math.max(0, rb.radius + radiusOffset);
+    const dx = x - rb.x;
+    const dz = z - rb.z;
+    if (dx * dx + dz * dz <= r * r) return true;
+  }
+  return false;
+}
 
 export const TUNNEL_PATHS: { id: string; width: number; points: Point2D[] }[] = [
   {
@@ -627,15 +662,94 @@ export function groundHeightAt(x: number, z: number): number {
 }
 
 /**
+ * Smooth floor elevation along the Go-Kart central underground acceleration underpass.
+ * Matches groundHeightAt(0, entryTopZ) at entry, dips to GOKART_UNDERPASS.floorY (-2.2m)
+ * cleanly under the North Go-Kart track, and exits flush at NORTH_BEACH_RAMP.zStart (-370).
+ */
+export function gokartUnderpassFloorY(z: number, exitTopY?: number): number {
+  const u = GOKART_UNDERPASS;
+  const resolvedExitY = exitTopY ?? groundHeightAt(u.x, u.exitTopZ);
+  if (z >= u.entryTopZ) return u.entryTopY;
+  if (z > u.downEndZ) {
+    const t = (u.entryTopZ - z) / (u.entryTopZ - u.downEndZ);
+    return lerp(u.entryTopY, u.floorY, t);
+  }
+  if (z >= u.flatEndZ) return u.floorY;
+  if (z > u.exitTopZ) {
+    const t = (u.flatEndZ - z) / (u.flatEndZ - u.exitTopZ);
+    return lerp(u.floorY, resolvedExitY, t);
+  }
+  return resolvedExitY;
+}
+
+/**
+ * [0..1] terrain excavation weight along the Go-Kart underground acceleration underpass.
+ */
+export function gokartUnderpassMask(x: number, z: number): number {
+  const u = GOKART_UNDERPASS;
+  if (z > u.entryTopZ + 2 || z < u.exitTopZ - 2) return 0;
+  const absX = Math.abs(x - u.x);
+  if (absX >= u.halfWidth + 3.2) return 0;
+  const lat = 1 - smoothstep(u.halfWidth + 0.15, u.halfWidth + 3.2, absX);
+  let lon = 1;
+  if (z > u.entryTopZ - 1.5) {
+    lon = 1 - smoothstep(u.entryTopZ - 1.5, u.entryTopZ + 2, z);
+  } else if (z < u.exitTopZ + 1.5) {
+    lon = smoothstep(u.exitTopZ - 2, u.exitTopZ + 1.5, z);
+  }
+  return lat * lon;
+}
+
+/**
+ * Returns true when a 3D vehicle point is driving inside or along the ramps of the dry
+ * Go-Kart underground acceleration underpass (and NOT driving on the Go-Kart track bridge above!).
+ */
+export function isPointInGokartUnderpass(x: number, y: number, z: number): boolean {
+  const u = GOKART_UNDERPASS;
+  if (Math.abs(x - u.x) > u.halfWidth + 0.8) return false;
+  if (z > u.entryTopZ + 1.0 || z < u.exitTopZ - 1.5) return false;
+  // When passing underneath the North Go-Kart track deck, distinguish upper track (y ~ 2.6+) from lower tube (y ~ -2.2..2.1)
+  if (z <= u.bridgeCoverZMax + 1.5 && z >= u.bridgeCoverZMin - 1.5) {
+    return y <= u.ceilingY + 0.25;
+  }
+  const floorY = gokartUnderpassFloorY(z);
+  return y <= floorY + 3.8;
+}
+
+/**
+ * Returns true when the vehicle is on the magnetic acceleration boost strip
+ * inside the underpass or rolling right onto the North beach jump ramp.
+ */
+export function isPointInUnderpassBoostZone(x: number, y: number, z: number): boolean {
+  if (isPointInGokartUnderpass(x, y, z)) return true;
+  // Seamless continuation across NORTH_BEACH_RAMP itself
+  if (
+    Math.abs(x - NORTH_BEACH_RAMP.x) <= NORTH_BEACH_RAMP.width * 0.55 &&
+    z <= GOKART_UNDERPASS.exitTopZ + 2 &&
+    z >= NORTH_BEACH_RAMP.zEnd - 2 &&
+    y >= -0.5 &&
+    y <= 8.5
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Heightfield / lower terrain floor height that carves out the subterranean tunnel corridors
- * at TUNNEL_FLOOR_Y = 2.4m so cars can drive seamlessly underneath the School Hill & Parking Lot.
- * (The hill roof above is capped separately by solid overpass meshes and static physics slabs.)
+ * at TUNNEL_FLOOR_Y = 2.4m (School Hill) AND the Go-Kart center acceleration underpass.
+ * (Surface decks above are capped separately by solid overpass meshes and static physics slabs.)
  */
 export function tunnelFloorHeightAt(x: number, z: number): number {
   const surfH = groundHeightAt(x, z);
   const tMask = tunnelCorridorMask(x, z);
-  if (tMask <= 0) return surfH;
-  return lerp(surfH, TUNNEL_FLOOR_Y, tMask);
+  let h = tMask > 0 ? lerp(surfH, TUNNEL_FLOOR_Y, tMask) : surfH;
+  const uMask = gokartUnderpassMask(x, z);
+  if (uMask > 0) {
+    const uY = gokartUnderpassFloorY(z);
+    h = lerp(h, Math.min(h, uY), uMask);
+  }
+  return h;
 }
 
 /**
@@ -657,6 +771,14 @@ export function isPointInPond(x: number, z: number): boolean {
 export function isPointInWater(x: number, z: number, y?: number): boolean {
   const br = bridgeDeckInfoAt(x, z);
   if (br.onBridge && (y === undefined || y >= WATER_LEVEL + 0.5)) {
+    return false;
+  }
+  // Waterproof Go-Kart underground acceleration underpass stays 100% dry even below y = 0!
+  if (
+    Math.abs(x - GOKART_UNDERPASS.x) <= GOKART_UNDERPASS.halfWidth + 0.8 &&
+    z <= GOKART_UNDERPASS.entryTopZ + 1.0 &&
+    z >= GOKART_UNDERPASS.exitTopZ - 1.5
+  ) {
     return false;
   }
   const h = groundHeightAt(x, z);
@@ -763,7 +885,7 @@ export function isTreeLocationClear(x: number, z: number): boolean {
   if (isInsideFootballPitch(x, z, 6.0)) return false;
   if (z < -158 && distanceToGokartTrack(x, z).dist < 9.5) return false;
   if (Math.abs(x - 24) < 24 && Math.abs(z + 182) < 24) return false;
-  if (Math.abs(x - NORTH_BEACH_RAMP.x) < 14 && z < -355 && z > -405) return false;
+  if (Math.abs(x - NORTH_BEACH_RAMP.x) < 14 && z <= -252 && z > -405) return false;
   if (Math.hypot(x + 94, z - 72) < 12) return false;
   if (Math.hypot(x - 82, z + 82) < 12) return false;
   return true;
@@ -778,13 +900,20 @@ export function isPoleOutsideRoads(x: number, z: number, outerEdgeMargin = 1.8):
   if (isInsideFootballPitch(x, z, 4.5)) return false;
   if (tunnelCorridorMask(x, z) > 0.01) return false;
   if (isNearTunnelExit(x, z, 6.5)) return false;
-  if (Math.abs(x - NORTH_BEACH_RAMP.x) < 10 && z <= -364 && z >= -394) return false;
+  if (Math.abs(x - NORTH_BEACH_RAMP.x) < 11.5 && z <= -256 && z >= -394) return false;
   return true;
 }
 
 export function isPointOnAnyRamp(x: number, z: number): boolean {
   for (const r of JUMP_RAMP_ZONES) {
     if (Math.hypot(x - r.x, z - r.z) <= r.radius) return true;
+  }
+  if (
+    Math.abs(x - GOKART_UNDERPASS.x) <= GOKART_UNDERPASS.halfWidth + 2.5 &&
+    z <= GOKART_UNDERPASS.flatEndZ + 2 &&
+    z >= NORTH_BEACH_RAMP.zEnd - 2
+  ) {
+    return true;
   }
   return false;
 }
